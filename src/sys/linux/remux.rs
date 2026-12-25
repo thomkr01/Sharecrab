@@ -79,7 +79,14 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
         let from = if t.sound && !whole { t.samples.partition_point(|s| t.shown(s) <= base).saturating_sub(2) } else if t.sound { 0 } else { first };
         // Pictures shown before the first one are built on some that aren't there.
         let kept = |s: &Sample| t.decoded(s) <= end && (whole || t.sound || t.shown(s) >= base - 1000);
-        let kept: VecDeque<_> = t.samples.iter().copied().enumerate().skip(from).filter(|s| kept(&s.1)).collect();
+        let mut kept: VecDeque<_> = t.samples.iter().copied().enumerate().skip(from).filter(|s| kept(&s.1)).collect();
+        // None is built on the last ones that are shown after the end. A picture that stands longer stays only until then.
+        while !t.sound && kept.len() > 1 && kept.back().is_some_and(|s| t.shown(&s.1) >= end) {
+            kept.pop_back();
+        }
+        if let Some((_, last)) = kept.back_mut().filter(|s| !t.sound && t.shown(&s.1) < end && end < i64::MAX) {
+            last.stays = i64::from(last.stays).min(t.to_clock(end - t.shown(last)).max(1)) as u32;
+        }
         if !kept.is_empty() {
             parts.push(Part::new(t, kept, base));
         }

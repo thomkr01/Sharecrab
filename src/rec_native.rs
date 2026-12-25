@@ -2163,11 +2163,19 @@ pub(crate) mod mf {
             let mut shift: Option<i64> = None;
             // Sound that's read before the first picture is, though it plays with it or after.
             let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
+            // Pictures shown at the end or after it. They're only needed when one before it is built on them, which
+            // comes after them then.
+            let mut past: Vec<(u32, i64, IMFSample)> = Vec::new();
+            let mut needed = std::collections::VecDeque::new();
             let mut seen = 0;
             while open > 0 {
                 let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
                 let mut sample: Option<IMFSample> = None;
-                if let Err(why) = reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
+                let again = needed.pop_front();
+                let sure = again.is_some();
+                if let Some((i, at, s)) = again {
+                    (idx, time, sample) = (i, at, Some(s));
+                } else if let Err(why) = reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
                     if ends_at(&reader, seen) {
                         break;
                     }
@@ -2175,11 +2183,12 @@ pub(crate) mod mf {
                 }
                 seen = seen.max(time);
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
+                let read = time;
                 let mut time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
                 // Where pictures are stored out of order, each is decoded some time before it's shown.
                 let mut decoded = sample.as_ref().filter(|_| video).and_then(|s| s.GetUINT64(&MFSampleExtension_DecodeTimestamp).ok()).map(|at| at as i64 - late);
                 // (The end is by when a picture is decoded: the ones before it can be stored after it.)
-                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (decoded.unwrap_or(time) > end && end > start);
+                let ended = !sure && (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (decoded.unwrap_or(time) > end && end > start));
                 if ended {
                     // That stream is done: no more of it.
                     let _ = reader.SetStreamSelection(idx, false);
@@ -2194,6 +2203,18 @@ pub(crate) mod mf {
                     continue;
                 }
                 let Some(s) = sample else { continue };
+                if video && end > start && shift.is_some() && !sure && (time >= end || !past.is_empty()) {
+                    past.push((idx, read, s));
+                    if time < end {
+                        needed.extend(past.drain(..));
+                    }
+                    continue;
+                }
+                // A picture that stands longer stays only until the end.
+                let rest = if video && end > start { end - time } else { 0 };
+                if rest > 0 && s.GetSampleDuration().is_ok_and(|d| d > rest) {
+                    s.SetSampleDuration(rest).map_err(e)?;
+                }
                 // (What's before the given start is left out. Times are rounded: 0.1 ms before a known
                 // key picture is that picture.)
                 if video && base.is_some_and(|b| time < b - 1000) {

@@ -316,6 +316,24 @@ mod tests {
         }
     }
 
+    /// A copy that ends while a picture stands ends there, and not when that picture does.
+    #[test]
+    #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
+    fn a_standing_picture_ends_with_the_copy() {
+        let mp4 = film("stands", Codec::H264, &[(0., 40), (0.5, 90), (1., 200), (8., 60), (8.5, 90)], 9., 9, 0);
+        for from in [crate::testvideos::as_mkv(&mp4, &[]), mp4] {
+            let to = crate::testvideos::temp("stood");
+            // (At 1 s the next picture begins.)
+            for end in [3., 1.] {
+                trim(&from, &to, 0., end).unwrap();
+                let tracks = crate::mp4read::open(&to).unwrap().1;
+                let long: Vec<_> = tracks.iter().map(|t| t.length() as f64 / S).collect();
+                assert!(long.len() == 2 && long.iter().all(|l| (l - end).abs() < 0.06), "{from:?}: {long:?}");
+            }
+            [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+    }
+
     /// Sound that begins 14 seconds before the first picture: all of it is heard, and a copy, a part and a converted
     /// video have all of it from their start on.
     #[test]
