@@ -16,6 +16,7 @@ mod colorpick;
 mod compare;
 mod cutlist;
 mod editor;
+mod every;
 use editor::photo_edit;
 /// The parts that each system has its own of.
 use sys::{autostart, dragout, install, native, opener, ping, toast};
