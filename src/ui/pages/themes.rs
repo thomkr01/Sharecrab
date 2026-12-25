@@ -152,11 +152,9 @@ pub(super) fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<
         let delete = App::on(cx, {
             let name = name.clone();
             move |app, _, cx| {
-                app.edit(cx, |s| {
-                    if n < s.saved_themes.len() {
-                        s.saved_themes.remove(n);
-                    }
-                });
+                let mut draft = app.theme_draft.take();
+                app.edit(cx, |s| delete_theme(s, &mut draft, n));
+                app.theme_draft = draft;
                 app.toast(format!("\u{201C}{name}\u{201D} is deleted from your custom themes."), false);
             }
         });
@@ -168,6 +166,19 @@ pub(super) fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<
         .child(div().flex().flex_wrap().gap(px(SPACE_M)).children(own))
         .child(small("CUSTOM THEMES").text_color(p.weak))
         .child(div().flex().flex_wrap().gap(px(SPACE_M)).children(saved).child(reach(custom).on_click(move |_, w, cx| make(w, cx))))
+}
+
+/// A custom theme goes out of the list. Open or in use, it would be kept there again when another is chosen.
+fn delete_theme(s: &mut Settings, draft: &mut Option<ThemeDraft>, n: usize) {
+    if n >= s.saved_themes.len() {
+        return;
+    }
+    let Ok(file) = serde_json::from_str(&s.saved_themes.remove(n)) else { return };
+    let name = file_name(&file);
+    draft.take_if(|d| file_name(&d.file) == name);
+    if s.colour_theme == CUSTOM && custom_file(s).is_some_and(|f| file_name(&f) == name) {
+        s.colour_theme = Settings::default().colour_theme;
+    }
 }
 
 /// Whether this theme file is in the list of custom themes, as it is.
@@ -217,6 +228,22 @@ pub(super) fn theme_changes_undo_and_redo() {
     assert!(d.saved()["dark"].is_null() && d.saved()["light"] == two["light"]);
     d.change("looks", looks(0), t0 + Duration::from_secs(11));
     assert_eq!((&d.file, d.saved()), (&two, two.clone()));
+}
+
+/// A deleted theme isn't in use or open any more, or it would be kept again when another is chosen.
+#[test]
+fn a_deleted_theme_is_let_go() {
+    let [a, b] = ["A", "B"].map(|name| with_theme(0, |t| t.to_file(name)));
+    let kept = Settings { saved_themes: vec![a.to_string(), b.to_string()], custom_theme: b.to_string(), colour_theme: CUSTOM.into(), ..Default::default() };
+    let (mut s, mut draft) = (kept.clone(), ThemeDraft::of_settings(&kept));
+    delete_theme(&mut s, &mut draft, 0);
+    assert!(draft.is_some() && s.colour_theme == CUSTOM && s.saved_themes == [b.to_string()], "another one stays as it is");
+    delete_theme(&mut s, &mut draft, 0);
+    assert!(draft.is_none() && s.colour_theme != CUSTOM && s.saved_themes.is_empty());
+    // A new one is being made while the deleted one is in use.
+    let (mut s, mut draft) = (kept, ThemeDraft::new(with_theme(0, |t| t.to_file("C"))));
+    delete_theme(&mut s, &mut draft, 1);
+    assert!(draft.is_some() && s.colour_theme != CUSTOM);
 }
 
 /// The custom theme's file, when it can be read.
