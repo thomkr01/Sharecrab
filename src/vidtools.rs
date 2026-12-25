@@ -57,9 +57,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
                 early = Some(picture);
                 continue;
             }
-            while next <= t + 10_000 {
-                next += step;
-            }
+            next = due_after(next, t.saturating_add(10_000), step);
             let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
             let (width_all, height_all) = *all.get_or_insert((w, h));
             let img = crate::gpu::fit(rgba, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
@@ -210,6 +208,11 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     Ok(format!("{} picture{} from a {:.1} s video.", shots.len(), crate::ui::s_of(shots.len()), length))
 }
 
+/// The first time after `t` on the grid that `next` is on. (Not one step at a time: a file's times can be years apart.)
+fn due_after(next: i64, t: i64, step: i64) -> i64 {
+    if next > t { next } else { next.saturating_add((t.saturating_sub(next) / step + 1).saturating_mul(step)) }
+}
+
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
 pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let frames = crate::imgtools::gif(from)?.into_frames();
@@ -269,6 +272,16 @@ mod tests {
             (re, im) = (re + *s as f64 * a.cos(), im + *s as f64 * a.sin());
         }
         2.0 * re.hypot(im) / (samples.len() / 2).max(1) as f64 / 32768.0
+    }
+
+    #[test]
+    fn the_next_picture_is_due_on_the_grid() {
+        for (next, t) in [(0, -1), (0, 0), (0, 9), (0, 10), (20, 5), (30, 95), (-20, 7)] {
+            let slow = (0..).map(|n| next + n * 10).find(|due| *due > t).unwrap();
+            assert_eq!(due_after(next, t, 10), slow, "{next} {t}");
+        }
+        assert_eq!(due_after(0, 1 << 60, 1), (1 << 60) + 1);
+        assert_eq!(due_after(0, i64::MAX, 333_333), i64::MAX);
     }
 
     /// A tiny GIF that asks for 17 GB is refused.
