@@ -166,6 +166,9 @@ pub enum Place {
 const PLAIN: &str = "\u{E700}";
 
 impl Action {
+    /// Sharecrab's own ideas: ShareX has nothing like them.
+    pub const OWN: [Action; 2] = [Action::SaveReplay, Action::DrawRegion];
+
     pub fn info(self) -> Info {
         use Needs::*;
         let row = |label, icon, command, needs, does| Info { label: Label::Is(label), icon, command, needs, does };

@@ -1892,8 +1892,7 @@ mod tests {
         // ShareX 22.4's HotkeyType has 85 values: None plus these 84.
         assert_eq!(FEATURES.len(), 84);
         // Every action Sharecrab can put on a hotkey is mapped from ShareX's, but for its own.
-        const OWN: [Action; 2] = [Action::SaveReplay, Action::DrawRegion];
-        for a in Action::ALL.into_iter().filter(|a| !OWN.contains(a)) {
+        for a in Action::ALL.into_iter().filter(|a| !Action::OWN.contains(a)) {
             let mapped = FEATURES
                 .iter()
                 .filter(|f| f.1 == Has::Hotkey)

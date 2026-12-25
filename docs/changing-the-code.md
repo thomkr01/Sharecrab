@@ -21,7 +21,7 @@ A tool that changes the picture itself (as Blur does) has only the second step, 
 2. A new type of capture also needs a name in `Take`. The compiler shows you the two places in
    `src/actions.rs` that take it: on the desktop, and in a fullscreen game.
 3. To show the action in a menu, add a line in `src/traymenu.rs` or `src/ui/home/menu.rs`.
-4. Is it an idea of Sharecrab's own? Then add it to `OWN` in the tests of `src/compare.rs`.
+4. Is it an idea of Sharecrab's own? Then add it to `OWN` in the same file.
 
 Do not change the name of an action that has been in a release. The settings file contains it.
 
