@@ -297,7 +297,7 @@ impl Viewer {
     /// How far it is, and what the video has to say, beside the buttons.
     fn says(&self, played: Option<(Option<f64>, f64)>) -> String {
         let Media::Video(video) = &self.media else { return String::new() };
-        let whole = |t: f64| crate::videothumb::clock(t as u64);
+        let whole = |t: f64| timeline::whole_clock(t as u64);
         let says = match (&self.edit, played) {
             (Some(edit), _) => {
                 let (at, length) = edit.times();
