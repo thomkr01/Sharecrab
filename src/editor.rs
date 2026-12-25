@@ -338,6 +338,7 @@ impl Editor {
     }
 
     fn delete_selected(&mut self) {
+        self.commit_typing();
         if self.selected.is_empty() {
             return;
         }
@@ -475,6 +476,7 @@ impl Editor {
 
     /// Bring the picked shapes in front of the rest (or behind it), keeping their own order.
     fn restack_selected(&mut self, front: bool) {
+        self.commit_typing();
         if self.selected.is_empty() {
             return;
         }
@@ -2462,6 +2464,32 @@ mod tests {
         assert_eq!(e.shapes.len(), 1);
         e.undo();
         assert_eq!(e.shapes.len(), 3);
+    }
+
+    /// The buttons for what's selected work while a text is typed again.
+    #[test]
+    fn a_text_typed_again_keeps_its_place_when_the_order_changes() {
+        let texts = |e: &Editor| e.shapes.iter().filter_map(|s| s.words().map(str::to_string)).collect::<Vec<_>>();
+        let typing = || {
+            let mut e = white(400, 300);
+            for (k, words) in ["one", "two"].into_iter().enumerate() {
+                let text = e.text(pos2(20.0, 40.0 + 100.0 * k as f32), words.into());
+                e.add_for_test(text);
+            }
+            e.edit_text(0);
+            e.typing.as_mut().unwrap().1 = "changed".into();
+            e
+        };
+        let mut e = typing();
+        e.restack_selected(true);
+        e.commit_typing();
+        assert_eq!((texts(&e), &e.selected[..]), (vec!["two".to_string(), "changed".into()], &[1][..]));
+        let mut e = typing();
+        e.delete_selected();
+        e.commit_typing();
+        assert_eq!(texts(&e), ["two"]);
+        e.undo();
+        assert_eq!(texts(&e), ["changed", "two"], "what was typed isn't lost");
     }
 
     /// Deleting or cutting a step closes the gap, and one undo brings back the step and the numbers.
