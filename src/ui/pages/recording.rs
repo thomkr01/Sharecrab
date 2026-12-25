@@ -113,13 +113,13 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     div().child(on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(lengths)))
 }
 
-/// The quality of recordings: fitted to the recording, or a fixed bitrate.
+/// The quality of recordings: fitted to the recording, or up to a bitrate of the person.
 pub(super) fn video_quality(s: &Settings, cx: &mut Context<App>) -> Div {
     let m = crate::capture::cursor_monitor();
     let sub = if s.auto_bitrate {
         format!("Fitted to the recording; this screen at {} frames: up to {} kbps.{}", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality), words::VIDEO_MAKER)
     } else {
-        format!("A fixed bitrate (the original's: 10000 kbps).{}", words::VIDEO_MAKER)
+        format!("Up to this bitrate (the original's: 10000 kbps).{}", words::VIDEO_MAKER)
     };
     let auto = check("auto-bitrate", s.auto_bitrate, "Automatic", App::put(cx, |s, v| s.auto_bitrate = v)).tip("1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less.");
     let mut body = wrap().child(auto);
