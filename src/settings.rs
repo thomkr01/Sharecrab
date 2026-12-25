@@ -782,14 +782,7 @@ pub fn remove_own_files() -> PathBuf {
 /// (another drive, OneDrive).
 pub fn documents_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    #[cfg(windows)]
-    let moved = {
-        use crate::install::{known_folder, KnownFolder};
-        // Another USERPROFILE than Windows' own was set to keep a run apart: it stays in there.
-        (home == known_folder(KnownFolder::Profile)).then(|| known_folder(KnownFolder::Documents)).flatten()
-    };
-    #[cfg(not(windows))]
-    let moved = None;
+    let moved = crate::sys::files::documents(home.as_deref()).filter(|d| home.as_ref().map(|h| h.join("Documents")).as_ref() != Some(d));
     home.map(|h| h.join("Documents")).into_iter().chain(moved).collect()
 }
 

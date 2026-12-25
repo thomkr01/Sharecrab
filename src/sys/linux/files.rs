@@ -23,6 +23,11 @@ fn only_mine(folder: &Path) {
     let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
 }
 
+/// The folder for documents. It has another name where the desktop speaks another language.
+pub fn documents(_home: Option<&Path>) -> Option<PathBuf> {
+    sharecrab_linux::folders::list().ok().map(|f| f.documents)
+}
+
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.state)

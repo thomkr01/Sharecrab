@@ -226,6 +226,13 @@ pub fn program_folder() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME)
 }
 
+/// The folder for documents, which can have been moved. Another `home` than Windows' own was set
+/// to keep a run apart: it stays in there.
+pub fn documents(home: Option<&Path>) -> Option<std::path::PathBuf> {
+    use crate::install::{known_folder, KnownFolder};
+    (home == known_folder(KnownFolder::Profile).as_deref()).then(|| known_folder(KnownFolder::Documents)).flatten()
+}
+
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sharecrab"))
