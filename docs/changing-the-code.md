@@ -1,0 +1,71 @@
+# Add, change or remove a part
+
+Most parts of Sharecrab are one name in a list and one row in a table. The other code reads the table.
+If you forget a row, the compiler tells you. To change a part, change its row. To remove a part,
+delete its name. The compiler then shows you the row and each function that has no more use.
+
+## A shape in the editor
+
+1. Add the name to `Kind` in `src/editor/shapes.rs`. The compiler shows you each function there that needs
+   it: what the shape can do (`can`), how it looks (`draw`), when the pointer is on it (`hit`), and how
+   far its line goes out of its box (`line_pad`). You describe the look one time, and the window and the
+   saved picture use it.
+2. Add its tool in `src/editor/tools.rs`: a name, and a row with its label, key, tip and action.
+
+A tool that changes the picture itself (as Blur does) has only the second step, with `Change` and a function.
+
+## An action (hotkey, tray, toolbar, command)
+
+1. Add the name to `Action` in `src/action.rs`, and its row: label, icon, command, what the desktop must
+   allow, and what it does. An action that is not a capture has its function in `src/actions.rs`.
+2. A new type of capture also needs a name in `Take`. The compiler shows you the two places in
+   `src/actions.rs` that take it: on the desktop, and in a fullscreen game.
+3. To show the action in a menu, add a line in `src/traymenu.rs` or `src/ui/home/menu.rs`.
+
+Do not change the name of an action that has been in a release. The settings file contains it.
+
+## A tool on the Tools page
+
+1. Add an entry in `src/toolpage/table.rs`: name, texts, the files it takes, its choices, and its work.
+2. Write its work as a function in `src/toolpage/work.rs`. A tool that works on the page itself has its
+   card in `src/toolpage/here.rs`.
+3. If the tool asks for something new, add the value and its controls in `src/toolpage/choices.rs`.
+
+A button of the viewer is a name in `Act` and a `Button::new` in `src/viewer/look.rs`. The compiler
+shows you where the viewer needs to know what it does.
+
+## An upload destination
+
+1. Add the name to `Service` in `src/hosts.rs`, and its row: texts, how it uploads and deletes, and what
+   it asks for on the page. A host with a sign-in has its addresses there too, and its upload function in
+   `src/cloud.rs`.
+2. If it keeps a setting, add the field (see below).
+3. Add the stored name to the test `stored_names_stay` in the same file. A new way to delete files also
+   goes into `each_key_is_its_own`.
+
+A service that links are shared with is a name and a row in `src/shares.rs`, and its stored
+name in the test there.
+
+## A setting
+
+1. Add the field to `Settings` in `src/settings.rs`.
+2. Add its default in `impl Default for Settings`, in the same file.
+3. Add its card on a page in `src/ui/pages/`. The search in Settings finds the card without more work.
+
+An old settings file does not have the field. It then gets the default.
+
+## A part that not every desktop can have
+
+Add a name and a row in `src/sys/depends.rs`: the text on the screen, and the reason. Then say in
+`can_have` (`src/sys/linux/mod.rs`) when the desktop has it. The card takes its title from the row.
+
+## Looks
+
+Sizes, corners, spaces, times and fixed colours have names in `src/style.rs`. Use a name before you type
+a number. Colours of a theme are in the theme (see [themes](themes.md)).
+
+## The tests that keep it so
+
+`src/rules.rs` counts long files, typed sizes and colours, typed lists, and the modules that depend on
+each other in a ring. `src/sys/parity.rs` counts the code for one system. These numbers must only go
+down. If a test fails because there is less now, lower the number in the file.

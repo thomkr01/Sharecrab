@@ -182,6 +182,7 @@ it starts and every hour. In **Settings › About**, you choose what it does the
 - [The viewer, the video editor and the file types](docs/viewer.md)
 - [Make a theme or a glass](docs/themes.md)
 - [Build Sharecrab yourself](docs/build.md)
+- [Add, change or remove a part of the program](docs/changing-the-code.md)
 
 ## Licence
 
