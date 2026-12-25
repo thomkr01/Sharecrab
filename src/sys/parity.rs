@@ -36,7 +36,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("history.rs", 5, "Windows refuses a file that another program has open"),
     ("icons.rs", 4, "measures of the setup, which is a window only on Windows"),
     ("imgtools.rs", 7, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
-    ("main.rs", 26, "which modules there are, how each system installs, and which part of it shows the shutter"),
+    ("main.rs", 27, "which modules there are, how each system installs, and which part of it shows the shutter"),
     ("mkvcues.rs", 1, "a value that only one of the readers needs"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),
     ("mp4meta.rs", 11, "Windows reads MP4 files that are written in parts itself"),

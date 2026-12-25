@@ -511,6 +511,7 @@ pub(crate) mod mf {
         writer: IMFSinkWriter,
         /// It was opened with `unhurried`: see `put`.
         paced: Option<std::cell::Cell<bool>>,
+        keys: Option<std::cell::Cell<crate::keypictures::KeyPictures>>,
         stream: u32,
         w: u32,
         h: u32,
@@ -634,15 +635,17 @@ pub(crate) mod mf {
         /// games got up to 6 % larger.) So only that encoder does it: Windows' own on the processor makes
         /// films visibly worse with it, and the others weren't measured.
         pub saves: bool,
+        /// A recording gets a key picture after a while at the latest (`keypictures`). Replay sets its own.
+        pub keys: bool,
     }
 
     /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
     /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
-    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false };
-    pub const RECORDING: Setup = Setup { saves: true, ..OURS };
+    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false };
+    pub const RECORDING: Setup = Setup { saves: true, keys: true, ..OURS };
     /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
     /// profile and low latency, through the same Windows encoder.
-    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false };
+    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false };
 
     /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
     /// measuring.
@@ -1655,6 +1658,13 @@ pub(crate) mod mf {
 
     impl Writer {
         unsafe fn put(&self, stream: u32, sample: &IMFSample) -> windows::core::Result<()> {
+            if let Some(kept) = self.keys.as_ref().filter(|_| stream == self.stream) {
+                let mut keys = kept.get();
+                if keys.wants(sample.GetSampleTime()?) {
+                    self.key_picture();
+                }
+                kept.set(keys);
+            }
             match &self.paced {
                 Some(stuck) => put(&self.writer, stuck, stream, sample),
                 None => self.writer.WriteSample(stream, sample),
@@ -1794,7 +1804,7 @@ pub(crate) mod mf {
                 }
                 writer.BeginWriting().map_err(|e| e.to_string())?;
                 let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-                Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
+                Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
             }
         }
 
@@ -2023,6 +2033,21 @@ pub(crate) mod mf {
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(&copy);
         assert!(onset.is_some_and(|t| (t - 1.0).abs() < 0.1), "{onset:?}");
+    }
+
+    /// A still scene has key pictures too, so a trim without loss starts near the asked place.
+    #[test]
+    fn a_still_scene_has_key_pictures() {
+        let _s = Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-keys-{}.mp4", crate::naming::random_u64()));
+        let writer = Writer::set_up(&file, 320, 240, 30, 2000, 0, RECORDING).unwrap();
+        for n in 0..70i64 {
+            writer.write(&[90, 60, 30, 255].repeat(320 * 240), n * 5_000_000, 5_000_000).unwrap();
+        }
+        writer.finish().unwrap();
+        let keys = [150_000_000, 250_000_000, 340_000_000].map(|t| unsafe { key_before(&file, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, t) }.unwrap());
+        std::fs::remove_file(&file).unwrap();
+        assert!(keys.iter().zip([100_000_000i64, 200_000_000, 300_000_000]).all(|(k, at)| k.abs_diff(at) <= 5_000_000), "{keys:?}");
     }
 
     /// After a still scene, a video with pictures stored out of order starts at once, and ends at the asked end.

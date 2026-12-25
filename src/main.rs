@@ -99,6 +99,8 @@ mod imgtools;
 mod inspect;
 mod jpegcodes;
 mod keptedits;
+#[cfg(any(windows, test))]
+mod keypictures;
 mod locks;
 mod monitortest;
 mod movefiles;
