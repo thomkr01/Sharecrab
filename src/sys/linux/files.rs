@@ -11,6 +11,18 @@ pub fn own_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.data)
 }
 
+/// Upload keys, the history and the text of pictures lie in these: other people on this computer stay out.
+/// (Windows keeps them out by itself.)
+pub fn keep_private() {
+    [own_folder(), local_folder()].into_iter().flatten().for_each(|folder| only_mine(&folder));
+}
+
+fn only_mine(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder);
+    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+}
+
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.state)
@@ -347,6 +359,19 @@ pub fn open_alone(p: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new folder and one from before.
+    #[test]
+    fn other_people_stay_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab-private-{:x}", crate::naming::random_u64()));
+        for _ in 0..2 {
+            only_mine(&dir);
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn a_renamed_file_replaces_none() {

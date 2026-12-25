@@ -372,6 +372,8 @@ fn main() -> Ended {
     if shot.is_none() && matches!(opens, ui::Opens::Centered) && !settings::data_dir().exists() {
         shutter::wanted();
     }
+    #[cfg(target_os = "linux")]
+    sys::files::keep_private();
     let mut settings = settings::Settings::load();
     if shot.is_none() && !bench {
         history::take_over(&sys::files::working_folder().join("Sharecrab").join("history.jsonl"), &history::path());
