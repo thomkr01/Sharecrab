@@ -205,7 +205,7 @@ pub struct App {
     link_upload: Option<String>,
     auto_capture: bool,
     import: Option<ImportPrompt>,
-    import_report: Option<(Vec<String>, Vec<String>)>,
+    report: Option<dialogs::Report>,
     selected: Option<u64>,
     seen: home::Seen,
     filter: String,

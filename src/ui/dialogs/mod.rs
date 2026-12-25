@@ -13,6 +13,7 @@ mod capture_asks;
 mod pins;
 
 pub(in crate::ui) use updates::*;
+pub(super) use importing::Report;
 #[cfg(test)]
 use importing::*;
 #[cfg(test)]
@@ -40,7 +41,7 @@ impl App {
 
     /// One of those in front of the questions that Esc answers.
     fn over_questions(&self) -> bool {
-        !self.before_view.is_empty() || self.qr.is_some() || self.text_upload.is_some() || self.link_upload.is_some() || self.import_report.is_some() || self.import.is_some()
+        !self.before_view.is_empty() || self.qr.is_some() || self.text_upload.is_some() || self.link_upload.is_some() || self.report.is_some() || self.import.is_some()
     }
 
     /// What's open over the page, the one in front last.
@@ -59,7 +60,7 @@ impl App {
             self.qr_view(window, cx),
             self.text_upload_view(cx),
             self.link_upload_view(cx),
-            self.import_report_view(cx),
+            self.report_view(cx),
             self.import_view(window, cx),
             self.delete_view(cx),
             self.move_view(cx),

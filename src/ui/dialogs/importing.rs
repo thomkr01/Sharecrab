@@ -14,6 +14,14 @@ pub(super) fn set_action(transfer: &mut Vec<(PathBuf, FileAction)>, place: &Path
     }
 }
 
+/// What came over from a ShareX setup or a backup, and under `left_out` what didn't.
+pub(in crate::ui) struct Report {
+    pub title: &'static str,
+    pub done: Vec<String>,
+    pub left_out: &'static str,
+    pub skipped: Vec<String>,
+}
+
 impl App {
     // ------------------------------------------------------------- bringing a ShareX setup over
 
@@ -37,14 +45,14 @@ impl App {
         }
     }
 
-    pub(super) fn import_report_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (done, skipped) = self.import_report.as_ref()?;
+    pub(super) fn report_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let Report { title, done, left_out, skipped } = self.report.as_ref()?;
         let mut list = col().children(done.iter().map(|d| label(&format!("✔ {d}"), pal().text)));
         if !skipped.is_empty() {
-            list = list.child(strong("Not brought over:").mt(px(SPACE_S))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
+            list = list.child(strong(*left_out).mt(px(SPACE_S))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
         }
-        let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(SPACE_S)).child(btn("Done").large().click(App::on(cx, |app, _, _| app.import_report = None))));
-        Some(dialog("import-report", "Your ShareX setup is here", 480.0, App::on(cx, |app, _, _| app.import_report = None), body).into_any_element())
+        let body = col().child(scroll("report-list", list).most(360.0)).child(row().justify_center().mt(px(SPACE_S)).child(btn("Done").large().click(App::on(cx, |app, _, _| app.report = None))));
+        Some(dialog("report", *title, 480.0, App::on(cx, |app, _, _| app.report = None), body).into_any_element())
     }
 
     pub(super) fn import_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

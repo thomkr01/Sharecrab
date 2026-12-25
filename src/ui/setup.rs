@@ -195,7 +195,7 @@ impl App {
             link_upload: None,
             auto_capture: false,
             import: None,
-            import_report: None,
+            report: None,
             selected: None,
             seen: Default::default(),
             filter: String::new(),

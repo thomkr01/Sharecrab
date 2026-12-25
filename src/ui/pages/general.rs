@@ -218,13 +218,20 @@ impl App {
         let what = if r.settings.is_some() { "settings and " } else { "" };
         let before = self.shared.settings().screenshots_root();
         // (`backup::read` has seen that they can be read.)
-        if let Some(restored) = r.settings.and_then(|text| Settings::restored(&text, &self.shared.settings()).ok()) {
+        let mut off = Vec::new();
+        if let Some((restored, switched_off)) = r.settings.and_then(|text| Settings::restored(&text, &self.shared.settings()).ok()) {
             self.edit(cx, |s| *s = restored);
+            off = switched_off;
         }
         let added = history::add_missing(&mut self.items, r.history.clone());
         self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
         history::change(move |all| _ = history::add_missing(all, r.history.clone()));
-        self.toast(format!("Backup restored: {what}{added} history item{}.", s_of(added)), false);
+        let done = format!("Backup restored: {what}{added} history item{}.", s_of(added));
+        if off.is_empty() {
+            self.toast(done, false);
+        } else {
+            self.report = Some(dialogs::Report { title: "Your backup is restored", done: vec![done], left_out: "Not taken over, as they weren't on in this Sharecrab. If they are yours, set them again:", skipped: off });
+        }
         self.folder_changed(before, cx);
     }
 

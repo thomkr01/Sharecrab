@@ -177,7 +177,7 @@ impl App {
                     history::change(move |all| history::put(all, changed.clone()));
                     crate::native::reload_hotkeys();
                     self.import = None;
-                    self.import_report = Some((out.done, out.skipped));
+                    self.report = Some(dialogs::Report { title: "Your ShareX setup is here", done: out.done, left_out: "Not brought over:", skipped: out.skipped });
                     self.folder_changed(before, cx);
                 }
                 // No window comes any more: the capture is saved as it is.

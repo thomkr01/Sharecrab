@@ -1379,8 +1379,8 @@ impl Settings {
     }
 
     /// The settings in a backup, to take the place of `here`: what an older backup doesn't know stays as it is on
-    /// this PC.
-    pub fn restored(text: &str, here: &Settings) -> serde_json::Result<Settings> {
+    /// this PC. Also gives what was switched off (`only_as_in`).
+    pub fn restored(text: &str, here: &Settings) -> serde_json::Result<(Settings, Vec<String>)> {
         let mut file: serde_json::Value = serde_json::from_str(text)?;
         let held = |s: Settings| crate::newer::value(&s.for_file());
         let (old, new, here_now) = (held(Settings::parse("{}")?)?, held(Settings::default())?, held(here.clone())?);
@@ -1393,15 +1393,15 @@ impl Settings {
             }
         }
         let mut s = Settings::parse(&file.to_string())?;
-        s.keep_from(here);
+        let off = s.keep_from(here);
         s.install_only_what_is_downloaded(text);
         // Replay's hotkey from here doesn't take the keys of another one.
         let used: Vec<_> = s.hotkeys.iter().filter(|h| h.action != Action::SaveReplay).map(Hotkey::combo).collect();
         s.hotkeys.iter_mut().filter(|h| h.action == Action::SaveReplay && used.contains(&h.combo())).for_each(|h| h.key = 0);
-        Ok(s)
+        Ok((s, off))
     }
 
-    fn keep_from(&mut self, here: &Settings) {
+    fn keep_from(&mut self, here: &Settings) -> Vec<String> {
         // Answered questions stay answered.
         self.sharex_import_asked = true;
         self.search_pictures &= here.search_pictures;
@@ -1412,6 +1412,43 @@ impl Settings {
         if !std::mem::replace(&mut self.gradients_off_applied, true) {
             self.gradients = here.gradients;
         }
+        self.only_as_in(here)
+    }
+
+    /// Settings from a file can be somebody else's. A program starts by itself only if it does here already.
+    /// Captures and links go by themselves only to where they go from here, and the AI key only to the service
+    /// here. Gives a line for each thing left out, with where to set it.
+    pub fn only_as_in(&mut self, here: &Settings) -> Vec<String> {
+        let mut off = Vec::new();
+        for a in self.actions.iter_mut().filter(|a| a.enabled) {
+            a.enabled = here.actions.iter().any(|h| h.enabled && (&h.program, &h.args) == (&a.program, &a.args));
+            if !a.enabled {
+                off.push(format!("The action \"{}\" ({}): switch it on in Settings › After capture.", a.name, a.program));
+            }
+        }
+        let to = |s: &Settings| (s.service, s.uploader.clone(), s.catbox_userhash.clone(), s.vgyme_user_key.clone());
+        if self.upload_image && to(self) != to(here) {
+            self.upload_image = false;
+            off.push(format!("Upload every capture after it's taken ({}): switch it on in Settings › Destinations.", self.service.label()));
+        }
+        let shares = |s: &Settings| (s.share_service, s.share_custom.clone(), s.pushbullet_token.clone());
+        if self.share_url && shares(self) != shares(here) {
+            self.share_url = false;
+            off.push(format!("Share the link with {}: tick it in the After upload tasks menu.", self.share_service.label()));
+        }
+        // (The AI key here is for the service here.)
+        if self.ai_endpoint != here.ai_endpoint {
+            let theirs = std::mem::replace(&mut self.ai_endpoint, here.ai_endpoint.clone());
+            off.push(format!("The address of the AI service ({theirs}): enter it in Settings › Text reading."));
+        }
+        if self.ffmpeg_path != here.ffmpeg_path {
+            let theirs = std::mem::replace(&mut self.ffmpeg_path, here.ffmpeg_path.clone());
+            // (Empty: found by itself.)
+            if !theirs.is_empty() && crate::sys::shows("ffmpeg") {
+                off.push(format!("The place of ffmpeg ({theirs}): choose it in Settings › Screen recording."));
+            }
+        }
+        off
     }
 
     /// Settings saved before new file names began with the program get that once, unless the pattern
@@ -1696,7 +1733,7 @@ mod tests {
         // From before there was a silent install.
         let off = r#"{"auto_download_update": false, "notify_update": true}"#;
         assert_eq!(Settings::parse(off).unwrap().update_when(), 1);
-        assert_eq!(Settings::restored(off, &Settings::default()).unwrap().update_when(), 1);
+        assert_eq!(Settings::restored(off, &Settings::default()).unwrap().0.update_when(), 1);
         assert_eq!(Settings::parse("{}").unwrap().update_when(), 3);
         for k in 0..UPDATE_WHEN.len() {
             let mut s = Settings::default();
@@ -1911,7 +1948,7 @@ mod tests {
         let keys = here.hotkeys.iter().find(|h| h.action == Action::SaveReplay).unwrap().clone();
         let own = Hotkey { action: Action::Region, ..keys.clone() };
         let mut file = serde_json::json!({ "jpeg_quality": 61, "hotkeys": [] });
-        let read = |file: &serde_json::Value| Settings::restored(&file.to_string(), &here).unwrap();
+        let read = |file: &serde_json::Value| Settings::restored(&file.to_string(), &here).unwrap().0;
         let s = read(&file);
         assert_eq!((s.jpeg_quality, s.replay, &s.saved_themes, &s.saved_glasses), (61, true, &here.saved_themes, &here.saved_glasses));
         assert_eq!(s.hotkeys, [keys]);
@@ -1939,11 +1976,38 @@ mod tests {
         zip.finish().unwrap();
         // Opened, then saved as the settings and read at the next start.
         let text = crate::backup::read(&zipped).unwrap().unwrap().settings.unwrap();
-        let restored = Settings::restored(&text, &Settings::default()).unwrap();
+        let restored = Settings::restored(&text, &Settings::default()).unwrap().0;
         assert!(restored.write(&file));
         let (again, _) = Settings::read(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((again.hotkeys, again.toolbar_actions), (s.hotkeys, s.toolbar_actions));
+    }
+
+    /// Whoever made the backup doesn't choose which programs run here, or where captures and keys go.
+    #[test]
+    fn a_backup_switches_nothing_risky_on() {
+        let action = |program: &str| ExternalAction { program: program.into(), enabled: true, ..Default::default() };
+        let mine = Settings { run_actions: true, actions: vec![action("mine")], upload_image: true, share_url: true, ..Default::default() };
+        let mut s = mine.clone();
+        assert!(s.keep_from(&mine).is_empty(), "one's own backup changes nothing");
+        (s.ffmpeg_path, s.ai_endpoint) = ("theirs".into(), "https://theirs.example".into());
+        let off = s.keep_from(&mine);
+        assert!(off[0].contains("https://theirs.example") && off[0].contains("Settings › Text reading"));
+        assert_eq!(off.len(), 1 + crate::sys::shows("ffmpeg") as usize);
+        assert!(s.actions[0].enabled && s.upload_image && s.share_url);
+        assert_eq!((&s.ffmpeg_path, &s.ai_endpoint), (&mine.ffmpeg_path, &mine.ai_endpoint));
+
+        s.actions.extend([action("theirs"), action("another")]);
+        s.uploader.request_url = "https://theirs.example".into();
+        (s.share_service, s.share_custom) = (ShareService::Custom, "theirs".into());
+        let off = s.keep_from(&mine);
+        // Each one is named, with where it is switched on.
+        for (line, (what, place)) in off.iter().zip([("theirs", "Settings › After capture"), ("another", "Settings › After capture"), ("every capture", "Settings › Destinations"), ("Share the link", "After upload tasks")]) {
+            assert!(line.contains(what) && line.contains(place), "{line}");
+        }
+        assert_eq!(off.len(), 4);
+        assert_eq!(s.actions.iter().map(|a| a.enabled).collect::<Vec<_>>(), [true, false, false]);
+        assert!(!s.upload_image && !s.share_url);
     }
 
     #[test]

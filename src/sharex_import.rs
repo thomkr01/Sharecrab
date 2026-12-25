@@ -855,6 +855,10 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             return id;
         }
     };
+    // (The setup of this PC's own ShareX is the person's. A backup can be somebody else's.)
+    if found.folder.is_none() {
+        skipped.extend(st.only_as_in(current));
+    }
     if ch.history {
         if let Some(db) = &found.history_db {
             match read_history(db) {
