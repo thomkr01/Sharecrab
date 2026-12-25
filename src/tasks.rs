@@ -737,8 +737,8 @@ fn clean_unsaved(dir: &Path, items: &[Item]) {
     let made = |i: &&Item| i.kind == Kind::Image && i.width > 0 || i.source == crate::extras::PACKED;
     for i in items.iter().filter(made).filter(|i| i.unix + WEEK < naming::unix_time()) {
         let file = Path::new(&i.path);
-        // (Each has its line right after it was written.)
-        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 60));
+        // (Each has its line right after it was written, in whole seconds.)
+        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 2));
         if file.parent() == Some(dir) && as_taken() {
             if let Some(_alone) = InUse::alone(file) {
                 let _ = std::fs::remove_file(file);
@@ -1701,6 +1701,9 @@ mod tests {
             p
         };
         let gone = file("a.png", Kind::Image, 8, 8);
+        // Drawn on right after it was taken.
+        let at_once = file("at once.png", Kind::Image, 8, 8);
+        std::fs::File::options().write(true).open(&at_once).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600 - 20)).unwrap();
         let used = file("used.png", Kind::Image, 8, 8);
         let packed = file("packed.zip", Kind::File, 8, 8);
         // A package with the name of one that is gone since long.
@@ -1715,7 +1718,7 @@ mod tests {
         }
         let editor = InUse::start(&used);
         clean_unsaved(&dir, &items);
-        assert!(!gone.exists() && !packed.exists() && used.exists() && kept.iter().all(|p| p.exists()));
+        assert!(!gone.exists() && !packed.exists() && used.exists() && at_once.exists() && kept.iter().all(|p| p.exists()));
         drop(editor);
         clean_unsaved(&dir, &items);
         assert!(!used.exists() && kept.iter().all(|p| p.exists()));
