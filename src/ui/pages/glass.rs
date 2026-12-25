@@ -139,7 +139,53 @@ fn with_glass(file: &Value, g: Glass) -> Value {
     new
 }
 
+/// The ready-made glass that the own one started from.
+fn started_from(file: &Value) -> Option<&'static (&'static str, &'static str, Glass)> {
+    READY.iter().find(|r| file["from"].as_str() == Some(r.0))
+}
+
+fn same_glass(a: &Value, b: &Value) -> bool {
+    file_name(a) == file_name(b) && Glass::of_file(a) == Glass::of_file(b)
+}
+
+/// The own glass goes into the list before another takes its place. (It's in the list already when
+/// it was saved, and there is nothing to keep of a copy with no change. The saved one of the same name
+/// stays beside it.) False: the list is full.
+fn keep_own(s: &mut Settings) -> bool {
+    let mut file = own_file(s);
+    let Some(g) = Glass::of_file(&file) else { return true };
+    let saved = s.saved_glasses.iter().any(|f| serde_json::from_str(f).is_ok_and(|f| same_glass(&f, &file)));
+    if saved || started_from(&file).is_some_and(|r| r.2 == g) {
+        return true;
+    }
+    file["name"] = new_name(&s.saved_glasses, &file_name(&file)).into();
+    keep_file(&mut s.saved_glasses, &file)
+}
+
+/// A kept glass is deleted, also as the own one: the window has the glass it started from again.
+fn delete_kept(s: &mut Settings, name: &str) {
+    let Some(n) = kept_at(&s.saved_glasses, name) else { return };
+    let gone: Value = serde_json::from_str(&s.saved_glasses.remove(n)).unwrap_or_default();
+    if same_glass(&gone, &own_file(s)) {
+        s.own_glass.clear();
+        if s.glass_kind == OWN {
+            s.glass_kind = started_from(&gone).unwrap_or(&READY[0]).0.into();
+        }
+    }
+}
+
 impl App {
+    /// Another glass becomes the own one.
+    fn replace_own(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+        if !keep_own(&mut self.shared.settings().clone()) {
+            return self.toast(format!("Your own glass isn't saved, and the list holds {MOST_KEPT} glasses. Delete one first."), true);
+        }
+        self.edit(cx, |s| {
+            keep_own(s);
+            f(s);
+        });
+    }
+
     /// Glass on or off, and all that belongs to it.
     pub(super) fn glass_card(&mut self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
         if !crate::sys::can_have(crate::sys::Depends::GlassEffect) {
@@ -207,26 +253,30 @@ impl App {
                 let file: Value = serde_json::from_str(file).ok()?;
                 let g = Glass::of_file(&file)?;
                 let name = file_name(&file);
-                let text = file.to_string();
-                let set = App::put(cx, move |s, ()| (s.glass_kind, s.own_glass) = (OWN.into(), text.clone()));
+                let set = App::on(cx, {
+                    let text = file.to_string();
+                    move |app, _, cx| app.replace_own(cx, |s| (s.glass_kind, s.own_glass) = (OWN.into(), text.clone()))
+                });
                 let delete = App::on(cx, {
                     let name = name.clone();
                     move |app, _, cx| {
-                        app.edit(cx, |s| _ = (n < s.saved_glasses.len()).then(|| s.saved_glasses.remove(n)));
+                        app.edit(cx, |s| delete_kept(s, &name));
                         app.toast(format!("\u{201C}{name}\u{201D} is deleted from your glasses."), false);
                     }
                 });
                 let picture = self.glass_samples.show(&format!("kept-{n}"), &g, &own, SMALL_SIZE, window);
                 let under = row().w(px(SMALL_SIZE.0)).child(small(name.clone()).flex_1().min_w_0().truncate()).child(cross(format!("delete-glass-{n}"), &name, delete));
-                Some(reach(tall(format!("glass-kept-{n}"), chosen == OWN && file_name(&open) == name).child(picture).child(under)).on_click(move |_, w, cx| set((), w, cx)))
+                Some(reach(tall(format!("glass-kept-{n}"), chosen == OWN && file_name(&open) == name).child(picture).child(under)).on_click(move |_, w, cx| set(w, cx)))
             })
             .collect();
         // A new one starts as a copy of the one in use.
-        let make = App::put(cx, |s, ()| {
-            let from = if s.glass_kind == OWN { own_file(s)["from"].as_str().unwrap_or(READY[0].0).to_string() } else { s.glass_kind.clone() };
-            let mut file = glass::in_use(s).to_file(&new_name(&s.saved_glasses, "My glass"));
-            file["from"] = from.into();
-            (s.own_glass, s.glass_kind) = (file.to_string(), OWN.into());
+        let make = App::on(cx, |app, _, cx| {
+            app.replace_own(cx, |s| {
+                let from = if s.glass_kind == OWN { own_file(s)["from"].as_str().unwrap_or(READY[0].0).to_string() } else { s.glass_kind.clone() };
+                let mut file = glass::in_use(s).to_file(&new_name(&s.saved_glasses, "My glass"));
+                file["from"] = from.into();
+                (s.own_glass, s.glass_kind) = (file.to_string(), OWN.into());
+            })
         });
         let new = chosen == OWN && kept_at(&s.saved_glasses, &file_name(&open)).is_none();
         let inside = if new {
@@ -234,7 +284,7 @@ impl App {
         } else {
             div().flex().items_center().justify_center().w(px(SMALL_SIZE.0)).h(px(SMALL_SIZE.1)).child(icon("\u{E710}", 20.0, weak))
         };
-        let custom = reach(tall("glass-own".into(), new).child(inside).child(small("Custom"))).on_click(move |_, w, cx| if !new { make((), w, cx) });
+        let custom = reach(tall("glass-own".into(), new).child(inside).child(small("Custom"))).on_click(move |_, w, cx| if !new { make(w, cx) });
         div().flex().flex_wrap().gap(px(SPACE_M)).children(ready).children(kept).child(custom)
     }
 
@@ -260,7 +310,7 @@ impl App {
         });
         let reset = App::put(cx, |s, ()| {
             let file = own_file(s);
-            let first = READY.iter().find(|r| file["from"].as_str() == Some(r.0)).unwrap_or(&READY[0]).2;
+            let first = started_from(&file).unwrap_or(&READY[0]).2;
             s.own_glass = with_glass(&file, first).to_string();
         });
         // (Where only the tone is Sharecrab's, the values of the blur and the bend change nothing.)
@@ -312,10 +362,39 @@ impl App {
 
     /// A glass file becomes the own glass, when it can be read.
     fn open_glass(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        match read_file(path, "glass").and_then(|f| Glass::of_file(&f).map(|g| g.to_file(&file_name(&f))).ok_or_else(|| "It has no glass in it.".to_string())) {
-            Ok(file) => self.edit(cx, |s| (s.glass_kind, s.own_glass) = (OWN.into(), file.to_string())),
+        match read_file(path, "glass").and_then(|f| Glass::of_file(&f).map(|g| (file_name(&f), g)).ok_or_else(|| "It has no glass in it.".to_string())) {
+            // (By another name when that is kept already: it isn't to take its place.)
+            Ok((name, g)) => self.replace_own(cx, |s| (s.glass_kind, s.own_glass) = (OWN.into(), g.to_file(&new_name(&s.saved_glasses, &name)).to_string())),
             Err(e) => self.toast(format!("Couldn't open the glass file. {e}"), true),
         }
         cx.notify();
     }
+}
+
+/// An own glass that was changed and not saved isn't lost when another one takes its place.
+#[test]
+fn an_own_glass_is_kept_before_another_takes_its_place() {
+    let own = |name: &str, blur: u32| {
+        let mut file = Glass { blur, ..READY[0].2 }.to_file(name);
+        file["from"] = READY[0].0.into();
+        file.to_string()
+    };
+    let mut s = Settings { own_glass: own("Mine", READY[0].2.blur), ..Default::default() };
+    // Nothing was changed yet.
+    assert!(keep_own(&mut s) && s.saved_glasses.is_empty());
+    s.own_glass = own("Mine", 11);
+    assert!(keep_own(&mut s) && keep_own(&mut s));
+    assert_eq!(s.saved_glasses, [own("Mine", 11)]);
+    // A saved one of that name stays as it was.
+    s.own_glass = own("Mine", 22);
+    assert!(keep_own(&mut s));
+    assert_eq!(s.saved_glasses, [own("Mine", 11), own("Mine 2", 22)]);
+    // The list is full, and none in it is replaced.
+    s.saved_glasses = (0..MOST_KEPT).map(|n| own(&format!("Kept {n}"), 12)).collect();
+    let full = s.saved_glasses.clone();
+    assert!(!keep_own(&mut s) && s.saved_glasses == full);
+    // A deleted one doesn't come back.
+    (s.own_glass, s.glass_kind) = (full[3].clone(), OWN.into());
+    delete_kept(&mut s, "Kept 3");
+    assert!(keep_own(&mut s) && s.saved_glasses.len() == MOST_KEPT - 1 && s.glass_kind == READY[0].0);
 }
