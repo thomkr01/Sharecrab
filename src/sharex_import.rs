@@ -20,6 +20,8 @@ pub struct Found {
     pub label: String,
     /// The ShareX folder (for a backup file: the folder it came from is unknown).
     pub folder: Option<PathBuf>,
+    /// The folder isn't the one that ShareX uses on this PC: it can be a copy of somebody else's.
+    pub copied: bool,
     pub app: Option<Value>,
     pub hotkeys: Option<Value>,
     pub uploaders: Option<Value>,
@@ -513,6 +515,7 @@ pub fn read_folder(dir: &Path) -> Result<Found, String> {
         uploaders: json("UploadersConfig.json"),
         history,
         damaged,
+        copied: !find_local().and_then(|own| Some(std::fs::canonicalize(own).ok()? == std::fs::canonicalize(dir).ok()?)).unwrap_or(false),
         locations: Vec::new(),
     };
     if f.is_empty() {
@@ -580,6 +583,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
     let mut st = current.clone();
     let mut done = Vec::new();
     let mut skipped = found.damaged.clone();
+    let mut saved_in = None;
     let mut items: Vec<Item> = history.to_vec();
 
     if let (true, Some(app)) = (ch.settings, &found.app) {
@@ -762,7 +766,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 Some(f) if !f.is_absolute() => skipped.push(format!("screenshots folder {} (it isn't on this PC)", f.display())),
                 Some(f) => {
                     st.screenshots_folder = f.display().to_string();
-                    done.push(format!("new captures will be saved in {}", f.display()));
+                    saved_in = Some(st.screenshots_folder.clone());
                 }
                 None => skipped.push("screenshots folder (unknown for a backup from another PC)".into()),
             }
@@ -870,8 +874,12 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         }
     }
     let (mut own_id, mut clock) = (crate::history::ids_beside(&items), crate::naming::clock());
-    if found.folder.is_none() {
+    if found.folder.is_none() || found.copied {
         skipped.extend(st.only_as_in(current));
+    }
+    // (Not one that was left out just now.)
+    if let Some(folder) = saved_in.filter(|f| *f == st.screenshots_folder) {
+        done.push(format!("new captures will be saved in {folder}"));
     }
     if ch.history {
         if let Some(db) = &found.history {
@@ -1546,6 +1554,24 @@ mod tests {
             assert_eq!(items[0].uploads, [("https://i.test/1".to_string(), "page:https://i.test/delete/1".to_string())]);
         }
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder that isn't this PC's ShareX, as a copy from another one: nothing is sent by itself.
+    #[test]
+    fn a_copied_folder_switches_no_upload_on() {
+        let base = std::env::temp_dir().join(format!("sharecrab-copied-{}", crate::naming::random_u64()));
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("ApplicationConfig.json"), r#"{"DefaultTaskSettings":{"AfterCaptureJob":"SaveImageToFile, UploadImageToHost"}}"#).unwrap();
+        let mut found = read_folder(&base).unwrap();
+        let on = |found: &Found| {
+            let out = apply(found, choose(&base, Vec::new(), false), &Settings::default(), &[]);
+            assert_ne!(out.settings.upload_image, out.skipped.iter().any(|s| s.contains("every capture")), "it is said");
+            out.settings.upload_image
+        };
+        assert!(found.copied && !on(&found));
+        found.copied = false;
+        assert!(on(&found));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     /// Thousands of pictures with one time are all listed, and it doesn't take minutes.
