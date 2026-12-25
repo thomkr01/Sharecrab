@@ -19,6 +19,7 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 ureq = "3"
 rfd = "0.15"
 raw-window-handle = "0.6"
+unicode-bidi = "0.3"
 unicode-segmentation = "1"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }

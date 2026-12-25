@@ -4797,6 +4797,7 @@ dependencies = [
  "sharecrab-swap",
  "symphonia",
  "tiny-skia 0.12.0",
+ "unicode-bidi",
  "unicode-segmentation",
  "ureq",
  "windows",

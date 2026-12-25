@@ -1,12 +1,14 @@
 //! Signs that the text's own font doesn't have: emoji, symbols, other scripts. A window finds other fonts for
-//! them by itself. Text that is drawn into a picture gets them here, from the same fonts.
+//! them by itself. Text that is drawn into a picture gets them here, from the same fonts. So does text that is
+//! read from right to left, whose letters have to be put in order and joined.
 
 use crate::icons::geo::{pos2, Pos2, Rect, Vec2};
 use ab_glyph::{Font, FontRef};
 use resvg::usvg::{self, fontdb, tiny_skia_path::PathSegment};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The size they are laid out at.
@@ -43,38 +45,56 @@ fn picture(sign: &str) -> bool {
     sign.chars().any(|c| matches!(c, '\u{1F000}'..='\u{1FAFF}'))
 }
 
-/// The font has all of this text.
-pub fn plain(font: &FontRef, text: &str) -> bool {
+/// It's read from right to left, or makes other signs so.
+fn backwards(c: char) -> bool {
+    matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI)
+}
+
+fn has(font: &FontRef, text: &str) -> bool {
     !text.chars().any(|c| missing(font, c))
 }
 
-/// What the font has, and the signs between.
+/// The font has all of this text, and it's drawn one letter after the other.
+pub fn plain(font: &FontRef, text: &str) -> bool {
+    has(font, text) && !text.chars().any(backwards)
+}
+
+/// What the font has, and the signs between, as they stand from left to right.
 pub fn split<'a>(font: &FontRef, text: &'a str) -> Vec<Piece<'a>> {
     if plain(font, text) {
         return vec![Piece::Letters(text)];
     }
     let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
-    // (Where each part starts, and the other font it needs.)
-    let mut parts: Vec<(usize, Option<usize>)> = Vec::new();
-    let mut alone = false;
-    for (at, sign) in text.grapheme_indices(true) {
-        let other = if plain(font, sign) { None } else { fonts.with(sign) };
-        let last = std::mem::replace(&mut alone, picture(sign));
-        if last || alone || parts.last().is_none_or(|(_, last)| *last != other) {
-            parts.push((at, other));
+    let mut pieces = Vec::new();
+    // (Its first letter says where a line begins, as in a window.)
+    let order = BidiInfo::new(text, None);
+    for line in &order.paragraphs {
+        let (levels, runs) = order.visual_runs(line, line.range.clone());
+        for run in runs {
+            let from_right = levels[run.start].is_rtl();
+            let start = pieces.len();
+            for (text, other) in fonts.parts(font, &text[run]) {
+                let letters = other.is_none() && (!from_right || text.trim().is_empty());
+                let sign = if letters { None } else { fonts.sign(font, other, text, from_right) };
+                pieces.push(sign.map_or(Piece::Letters(text), Piece::Sign));
+            }
+            if from_right {
+                pieces[start..].reverse();
+            }
         }
     }
-    let ends = parts.iter().skip(1).map(|p| p.0).chain([text.len()]);
-    let pieces = parts.iter().zip(ends).map(|((at, other), end)| (&text[*at..end], other));
-    pieces.map(|(text, other)| other.and_then(|n| fonts.sign(n, text)).map_or(Piece::Letters(text), Piece::Sign)).collect()
+    pieces
 }
 
-static FONTS: Mutex<Fonts> = Mutex::new(Fonts { files: None, signs: None });
+static FONTS: Mutex<Fonts> = Mutex::new(Fonts { files: None, own: BTreeMap::new(), signs: None });
 
 /// The other fonts, looked at only when a sign needs them.
 struct Fonts {
     files: Option<Vec<Other>>,
-    signs: Option<HashMap<String, Option<Arc<Sign>>>>,
+    /// The text's own fonts, by where their bytes are.
+    own: BTreeMap<usize, Arc<fontdb::Database>>,
+    /// By their font, whether they are read from right to left, and their text.
+    signs: Option<HashMap<(usize, bool, String), Option<Arc<Sign>>>>,
 }
 
 struct Other {
@@ -98,23 +118,50 @@ impl Fonts {
         })
     }
 
-    fn sign(&mut self, n: usize, text: &str) -> Option<Arc<Sign>> {
+    /// The text in parts that one font has, each with the other font it needs.
+    fn parts<'a>(&mut self, font: &FontRef, text: &'a str) -> Vec<(&'a str, Option<usize>)> {
+        // (Where each part starts.)
+        let mut parts: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut alone = false;
+        for (at, sign) in text.grapheme_indices(true) {
+            let other = if has(font, sign) { None } else { self.with(sign) };
+            let last = std::mem::replace(&mut alone, picture(sign));
+            if last || alone || parts.last().is_none_or(|(_, last)| *last != other) {
+                parts.push((at, other));
+            }
+        }
+        let ends = parts.iter().skip(1).map(|p| p.0).chain([text.len()]);
+        parts.iter().zip(ends).map(|((at, other), end)| (&text[*at..end], *other)).collect()
+    }
+
+    /// A part from the other font `n`, or from the text's own.
+    fn sign(&mut self, own: &FontRef, n: Option<usize>, text: &str, from_right: bool) -> Option<Arc<Sign>> {
+        let load = |bytes: Vec<u8>| {
+            let mut font = fontdb::Database::new();
+            font.load_font_data(bytes);
+            Arc::new(font)
+        };
+        let (font, index) = match n {
+            Some(n) => {
+                let other = &mut self.files.as_mut()?[n];
+                (other.font.get_or_insert_with(|| load(std::fs::read(&other.file).unwrap_or_default())), other.index)
+            }
+            None => {
+                let bytes = own.font_data();
+                (self.own.entry(bytes.as_ptr() as usize).or_insert_with(|| load(bytes.to_vec())), 0)
+            }
+        };
+        let key = (Arc::as_ptr(font) as usize, from_right, text.to_string());
         let signs = self.signs.get_or_insert_default();
-        if let Some(known) = signs.get(text) {
+        if let Some(known) = signs.get(&key) {
             return known.clone();
         }
         // (Each letter typed makes a new text.)
         if signs.len() > 500 {
             signs.clear();
         }
-        let other = &mut self.files.as_mut()?[n];
-        let font = other.font.get_or_insert_with(|| {
-            let mut font = fontdb::Database::new();
-            font.load_font_data(std::fs::read(&other.file).unwrap_or_default());
-            Arc::new(font)
-        });
-        let sign = Sign::new(font.clone(), other.index, text).map(Arc::new);
-        signs.insert(text.into(), sign.clone());
+        let sign = Sign::new(font.clone(), index, text, from_right).map(Arc::new);
+        signs.insert(key, sign.clone());
         sign
     }
 }
@@ -129,7 +176,7 @@ fn text_in(group: &usvg::Group) -> Option<&usvg::Text> {
 }
 
 impl Sign {
-    fn new(font: Arc<fontdb::Database>, index: u32, text: &str) -> Option<Sign> {
+    fn new(font: Arc<fontdb::Database>, index: u32, text: &str, from_right: bool) -> Option<Sign> {
         // (An empty place, as wide as its signs.)
         if text.trim().is_empty() {
             let width = text.chars().count() as f32;
@@ -138,8 +185,13 @@ impl Sign {
         let mut options = usvg::Options { fontdb: font, ..Default::default() };
         options.font_resolver.select_font = Box::new(move |_, all| all.faces().find(|f| f.index == index).map(|f| f.id));
         options.font_resolver.select_fallback = Box::new(|_, _, _| None);
-        let signs: String = text.chars().map(|c| format!("&#{};", c as u32)).collect();
-        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><text font-size=\"{EM}\">{signs}</text></svg>");
+        // (Alone, a sign without a direction of its own would go the other way, and so would spaces at the end.)
+        let whole = match text.trim_end() {
+            seen if from_right => format!("{}\u{202E}{seen}", &text[seen.len()..]),
+            _ => text.to_string(),
+        };
+        let signs: String = whole.chars().map(|c| format!("&#{};", c as u32)).collect();
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><text xml:space=\"preserve\" font-size=\"{EM}\">{signs}</text></svg>");
         let tree = usvg::Tree::from_str(&svg, &options).ok()?;
         let drawn = text_in(tree.root())?;
         let outline = drawn.flattened().children().iter().map(|n| if let usvg::Node::Path(p) = n { Some(p.data().segments()) } else { None }).collect::<Option<Vec<_>>>();

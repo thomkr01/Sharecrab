@@ -3822,7 +3822,7 @@ mod tests {
             (out, ink, text_ink(pos, text, 40.0))
         };
         let mut seen: Vec<RgbaImage> = Vec::new();
-        for text in ["☺", "✓", "✗", "Ok ✓ ja"] {
+        for text in ["☺", "✓", "✗", "Ok ✓ ja", "❤\u{FE0F}"] {
             let (out, ink, own) = drawn(text, 0.0);
             assert!((ink.min - own.min).length() < 3.0 && (ink.max - own.max).length() < 3.0, "{text}: drawn {ink:?}, box {own:?}");
             assert!(!seen.contains(&out), "{text} looks like another");
@@ -3839,6 +3839,31 @@ mod tests {
             assert!(wide(text) - drawn(text, 0.0).1.width() < 8.0, "{text} {} {:?}", wide(text), drawn(text, 0.0).1);
         }
         assert_eq!(drawn("✓\u{FE0F}", 0.0).1, drawn("✓", 0.0).1);
+    }
+
+    /// Text that is read from right to left is saved in that order and with its letters joined, as the window shows it.
+    #[test]
+    fn right_to_left_text_is_saved_as_shown() {
+        if label_font().is_none() || crate::sys::fonts::other_files().is_empty() {
+            return;
+        }
+        let drawn = |text: &str| {
+            let pos = Pos2::new(10.0, 10.0);
+            let out = render(&RgbaImage::from_pixel(400, 100, image::Rgba([255; 4])), &[Shape::Text { pos, text: text.into(), color: Color32::BLACK, size: 40.0, angle: 0.0 }]);
+            let inked: Vec<u32> = (0..400).filter(|x| (0..100).any(|y| out.get_pixel(*x, y)[0] < 128)).collect();
+            let (own, last) = (text_ink(pos, text, 40.0), inked[inked.len() - 1]);
+            assert!((own.min.x - inked[0] as f32).abs() < 3.0 && (own.max.x - last as f32).abs() < 3.0, "{text}: {own:?}, drawn from {} to {last}", inked[0]);
+            (out, inked)
+        };
+        // What stands at the left of each.
+        for (text, left) in [("של", "ל"), ("שלום עולם", "עולם"), ("שלום ab", "ab"), ("ab של", "ab"), ("ש 12", "12"), ("ש (12) ab", "ab ("), ("ا م", "م"), ("مرحبا بالعالم", "بالعالم"), ("ש ☺", "☺")] {
+            let ((all, _), (part, inked)) = (drawn(text), drawn(left));
+            let same = |x: u32| (0..100).all(|y| all.get_pixel(x, y)[0].abs_diff(part.get_pixel(x, y)[0]) < 60);
+            assert!((0..=inked[inked.len() - 1]).all(same), "{left} isn't at the left of {text}");
+        }
+        let joined = drawn("بب").1;
+        assert_eq!(joined.len() as u32, joined[joined.len() - 1] - joined[0] + 1, "there is a gap between joined letters");
+        assert!(joined.len() * 4 < drawn("ب").1.len() * 7, "they have their joined shape");
     }
 
     /// Turned text is saved turned about the middle of its letters.
