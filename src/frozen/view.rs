@@ -186,12 +186,16 @@ impl Render for Frozen {
         let screen = self.on.screen_of(chosen);
         let grips = Grip::SIDES.map(|g| spot(reach_of(g, at)).occlude().child(self.puller(g, scale, cx)));
         let (bar, size) = (self.bar(screen.w as f32 * on.scale, cx), self.size(scale, cx));
-        let beside = move |under| {
-            move |size: Vec2| {
-                let pixels = |v: f32| (v / on.scale).ceil() as i32;
-                let (x, y) = area::beside(chosen, (pixels(size.x), pixels(size.y)), pixels(APART), screen, under);
+        // The bar has the first choice, and the size goes where the bar isn't.
+        let places = move |sizes: [Vec2; 2]| {
+            let pixels = |v: f32| (v / on.scale).ceil() as i32;
+            let mut taken = None;
+            [(sizes[0], true), (sizes[1], false)].map(|(size, under)| {
+                let (w, h) = (pixels(size.x), pixels(size.y));
+                let (x, y) = area::beside(chosen, (w, h), pixels(APART), screen, under, taken);
+                taken = Some(capture::Rect { x, y, w, h });
                 on.place((x, y))
-            }
+            })
         };
         let (w, h) = self.on.size;
         let over = self.editor.update(cx, |e, cx| {
@@ -200,7 +204,7 @@ impl Render for Frozen {
             let drawn = e.canvas(window, cx);
             e.frame(window, cx).size_full().child(spot(at).flex().child(drawn))
         });
-        let over = over.child(edge(at)).children(grips).child(put(size, beside(false))).child(put(bar, beside(true)));
+        let over = over.child(edge(at)).children(grips).child(put([bar, size], places));
         crate::titlebar::sheet()
             .bg(Color32::TRANSPARENT)
             .id("frozen")
@@ -226,14 +230,19 @@ fn spot(r: Rect) -> gpui::Div {
     div().absolute().left(px(r.min.x)).top(px(r.min.y)).w(px(r.width())).h(px(r.height()))
 }
 
-/// Laid out first and then put where `at` says for its size.
-fn put(mut what: AnyElement, at: impl FnOnce(Vec2) -> Pos2 + 'static) -> impl IntoElement {
+/// Laid out first and then put where `at` says for their sizes.
+fn put<const N: usize>(mut all: [AnyElement; N], at: impl FnOnce([Vec2; N]) -> [Pos2; N] + 'static) -> impl IntoElement {
     let lay = move |_, window: &mut Window, cx: &mut App| {
-        let took = what.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
-        what.prepaint_at(at(vec2(took.width.into(), took.height.into())).into(), window, cx);
-        what
+        let sizes = all.each_mut().map(|what| {
+            let took = what.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+            vec2(took.width.into(), took.height.into())
+        });
+        for (what, at) in all.iter_mut().zip(at(sizes)) {
+            what.prepaint_at(at.into(), window, cx);
+        }
+        all
     };
-    canvas(lay, |_, mut what, window, cx| what.paint(window, cx)).absolute().inset_0()
+    canvas(lay, |_, all, window, cx| all.into_iter().for_each(|mut what| what.paint(window, cx))).absolute().inset_0()
 }
 
 fn cursor(grip: Grip) -> CursorStyle {

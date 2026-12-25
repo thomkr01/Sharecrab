@@ -95,14 +95,16 @@ fn side(end: i32, by: i32, (from, long): (i32, i32), (first, all): (i32, i32)) -
 }
 
 /// Where something of this size goes beside `area`, at its left edge: under it or above it where `on` has
-/// the room (`under`: which is tried first), else in it.
-pub fn beside(area: Rect, (w, h): (i32, i32), gap: i32, on: Rect, under: bool) -> (i32, i32) {
+/// the room (`under`: which is tried first), else in it. Never over `taken`, as long as there is any room.
+pub fn beside(area: Rect, (w, h): (i32, i32), gap: i32, on: Rect, under: bool, taken: Option<Rect>) -> (i32, i32) {
     let (above, below, end) = (area.y - gap - h, area.y + area.h + gap, on.y + on.h);
-    let fits = |y: &i32| *y >= on.y && *y + h <= end;
+    let x = area.x.min(on.x + on.w - w).max(on.x);
+    let fits = |y: &i32| *y >= on.y && *y + h <= end && !taken.is_some_and(|t| t.intersect(&Rect { x, y: *y, w, h }).is_some());
     let inside = if under { (area.y + area.h).min(end) - gap - h } else { area.y.max(on.y) + gap };
     let tried = if under { [below, above] } else { [above, below] };
-    let y = tried.into_iter().find(fits).unwrap_or(inside.max(on.y));
-    (area.x.min(on.x + on.w - w).max(on.x), y)
+    let past = taken.into_iter().flat_map(|t| [t.y - gap - h, t.y + t.h + gap]);
+    let y = tried.into_iter().chain(past).find(fits).unwrap_or(inside.max(on.y));
+    (x, y)
 }
 
 #[cfg(test)]
@@ -156,14 +158,29 @@ mod tests {
     #[test]
     fn the_bar_finds_room() {
         let bar = (400, 60);
-        assert_eq!(beside(rect(100, 200, 300, 150), bar, 8, ALL, true), (100, 358));
-        assert_eq!(beside(rect(100, 200, 300, 150), bar, 8, ALL, false), (100, 132));
+        assert_eq!(beside(rect(100, 200, 300, 150), bar, 8, ALL, true, None), (100, 358));
+        assert_eq!(beside(rect(100, 200, 300, 150), bar, 8, ALL, false, None), (100, 132));
         // Too low for it: above. All of the screen: in it.
-        assert_eq!(beside(rect(900, 600, 90, 180), bar, 8, ALL, true), (600, 532));
-        assert_eq!(beside(ALL, bar, 8, ALL, true), (0, 732));
-        assert_eq!(beside(ALL, bar, 8, ALL, false), (0, 8));
+        assert_eq!(beside(rect(900, 600, 90, 180), bar, 8, ALL, true, None), (600, 532));
+        assert_eq!(beside(ALL, bar, 8, ALL, true, None), (0, 732));
+        assert_eq!(beside(ALL, bar, 8, ALL, false, None), (0, 8));
         // The second screen of a picture of both.
         let right = rect(1000, 0, 500, 400);
-        assert_eq!(beside(rect(1300, 300, 100, 90), bar, 8, right, true), (1100, 232));
+        assert_eq!(beside(rect(1300, 300, 100, 90), bar, 8, right, true, None), (1100, 232));
+    }
+
+    #[test]
+    fn the_size_is_never_under_the_bar() {
+        let (bar, size) = ((400, 60), (90, 24));
+        for area in [rect(300, 600, 300, 180), rect(300, 10, 300, 700), rect(900, 600, 90, 180), rect(100, 2, 8, 8), rect(100, 200, 300, 150), ALL] {
+            let (x, y) = beside(area, bar, 8, ALL, true, None);
+            let bar = rect(x, y, bar.0, bar.1);
+            let (x, y) = beside(area, size, 8, ALL, false, Some(bar));
+            let size = rect(x, y, size.0, size.1);
+            assert_eq!(size.intersect(&bar), None, "{area:?}");
+            assert_eq!(size.intersect(&ALL), Some(size), "{area:?}");
+        }
+        // Over the bar that is above the area, and not in the picture.
+        assert_eq!(beside(rect(300, 600, 300, 180), size, 8, ALL, false, Some(rect(300, 532, 400, 60))), (300, 500));
     }
 }
