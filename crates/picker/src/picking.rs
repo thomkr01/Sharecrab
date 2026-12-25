@@ -149,6 +149,7 @@ impl Picking {
 
     /// The mouse is here. During a drag it may be outside its screen.
     pub fn point(&mut self, mouse: Spot, slack: i32) {
+        let mouse = self.on_a_screen(mouse);
         self.mouse = Some(mouse);
         // A hand on the mouse trembles, and that must not undo the arrow keys.
         // A real move gives the spot back to the mouse.
@@ -168,6 +169,19 @@ impl Picking {
             }
         });
         self.spot = Some(self.keep_on_desk(spot));
+    }
+
+    /// Against the right or the bottom edge of a screen, a desktop can tell a place that is just past it.
+    /// Beside a larger screen that is still within the box around all.
+    fn on_a_screen(&self, mouse: Spot) -> Spot {
+        let back = |(x, y): (i32, i32)| Spot {
+            x: mouse.x - x,
+            y: mouse.y - y,
+            ..mouse
+        };
+        let mut near = [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().map(back);
+        near.find(|spot| self.desk.home(*spot).is_some())
+            .unwrap_or(mouse)
     }
 
     /// A drag stays in the pixels of the screen where it began, a free spot

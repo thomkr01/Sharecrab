@@ -106,6 +106,20 @@ fn a_drag_ends_at_the_edge_of_the_desktop() {
 }
 
 #[test]
+fn the_edge_of_a_screen_beside_a_larger_one_is_its_last_pixel() {
+    let screens = vec![
+        screen("low", (0, 0), (100, 80), (100, 80)),
+        screen("high", (100, 0), (100, 120), (100, 120)),
+    ];
+    let from = at(0, 10, 20);
+    let picking = dragged(screens.clone(), from, at(0, 60, 80));
+    assert_eq!(picking.area(), Some(area(0, 10, 20, 51, 60)));
+    // On to the other screen, the area is as large as the drag.
+    let picking = dragged(screens, from, at(0, 150, 110));
+    assert_eq!(picking.area(), Some(area(0, 10, 20, 141, 91)));
+}
+
+#[test]
 fn a_click_takes_the_front_window_or_else_everything() {
     let window = |x, y, width, height| Place {
         x,
