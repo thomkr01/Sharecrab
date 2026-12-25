@@ -1003,6 +1003,41 @@ fn a_sheet_can_have_pictures_of_many_sizes() {
     }
 }
 
+/// A piece of a longer video that keeps its times, from a minute on: its sheet has pictures from all of it, and
+/// a GIF of it has its length and tells how far it is from its own beginning.
+#[test]
+fn a_piece_with_late_times_is_whole() {
+    let _s = mf::Session::start().unwrap();
+    let other = [THREE[1], THREE[2], THREE[0]];
+    let parts = [&THREE, &other].map(|colours| {
+        let file = temp("piece");
+        exact_pictures(&file, 640, 368, PLAIN, &[Look { colours, ..HD }; 60]);
+        file
+    });
+    let file = joined(&parts);
+    let mut tracks = stored(&file, &[]);
+    tracks[0].packets.iter_mut().for_each(|p| p.0 += 60_000);
+    let mkv = file.with_extension("late.mkv");
+    mkv_with(&mkv, &tracks, 64_000., true);
+    assert!((crate::matroska::begins(&mkv).unwrap() - 60.).abs() < 0.01);
+    let to = file.with_extension("png");
+    vidtools::sheet(&mkv, &to, 2, 1).unwrap();
+    let sheet = image::open(&to).unwrap().to_rgb8();
+    let w = (sheet.width() - 18) / 2;
+    for (n, colours) in [&THREE, &other].into_iter().enumerate() {
+        let p = sheet.get_pixel(6 + n as u32 * (w + 6) + w / 2, sheet.height() / 2).0;
+        assert!((0..3).all(|i| p[i].abs_diff(colours[1][i]) < 25), "{n}: {p:?}");
+    }
+    let (mut told, look) = (Vec::new(), mf::Look::default());
+    let end = vidtools::frames(&mkv, 0., 0., 5., 64, &look, None, &[], |_, _| {
+        told.push(look.says().unwrap());
+        Ok(())
+    });
+    assert!((end.unwrap() as f64 / 1e7 - 4.).abs() < 0.1);
+    assert!(told[0].ends_with(" 0 %") && told[10].ends_with(" 25 %"), "{told:?}");
+    [file, mkv, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
 /// An MP4 in parts that doesn't say its length, as browsers record, with pictures that stay long after their
 /// part has ended, and sound that ends early: everything works from any time, also from between two parts.
 #[test]

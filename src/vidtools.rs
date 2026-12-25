@@ -180,8 +180,10 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     // only once.)
     let mut size = None;
     let mut video = crate::frames::Frames::open(from, &crate::icons::Room::default())?;
+    // (A piece of a longer video can begin an hour after 0.)
+    let first = Some(video.at(0.)?.time).filter(|first| *first < length).unwrap_or(0.);
     for k in 0..n {
-        let at = length * (k as f64 + 0.5) / n as f64;
+        let at = first + (length - first) * (k as f64 + 0.5) / n as f64;
         let mut p = video.at(at)?;
         p.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         // (All as large as the first.)
