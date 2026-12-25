@@ -4419,15 +4419,31 @@ mod sound_tests {
     #[test]
     fn lost_sound_is_told() {
         use super::*;
-        // (A file there is no room for.)
-        let writer = mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9 }).unwrap();
+        // (A file there is no room for. The encoder works on its own threads, and sound is only written once its
+        // pictures are there: how soon that is depends on what else the computer does.)
+        let writer = || mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9 }).unwrap();
         let (tx, came) = std::sync::mpsc::channel();
         let noise = |n: u64| (0..96_000u64).map(|k| ((k * 7919 + n * 104_729) % 20_011) as i16).collect();
-        (0..20).for_each(|n| tx.send(crate::audio::Chunk { track: 0, start: n * 48_000, samples: noise(n) }).unwrap());
-        let mut lost = None;
-        (0..10).for_each(|n| _ = writer.write(&[90; 64 * 64 * 4], n * 20_000_000, 20_000_000));
-        write_sound(&writer, &came, &mut lost);
-        assert!(lost.is_some() && came.try_recv().is_err());
+        let give = |writer: &mf::Writer, n: u64, lost: &mut Option<String>| {
+            let _ = writer.write(&[90; 64 * 64 * 4], n as i64 * 10_000_000, 10_000_000);
+            tx.send(crate::audio::Chunk { track: 0, start: n * 48_000, samples: noise(n) }).unwrap();
+            write_sound(writer, &came, lost);
+        };
+        let (mut lost, since) = (None, Instant::now());
+        let long = writer();
+        for n in 0.. {
+            give(&long, n, &mut lost);
+            if lost.is_some() {
+                break;
+            }
+            assert!(since.elapsed() < Duration::from_secs(60), "nothing is said");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // One that ends before that says it at its end.
+        let (short, mut early) = (writer(), None);
+        give(&short, 0, &mut early);
+        assert!(early.is_some() || short.end().map_or(true, |why| why.is_some()));
+        assert!(came.try_recv().is_err());
         assert_eq!(written(Ok(()), Ok(None), 9, lost.clone()).unwrap(), (9, None, lost));
     }
 }
