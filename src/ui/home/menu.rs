@@ -162,11 +162,8 @@ impl App {
             box_line(cx, "Share the link with", s.share_url, |s, v| s.share_url = v),
             sub(s.share_service.label(), services),
         ];
-        if s.share_service == ShareService::Custom {
-            out.push(Mi::Any(field("share-custom", s.share_custom, App::put(cx, |s, v| s.share_custom = v)).hint("https://example.com/share?u={url}").width(260.0).into_any_element()));
-        }
-        if s.share_service == ShareService::Pushbullet {
-            out.push(Mi::Any(field("pushbullet", s.pushbullet_token, App::put(cx, |s, v| s.pushbullet_token = v)).password().hint("Pushbullet access token").width(260.0).into_any_element()));
+        if let Some(asks) = s.share_service.info().asks {
+            out.push(Mi::Any(App::typed_field(asks, &s, cx).into_any_element()));
         }
         out
     }
@@ -177,7 +174,7 @@ impl App {
         let mut out = vec![tick("Keep on this computer only", !s.upload_image, App::put(cx, |s, _| s.upload_image = false)), Mi::Line, Mi::Head("Upload every capture to:".into())];
         for svc in Service::ALL {
             let label = if svc == Service::Custom && !s.uploader.request_url.is_empty() { format!("Custom uploader: {}", s.uploader.name) } else { svc.label().to_string() };
-            let needs_setup = (svc == Service::Imgur && s.imgur_client_id.trim().is_empty() && !s.imgur_unofficial) || (svc == Service::Custom && s.uploader.request_url.trim().is_empty());
+            let needs_setup = crate::upload::ready(svc, &s).is_err();
             let choose = line(cx, label, move |app, cx| {
                 app.edit(cx, |s| {
                     s.service = svc;

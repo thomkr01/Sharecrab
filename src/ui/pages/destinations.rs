@@ -1,6 +1,7 @@
 //! Upload destinations and the custom uploader.
 
 use super::*;
+use crate::hosts::{Account, Ask, Sends, Typed};
 
 /// Names with values (headers, form fields), under a title that opens and closes them.
 pub(super) fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mut Settings) -> &mut Vec<(String, String)>, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -60,39 +61,13 @@ impl App {
     pub(super) fn destinations(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
         let at = settings::Service::ALL.iter().position(|v| *v == s.service);
         let choose = App::put(cx, |s, i: usize| s.service = settings::Service::ALL[i]);
-        let choice = dropdown("service", settings::Service::ALL.iter().map(|v| v.short()), at, choose).notes(settings::Service::ALL.iter().map(|v| v.note())).width(220.0);
-        let (about, more): (String, Option<Div>) = match s.service {
-            settings::Service::Imgur => (
-                "Needs a Client ID.".into(),
-                Some(
-                    col()
-                        .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
-                        .child(small("Imgur gives out no new Client IDs. One you made before still works here."))
-                        .child(check("imgur-unofficial", s.imgur_unofficial, "Without a Client ID, use the one of Imgur's website (unofficial)", App::put(cx, |s, v| s.imgur_unofficial = v)))
-                        .child(small("Imgur didn't give that ID to Sharecrab and can block it at any time. When Imgur refuses it, the file goes to Catbox and Sharecrab tells you.")),
-                ),
-            ),
-            settings::Service::Litterbox => (
-                "Files are deleted after the time you choose.".into(),
-                Some(col().child(wrap().child("Keep files for").children(["1h", "12h", "24h", "72h"].map(|t| pick(cx, t, s.litterbox_time == t, move |s| s.litterbox_time = t.to_string()))))),
-            ),
-            settings::Service::Catbox => (
-                "Files stay online; anyone with the link can see them.".into(),
-                Some(
-                    col()
-                        .child(row().child("Userhash").child(field("catbox-hash", s.catbox_userhash.clone(), App::put(cx, |s, v| s.catbox_userhash = v)).password().hint("optional").width(270.0)))
-                        .child(small("The userhash of a free Catbox account. With it, uploads go into that account and Sharecrab can delete them. Without it, they can't be deleted.")),
-                ),
-            ),
-            settings::Service::Uguu => ("Files are deleted after about 3 hours.".into(), None),
-            settings::Service::Vgyme => ("For pictures only.".into(), None),
-            settings::Service::Custom => (
-                "Your own server or service.".into(),
-                Some(col().child(row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader)))))),
-            ),
-            svc => (format!("Files go into your own {}.", svc.short()), Some(self.cloud_part(svc, s, cx))),
+        let choice = dropdown("service", settings::Service::ALL.iter().map(|v| v.short()), at, choose).notes(settings::Service::ALL.iter().map(|v| v.info().note)).width(220.0);
+        let info = s.service.info();
+        let more = match info.sends {
+            Sends::Form(form) => (!form.asks.is_empty()).then(|| col().children(form.asks.iter().map(|a| Self::asked(a, s, cx)))),
+            Sends::Account(k) => Some(self.cloud_part(s.service, k, s, cx)),
         };
-        let head = row().gap(px(CARD_GAP)).child(card_head("\u{E774}", "Where to upload", &about)).child(row().flex_none().child(choice));
+        let head = row().gap(px(CARD_GAP)).child(card_head("\u{E774}", "Where to upload", info.about)).child(row().flex_none().child(choice));
         let mut card = card_box().child(head).children(more.map(|m| div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(m)));
         // Settings search finds each place by its name.
         for svc in settings::Service::ALL {
@@ -103,6 +78,26 @@ impl App {
             .child(toggle(cx, "upload-all", "\u{E898}", "Upload every capture after it's taken", "Each screenshot and recording goes to the place chosen below.", s.upload_image, |s, v| s.upload_image = v))
             .child(setsearch::setting("Where to upload", "Where captures and files go when they're uploaded.", card))
             .child(self.test_button(s, cx))
+    }
+
+    /// One of the settings of a destination.
+    fn asked(ask: &Ask, s: &Settings, cx: &Context<Self>) -> AnyElement {
+        match *ask {
+            Ask::Typed(t) => Self::typed(t, s, cx).into_any_element(),
+            Ask::Check { id, text, get, set } => check(id, get(s), text, App::put(cx, set)).into_any_element(),
+            Ask::OneOf { name, of, get, set } => wrap().child(name).children(of.iter().map(|t| pick(cx, *t, get(s) == *t, move |s| set(s, t.to_string())))).into_any_element(),
+            Ask::Says(text) => small(text).into_any_element(),
+            Ask::OwnUploader => row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader)))).into_any_element(),
+        }
+    }
+
+    fn typed(t: Typed, s: &Settings, cx: &Context<Self>) -> Div {
+        row().child(t.name).child(Self::typed_field(t, s, cx))
+    }
+
+    pub(in crate::ui) fn typed_field(t: Typed, s: &Settings, cx: &Context<Self>) -> Field {
+        let field = field(t.id, (t.get)(s), App::put(cx, t.set)).hint(t.hint).width(t.width);
+        if t.hidden { field.password() } else { field }
     }
 
     /// Whether a secret is kept. The page is drawn again when a slow store has answered.
@@ -130,42 +125,35 @@ impl App {
     }
 
     /// Google Drive, Dropbox, OneDrive: the person's own registration, and signing in.
-    pub(super) fn cloud_part(&self, svc: settings::Service, s: &Settings, cx: &mut Context<Self>) -> Div {
-        let Some(k) = crate::cloud::kind(svc) else { return div() };
+    pub(super) fn cloud_part(&self, svc: settings::Service, k: Account, s: &Settings, cx: &mut Context<Self>) -> Div {
+        let name = svc.short();
         let register = k.register;
-        let help = format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", k.name, k.name) + k.how;
-        let (key, name, set): (&str, &str, fn(&mut Settings, String)) = match svc {
-            settings::Service::Dropbox => (&s.dropbox_app_key, "App key", |s, v| s.dropbox_app_key = v),
-            settings::Service::OneDrive => (&s.onedrive_client_id, "Application (client) ID", |s, v| s.onedrive_client_id = v),
-            _ => (&s.gdrive_client_id, "Client ID", |s, v| s.gdrive_client_id = v),
-        };
-        let secret = (svc == settings::Service::GoogleDrive)
-            .then(|| row().child("Client secret").child(field("cloud-secret", s.gdrive_client_secret.clone(), App::put(cx, |s, v| s.gdrive_client_secret = v)).password().width(330.0)));
-        let account = if Self::has_secret(&crate::cloud::target(svc), cx) {
-            row().child(label(&format!("✔ Signed in to {}", k.name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, cx| in_background(cx, move || Some(crate::cloud::sign_out(svc)), |_, (), _| {}))))
+        let help = format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", name, name) + k.how;
+        let account = if Self::has_secret(name, cx) {
+            row().child(label(&format!("✔ Signed in to {}", name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, cx| in_background(cx, move || Some(crate::cloud::sign_out(svc)), |_, (), _| {}))))
         } else {
             let sign_in = App::on(cx, move |app, _, _| {
                 let (shared, s) = (app.shared.clone(), app.shared.settings());
-                app.toast(format!("Sign in to {} in your browser…", k.name), false);
+                app.toast(format!("Sign in to {} in your browser…", name), false);
                 std::thread::spawn(move || {
-                    shared.send(match crate::cloud::sign_in(&s, svc) {
+                    shared.send(match crate::cloud::sign_in(&s, svc, &k) {
                         Ok(false) => return,
-                        Ok(true) => Event::Status(format!("Signed in to {}.", svc.short())),
-                        Err(e) => Event::Failed(format!("Signing in to {} didn't work: {e}", svc.short())),
+                        Ok(true) => Event::Status(format!("Signed in to {name}.")),
+                        Err(e) => Event::Failed(format!("Signing in to {name} didn't work: {e}")),
                     });
                 });
             });
-            row().child(btn(format!("Sign in to {}…", k.name)).tip("Opens the sign-in page in your browser; come back here when it says you're signed in.").click(sign_in))
+            row().child(btn(format!("Sign in to {}…", name)).tip("Opens the sign-in page in your browser; come back here when it says you're signed in.").click(sign_in))
         };
         col()
             .child(small(help))
             .child(
                 row()
-                    .child(btn(format!("Open the {} page", k.name)).small().click(move |_, _| tasks::open_url(register)))
+                    .child(btn(format!("Open the {} page", name)).small().click(move |_, _| tasks::open_url(register)))
                     .child(btn("Copy the redirect address").small().click(App::on(cx, |app, _, _| { app.copy(crate::cloud::REDIRECT, "Address copied"); }))),
             )
-            .child(row().child(name.to_string()).child(field(format!("cloud-{}", svc.short()), key, App::put(cx, set)).width(330.0)))
-            .children(secret)
+            .child(Self::typed(k.app, s, cx))
+            .children(k.secret.map(|t| Self::typed(t, s, cx)))
             .child(account)
             .child(Self::ask_again())
     }
@@ -174,9 +162,8 @@ impl App {
     pub(super) fn test_button(&self, s: &Settings, cx: &Context<Self>) -> Div {
         let test = App::on(cx, |app, _, cx| {
             let s = app.shared.settings();
-            let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(&s).map(|_| ()) };
             let tested = place(&s);
-            if let Err(says) = ready {
+            if let Err(says) = crate::upload::ready(s.service, &s) {
                 app.upload_test = Some(Tested { place: tested, says });
                 return;
             }

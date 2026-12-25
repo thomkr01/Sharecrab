@@ -1,7 +1,9 @@
 //! Settings, kept in one small JSON file. Defaults follow MECHANICS.md.
 
 pub use crate::action::Action;
+pub use crate::hosts::Service;
 use crate::movie::{by_kind, WEBM_ONLY};
+pub use crate::shares::ShareService;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -130,78 +132,6 @@ impl Corner {
             Corner::TopRight => "Top right",
             Corner::BottomLeft => "Bottom left",
             Corner::BottomRight => "Bottom right",
-        }
-    }
-}
-
-/// Where uploads go. The original's built-ins include Imgur (its default image host), vgy.me
-/// and Uguu (UploadersLib ImageDestination / FileDestination enums); Catbox and Litterbox are
-/// popular no-account hosts the original reaches through custom uploaders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Service {
-    #[default]
-    Catbox,
-    Litterbox,
-    Imgur,
-    Uguu,
-    Vgyme,
-    Custom,
-    Dropbox,
-    OneDrive,
-    GoogleDrive,
-}
-
-impl Service {
-    pub const ALL: [Service; 9] = [
-        Service::Catbox,
-        Service::Litterbox,
-        Service::Imgur,
-        Service::Uguu,
-        Service::Vgyme,
-        Service::Dropbox,
-        Service::OneDrive,
-        Service::GoogleDrive,
-        Service::Custom,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Service::Catbox => "Catbox (no account, kept)",
-            Service::Litterbox => "Litterbox (no account, temporary)",
-            Service::Imgur => "Imgur (needs a Client ID)",
-            Service::Uguu => "Uguu (no account, 3 hours)",
-            Service::Vgyme => "vgy.me (pictures)",
-            Service::Custom => "Custom uploader",
-            Service::Dropbox => "Dropbox (your account)",
-            Service::OneDrive => "OneDrive (your account)",
-            Service::GoogleDrive => "Google Drive (your account)",
-        }
-    }
-
-    /// What the list of destinations says under the name.
-    pub fn note(self) -> &'static str {
-        match self {
-            Service::Catbox => "No account, files are kept",
-            Service::Litterbox => "No account, files are temporary",
-            Service::Imgur => "Needs a Client ID",
-            Service::Uguu => "No account, kept 3 hours",
-            Service::Vgyme => "Pictures only",
-            Service::Custom => "Your own server",
-            Service::Dropbox | Service::OneDrive | Service::GoogleDrive => "Your account",
-        }
-    }
-
-    pub fn short(self) -> &'static str {
-        match self {
-            Service::Catbox => "Catbox",
-            Service::Litterbox => "Litterbox",
-            Service::Imgur => "Imgur",
-            Service::Uguu => "Uguu",
-            Service::Vgyme => "vgy.me",
-            Service::Custom => "Custom uploader",
-            Service::Dropbox => "Dropbox",
-            Service::OneDrive => "OneDrive",
-            Service::GoogleDrive => "Google Drive",
         }
     }
 }
@@ -525,86 +455,6 @@ pub struct Settings {
     pub disable_logging: bool,
     /// "Still running in the tray" was said, the first time the window was closed: it is said once only.
     pub told_about_tray: bool,
-}
-
-/// The link-sharing services. Adapted from ShareX (URLSharingServices), changed for Rust.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ShareService {
-    #[default]
-    Email,
-    Facebook,
-    Reddit,
-    Pinterest,
-    Tumblr,
-    LinkedIn,
-    StumbleUpon,
-    Delicious,
-    VK,
-    Pushbullet,
-    GoogleImageSearch,
-    BingVisualSearch,
-    Custom,
-}
-
-impl ShareService {
-    pub const ALL: [ShareService; 13] = [
-        ShareService::Email,
-        ShareService::Facebook,
-        ShareService::Reddit,
-        ShareService::Pinterest,
-        ShareService::Tumblr,
-        ShareService::LinkedIn,
-        ShareService::StumbleUpon,
-        ShareService::Delicious,
-        ShareService::VK,
-        ShareService::Pushbullet,
-        ShareService::GoogleImageSearch,
-        ShareService::BingVisualSearch,
-        ShareService::Custom,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ShareService::Email => "E-mail",
-            ShareService::Facebook => "Facebook",
-            ShareService::Reddit => "Reddit",
-            ShareService::Pinterest => "Pinterest",
-            ShareService::Tumblr => "Tumblr",
-            ShareService::LinkedIn => "LinkedIn",
-            ShareService::StumbleUpon => "StumbleUpon (closed; goes to Mix)",
-            ShareService::Delicious => "Delicious (closed)",
-            ShareService::VK => "VK",
-            ShareService::Pushbullet => "Pushbullet (needs an access token)",
-            ShareService::GoogleImageSearch => "Google image search",
-            ShareService::BingVisualSearch => "Bing visual search",
-            ShareService::Custom => "Custom address",
-        }
-    }
-
-    /// ShareX's import name (URLSharingServiceDestination).
-    pub fn from_sharex(name: &str) -> Option<ShareService> {
-        ShareService::ALL.into_iter().find(|s| format!("{s:?}").eq_ignore_ascii_case(name))
-    }
-
-    /// The address that shares `url` (Pushbullet is sent instead: None).
-    pub fn address(self, url: &str, custom: &str) -> Option<String> {
-        let u = percent(url);
-        Some(match self {
-            ShareService::Email => format!("mailto:?body={u}"),
-            ShareService::Facebook => format!("https://www.facebook.com/sharer/sharer.php?u={u}"),
-            ShareService::Reddit => format!("https://www.reddit.com/submit?url={u}"),
-            ShareService::Pinterest => format!("https://pinterest.com/pin/create/button/?url={u}&media={u}"),
-            ShareService::Tumblr => format!("https://www.tumblr.com/widgets/share/tool?canonicalUrl={u}"),
-            ShareService::LinkedIn => format!("https://www.linkedin.com/sharing/share-offsite/?url={u}"),
-            ShareService::StumbleUpon => format!("https://www.stumbleupon.com/submit?url={u}"),
-            ShareService::Delicious => format!("https://del.icio.us/save?v=5&noui&jump=close&url={u}"),
-            ShareService::VK => format!("https://vk.com/share.php?url={u}"),
-            ShareService::GoogleImageSearch => format!("https://lens.google.com/uploadbyurl?url={u}"),
-            ShareService::BingVisualSearch => format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{u}"),
-            ShareService::Custom => custom.replace("{url}", &u).replace("$url$", &u),
-            ShareService::Pushbullet => return None,
-        })
-    }
 }
 
 /// Characters other than letters, digits and -._~ as %XX (for addresses).

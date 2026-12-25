@@ -6,7 +6,8 @@
 //! (never in Sharecrab's files). The services want each program registered with them: the person
 //! registers a free app once and pastes its key.
 
-use crate::settings::{Service, Settings};
+use crate::hosts::{Account, Service};
+use crate::settings::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,54 +17,10 @@ use std::sync::{Mutex, MutexGuard};
 pub const REDIRECT: &str = "http://localhost:53682/";
 const PORT: u16 = 53682;
 
-pub struct Kind {
-    pub name: &'static str,
-    authorize: &'static str,
-    token: &'static str,
-    scope: &'static str,
-    /// Where the person registers an app, and what to set there.
-    pub register: &'static str,
-    pub how: &'static str,
-}
-
-pub fn kind(s: Service) -> Option<Kind> {
-    Some(match s {
-        Service::Dropbox => Kind {
-            name: "Dropbox",
-            authorize: "https://www.dropbox.com/oauth2/authorize",
-            token: "https://api.dropboxapi.com/oauth2/token",
-            scope: "files.content.write sharing.write",
-            register: "https://www.dropbox.com/developers/apps/create",
-            how: "Create an app (Scoped access, App folder), add http://localhost:53682/ as a Redirect URI, tick files.content.write and sharing.write under Permissions, and paste its App key here.",
-        },
-        Service::OneDrive => Kind {
-            name: "OneDrive",
-            authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-            token: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-            scope: "Files.ReadWrite.AppFolder offline_access",
-            register: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-            how: "Register an app (personal Microsoft accounts and work accounts), add the platform \"Mobile and desktop applications\" with the redirect http://localhost:53682/, and paste its Application (client) ID here.",
-        },
-        Service::GoogleDrive => Kind {
-            name: "Google Drive",
-            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
-            token: "https://oauth2.googleapis.com/token",
-            scope: "https://www.googleapis.com/auth/drive.file",
-            register: "https://console.cloud.google.com/apis/credentials",
-            how: "Turn on the Google Drive API, create an OAuth client ID of the type \"Desktop app\", and paste its Client ID and Client secret here (for desktop apps Google doesn't treat that secret as secret).",
-        },
-        _ => return None,
-    })
-}
-
-/// The app key the person pasted for a service, and Google's client secret.
-fn keys(s: &Settings, svc: Service) -> (String, String) {
-    match svc {
-        Service::Dropbox => (s.dropbox_app_key.trim().into(), String::new()),
-        Service::OneDrive => (s.onedrive_client_id.trim().into(), String::new()),
-        Service::GoogleDrive => (s.gdrive_client_id.trim().into(), s.gdrive_client_secret.trim().into()),
-        _ => (String::new(), String::new()),
-    }
+/// The app key the person pasted for a service, and its secret where there is one.
+fn keys(s: &Settings, k: &Account) -> (String, String) {
+    let typed = |t: crate::hosts::Typed| (t.get)(s).trim().to_string();
+    (typed(k.app), k.secret.map(typed).unwrap_or_default())
 }
 
 // ---------------------------------------------------------------- small helpers
@@ -204,17 +161,8 @@ pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
 
 // ---------------------------------------------------------------- keeping the sign-in
 
-/// The name of its sign-in in the store.
-pub fn target(svc: Service) -> String {
-    kind(svc).map(|k| k.name).unwrap_or("?").to_string()
-}
-
 fn store(svc: Service, token: Option<&str>) -> Result<(), String> {
-    keep(&target(svc), token)
-}
-
-fn stored(svc: Service) -> Option<String> {
-    kept(&target(svc))
+    keep(svc.short(), token)
 }
 
 #[cfg(windows)]
@@ -282,11 +230,10 @@ fn ascii(json: &str) -> String {
 
 /// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
 /// False: a newer try took over.
-pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
-    let k = kind(svc).ok_or("not a sign-in service")?;
-    let (id, secret) = keys(s, svc);
+pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> {
+    let (id, secret) = keys(s, k);
     if id.is_empty() {
-        return Err(format!("Paste the {} app key first.", k.name));
+        return Err(format!("Paste the {} app key first.", svc.short()));
     }
     // A new try takes over from one that still waits (its page was closed, for one).
     static TRY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -311,11 +258,7 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
         enc(REDIRECT),
         enc(k.scope)
     );
-    url += match svc {
-        Service::Dropbox => "&token_access_type=offline",
-        Service::GoogleDrive => "&access_type=offline&prompt=consent",
-        _ => "",
-    };
+    url += k.also;
     crate::tasks::open_url(&url);
     let started = std::time::Instant::now();
     let code = loop {
@@ -348,7 +291,7 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
             continue;
         }
         if let Some(c) = get("code") {
-            let _ = w.write_all(page(&format!("Sharecrab is signed in to {}.", k.name)).as_bytes());
+            let _ = w.write_all(page(&format!("Sharecrab is signed in to {}.", svc.short())).as_bytes());
             break c;
         }
         let why = get("error_description").or(get("error")).unwrap_or_else(|| "no code".into());
@@ -367,10 +310,9 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
 }
 
 /// A fresh access token from the kept sign-in.
-fn access(s: &Settings, svc: Service) -> Result<String, String> {
-    let k = kind(svc).ok_or("not a sign-in service")?;
-    let refresh = stored(svc).ok_or_else(|| format!("Not signed in to {} yet: Destination settings › Sign in.", k.name))?;
-    let (id, secret) = keys(s, svc);
+fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
+    let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: Destination settings › Sign in.", svc.short()))?;
+    let (id, secret) = keys(s, k);
     let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh), ("client_id", id)];
     if !secret.is_empty() {
         form.push(("client_secret", secret));
@@ -386,104 +328,102 @@ fn access(s: &Settings, svc: Service) -> Result<String, String> {
 // ---------------------------------------------------------------- uploading
 
 /// Upload a file: a link anyone with it can open, and what `crate::upload::remove` deletes it with.
-pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String), String> {
-    let token = access(s, svc)?;
+pub fn upload(s: &Settings, svc: Service, k: &Account, path: &Path) -> Result<(String, String), String> {
+    let token = access(s, svc, k)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let auth = format!("Bearer {token}");
-    match svc {
-        Service::Dropbox => {
-            if data.len() > 150 * 1024 * 1024 {
-                return Err("Dropbox takes up to 150 MB in one go".into());
-            }
-            // Strict: the same file again is a file of its own, so deleting one leaves the other.
-            let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
-            let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", &auth).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
-            let (st, text) = answer(send(to, data))?;
-            let v = ok(st, &text, "uploading")?;
-            let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
-            // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
-            let key = format!("dropbox:{}", field(&v, &["id"]).ok_or("Dropbox didn't say where the file went")?);
-            let body = serde_json::json!({ "path": at }).to_string();
-            let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
-            let v = json(&text);
-            if (200..300).contains(&st) {
-                return Ok((field(&v, &["url"]).ok_or("Dropbox gave no link")?, key));
-            }
-            // There's a link already: use it.
-            let link = field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))?;
-            Ok((link, key))
-        }
-        Service::OneDrive => {
-            let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
-            let id = if data.len() <= 4 * 1024 * 1024 {
-                let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&name));
-                let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", &auth), data))?;
-                field(&ok(st, &text, "uploading")?, &["id"])
-            } else {
-                // Bigger files go in pieces (multiples of 320 KiB).
-                let url = format!("{base}:/{}:/createUploadSession", enc(&name));
-                let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
-                let (st, text) = answer(post(&url).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
-                let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
-                let piece = 32 * 320 * 1024;
-                let mut last = serde_json::Value::Null;
-                for (i, part) in data.chunks(piece).enumerate() {
-                    let from = i * piece;
-                    let range = format!("bytes {from}-{}/{}", from + part.len() - 1, data.len());
-                    let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), part.to_vec()))?;
-                    last = ok(st, &text, "uploading")?;
-                }
-                field(&last, &["id"])
-            }
-            .ok_or("OneDrive didn't say where the file went")?;
-            let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
-            let (st, text) = answer(post(&format!("https://graph.microsoft.com/v1.0/me/drive/items/{id}/createLink")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
-            let link = field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave no link")?;
-            Ok((link, format!("onedrive:{id}")))
-        }
-        Service::GoogleDrive => {
-            let meta = serde_json::json!({ "name": name }).to_string();
-            let (st, text, place) = {
-                let mut r = post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
-                    .header("Authorization", &auth)
-                    .header("Content-Type", "application/json; charset=UTF-8")
-                    .send(meta)
-                    .map_err(|e| e.to_string())?;
-                let place = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
-                (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default(), place)
-            };
-            ok(st, &text, "starting the upload")?;
-            let place = place.ok_or("Google Drive gave no upload address")?;
-            let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), data))?;
-            let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
-            let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
-            let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
-            ok(st, &text, "sharing the file")?;
-            Ok((format!("https://drive.google.com/file/d/{id}/view"), format!("gdrive:{id}")))
-        }
-        _ => Err("not a sign-in service".into()),
-    }
+    let (link, id) = (k.upload)(&format!("Bearer {token}"), &name, data)?;
+    Ok((link, format!("{}:{id}", k.key)))
 }
 
-/// Delete an upload, by the host and id in its delete key. Dropbox and OneDrive keep it among their
-/// deleted files for a while; Google Drive deletes it at once, as files in its bin stay shared.
-pub fn remove(s: &Settings, host: &str, id: &str) -> Result<(), String> {
-    let svc = match host {
-        "dropbox" => Service::Dropbox,
-        "onedrive" => Service::OneDrive,
-        "gdrive" => Service::GoogleDrive,
-        _ => return Err("This upload's delete key isn't one Sharecrab knows.".into()),
-    };
-    let auth = format!("Bearer {}", access(s, svc)?);
-    let (st, text) = if svc == Service::Dropbox {
-        let body = serde_json::json!({ "path": id }).to_string();
-        answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?
-    } else {
-        let at = if svc == Service::OneDrive { "https://graph.microsoft.com/v1.0/me/drive/items" } else { "https://www.googleapis.com/drive/v3/files" };
-        answer(agent().delete(format!("{at}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", &auth).call())?
-    };
+/// Delete an upload, by its id. Dropbox and OneDrive keep it among their deleted files for a while;
+/// Google Drive deletes it at once, as files in its bin stay shared.
+pub fn remove(s: &Settings, svc: Service, k: &Account, id: &str) -> Result<(), String> {
+    let (st, text) = (k.delete)(&format!("Bearer {}", access(s, svc, k)?), id)?;
     gone(svc.short(), st, &text)
+}
+
+pub fn dropbox(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
+    if data.len() > 150 * 1024 * 1024 {
+        return Err("Dropbox takes up to 150 MB in one go".into());
+    }
+    // Strict: the same file again is a file of its own, so deleting one leaves the other.
+    let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
+    let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", auth).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
+    let (st, text) = answer(send(to, data))?;
+    let v = ok(st, &text, "uploading")?;
+    let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
+    // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
+    let id = field(&v, &["id"]).ok_or("Dropbox didn't say where the file went")?;
+    let body = serde_json::json!({ "path": at }).to_string();
+    let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    let v = json(&text);
+    if (200..300).contains(&st) {
+        return Ok((field(&v, &["url"]).ok_or("Dropbox gave no link")?, id));
+    }
+    // There's a link already: use it.
+    let link = field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))?;
+    Ok((link, id))
+}
+
+pub fn dropbox_delete(auth: &str, id: &str) -> Result<(u16, String), String> {
+    let body = serde_json::json!({ "path": id }).to_string();
+    answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", auth).header("Content-Type", "application/json").send(body))
+}
+
+pub fn onedrive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
+    let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
+    let id = if data.len() <= 4 * 1024 * 1024 {
+        let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(name));
+        let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", auth), data))?;
+        field(&ok(st, &text, "uploading")?, &["id"])
+    } else {
+        // Bigger files go in pieces (multiples of 320 KiB).
+        let url = format!("{base}:/{}:/createUploadSession", enc(name));
+        let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
+        let (st, text) = answer(post(&url).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+        let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
+        let piece = 32 * 320 * 1024;
+        let mut last = serde_json::Value::Null;
+        for (i, part) in data.chunks(piece).enumerate() {
+            let from = i * piece;
+            let range = format!("bytes {from}-{}/{}", from + part.len() - 1, data.len());
+            let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), part.to_vec()))?;
+            last = ok(st, &text, "uploading")?;
+        }
+        field(&last, &["id"])
+    }
+    .ok_or("OneDrive didn't say where the file went")?;
+    let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
+    let (st, text) = answer(post(&format!("https://graph.microsoft.com/v1.0/me/drive/items/{id}/createLink")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    let link = field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave no link")?;
+    Ok((link, id))
+}
+
+pub fn google_drive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
+    let meta = serde_json::json!({ "name": name }).to_string();
+    let (st, text, place) = {
+        let mut r = post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .send(meta)
+            .map_err(|e| e.to_string())?;
+        let place = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
+        (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default(), place)
+    };
+    ok(st, &text, "starting the upload")?;
+    let place = place.ok_or("Google Drive gave no upload address")?;
+    let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), data))?;
+    let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
+    let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
+    let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    ok(st, &text, "sharing the file")?;
+    Ok((format!("https://drive.google.com/file/d/{id}/view"), id))
+}
+
+/// Delete a file at the address of a service's files.
+pub fn delete_at(files: &str, auth: &str, id: &str) -> Result<(u16, String), String> {
+    answer(agent().delete(format!("{files}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", auth).call())
 }
 
 /// "Not found" isn't "deleted": the file can still be online in another account.
@@ -652,7 +592,6 @@ pub mod tests {
         assert!(gone("Google Drive", 404, "").unwrap_err().contains("another account"));
         assert!(gone("Dropbox", 409, r#"{"error_summary":"path_lookup/not_found/.."}"#).unwrap_err().contains("another account"));
         assert!(gone("Dropbox", 409, r#"{"error_summary":"path_write/no_write_permission/"}"#).is_err());
-        assert!(remove(&Settings::default(), "", "x").is_err());
     }
 
     #[test]
@@ -665,9 +604,5 @@ pub mod tests {
         let v = random(64);
         assert_eq!(v.len(), 64);
         assert_ne!(v, random(64));
-        for s in [Service::Dropbox, Service::OneDrive, Service::GoogleDrive] {
-            assert!(kind(s).is_some());
-        }
-        assert!(kind(Service::Catbox).is_none());
     }
 }

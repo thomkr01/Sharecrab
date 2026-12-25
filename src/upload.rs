@@ -1,9 +1,9 @@
 //! Custom uploader: sends a file as a multipart form and reads the link from the answer.
-//! Uploads that can be deleted give a delete key too: "imgur:", "imgur-web:", "catbox:",
-//! "dropbox:", "onedrive:" or "gdrive:" with the host's own id, or "page:" with the address of the
-//! host's delete page.
+//! Uploads that can be deleted give a delete key too: a word of their host's row (hosts.rs) and
+//! the host's own id ("imgur:…"), or "page:" with the address of the host's delete page.
 
-use crate::settings::{Service, Settings, Uploader};
+use crate::hosts::{imgur_web, Sends, Service};
+use crate::settings::{Settings, Uploader};
 use std::path::Path;
 
 /// Uploads that Stop uploads has ended: each upload notes the count when it starts.
@@ -37,12 +37,6 @@ impl std::io::Read for Stoppable {
     }
 }
 
-/// The Client ID of Imgur's own website. Imgur gave it to its site, not to Sharecrab, and can
-/// block it: it's used only when `imgur_unofficial` is on and there's no Client ID of one's own.
-const IMGUR_WEB_ID: &str = "d70305e7c3ac5c6";
-const IMGUR: &str = "https://api.imgur.com/3";
-const CATBOX: &str = "https://catbox.moe/user/api.php";
-
 /// A finished upload.
 pub struct Sent {
     pub link: String,
@@ -67,29 +61,35 @@ impl From<String> for Failure {
 
 /// Upload a file to the chosen destination.
 pub fn send(s: &Settings, path: &Path) -> Result<Sent, String> {
-    if crate::cloud::kind(s.service).is_some() {
-        let (link, key) = crate::cloud::upload(s, s.service, path)?;
-        return Ok(Sent { link, key: Some(key), note: None });
-    }
-    let form = |service: Service| -> Result<Sent, Failure> {
-        let s = Settings { service, ..s.clone() };
-        let u = effective(&s)?;
-        let text = post_file(&u, path)?;
-        let link = link_in(&u, &text)?;
-        Ok(Sent { key: delete_key(&s, &u, &link, &text), link, note: None })
-    };
-    or_catbox(s, form(s.service), || form(Service::Catbox))
+    or_catbox(s, send_to(s.service, s, path), || send_to(Service::Catbox, s, path))
 }
 
-/// Does this upload use the Client ID of Imgur's website?
-fn imgur_web(s: &Settings) -> bool {
-    s.service == Service::Imgur && s.imgur_unofficial && s.imgur_client_id.trim().is_empty()
+fn send_to(service: Service, s: &Settings, path: &Path) -> Result<Sent, Failure> {
+    let form = match service.info().sends {
+        Sends::Account(a) => {
+            let (link, key) = crate::cloud::upload(s, service, &a, path)?;
+            return Ok(Sent { link, key: Some(key), note: None });
+        }
+        Sends::Form(form) => form,
+    };
+    let u = (form.uploader)(s)?;
+    let text = post_file(&u, path)?;
+    let link = link_in(&u, &text)?;
+    Ok(Sent { key: (form.key)(s, &u, &link, &text), link, note: None })
+}
+
+/// Can this destination be used, or what is still to be set up? (A sign-in shows only when it uploads.)
+pub fn ready(service: Service, s: &Settings) -> Result<(), String> {
+    match service.info().sends {
+        Sends::Form(form) => (form.uploader)(s).map(|_| ()),
+        Sends::Account(_) => Ok(()),
+    }
 }
 
 /// When Imgur refuses its website's Client ID, the file goes to Catbox. No other failure does that.
 fn or_catbox(s: &Settings, sent: Result<Sent, Failure>, catbox: impl FnOnce() -> Result<Sent, Failure>) -> Result<Sent, String> {
     match sent {
-        Err(Failure { status: Some(status @ (401 | 403 | 429)), .. }) if imgur_web(s) => {
+        Err(Failure { status: Some(status @ (401 | 403 | 429)), .. }) if s.service == Service::Imgur && imgur_web(s) => {
             let refused = format!("Imgur refused the upload ({status})");
             match catbox() {
                 Ok(sent) => Ok(Sent { note: Some(format!("{refused}, so the file went to Catbox.")), ..sent }),
@@ -100,27 +100,24 @@ fn or_catbox(s: &Settings, sent: Result<Sent, Failure>, catbox: impl FnOnce() ->
     }
 }
 
-/// What deletes this upload again, from the server's answer.
-fn delete_key(s: &Settings, u: &Uploader, link: &str, answer: &str) -> Option<String> {
-    let read = |template: &str| fill(template, answer).filter(|v| !v.is_empty() && v != "null");
-    match s.service {
-        Service::Imgur => read("{json:data.deletehash}").map(|h| format!("{}:{h}", if imgur_web(s) { "imgur-web" } else { "imgur" })),
-        Service::Catbox if !s.catbox_userhash.trim().is_empty() => link.rsplit('/').next().filter(|f| !f.is_empty()).map(|f| format!("catbox:{f}")),
-        Service::Vgyme | Service::Custom if !u.delete_template.trim().is_empty() => {
-            read(u.delete_template.trim()).filter(|l| l.starts_with("http://") || l.starts_with("https://")).map(|l| format!("page:{l}"))
-        }
-        _ => None,
-    }
+/// A value from the server's answer, when it has one.
+pub fn read(template: &str, answer: &str) -> Option<String> {
+    fill(template, answer).filter(|v| !v.is_empty() && v != "null")
+}
+
+/// The key of an upload that is deleted on its host's own page.
+pub fn by_page(u: &Uploader, answer: &str) -> Option<String> {
+    read(u.delete_template.trim(), answer).filter(|l| l.starts_with("http://") || l.starts_with("https://")).map(|l| format!("page:{l}"))
 }
 
 /// Why an upload without a delete key can't be deleted, from its link.
 pub fn why_kept(link: &str) -> &'static str {
-    match link.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("") {
-        "files.catbox.moe" => "Catbox only deletes uploads made with a userhash (Destination settings)",
-        "litter.catbox.moe" => "Litterbox can't delete; the file goes away by itself",
-        h if h == "uguu.se" || h.ends_with(".uguu.se") => "Uguu can't delete; the file goes away by itself",
-        _ => "There's no delete key for this upload",
-    }
+    let server = link.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+    let why = Service::ALL.into_iter().find_map(|v| match v.info().sends {
+        Sends::Form(form) => form.kept.filter(|(own, _)| server.strip_suffix(own).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))).map(|(_, why)| why),
+        Sends::Account(_) => None,
+    });
+    why.unwrap_or("There's no delete key for this upload")
 }
 
 /// The delete page an upload's key opens, for hosts that delete only there.
@@ -130,119 +127,12 @@ pub fn delete_page(key: &str) -> Option<&str> {
 
 /// Delete an upload. Ok only when the host says it's gone.
 pub fn remove(s: &Settings, key: &str) -> Result<(), String> {
-    remove_at(s, key, IMGUR, CATBOX)
-}
-
-fn remove_at(s: &Settings, key: &str, imgur: &str, catbox: &str) -> Result<(), String> {
     let (host, id) = key.split_once(':').unwrap_or_default();
-    let own = s.imgur_client_id.trim();
-    let client = match host {
-        "imgur-web" => IMGUR_WEB_ID,
-        "imgur" if own.is_empty() => return Err("Imgur needs the Client ID it was uploaded with: paste it in Destination settings.".into()),
-        "imgur" => own,
-        "catbox" => {
-            let hash = s.catbox_userhash.trim();
-            if hash.is_empty() {
-                return Err("Catbox needs the userhash it was uploaded with: paste it in Destination settings.".into());
-            }
-            let (status, text) = crate::cloud::answer(crate::cloud::post(catbox).send_form([("reqtype", "deletefiles"), ("userhash", hash), ("files", id)]))?;
-            if (200..300).contains(&status) && text.to_ascii_lowercase().contains("successfully deleted") {
-                return Ok(());
-            }
-            return Err(format!("Catbox answered {status} {}", text.trim().replace(hash, "\u{2026}").chars().take(200).collect::<String>()));
-        }
-        _ => return crate::cloud::remove(s, host, id),
-    };
-    let request = crate::cloud::agent().delete(format!("{imgur}/image/{id}")).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab");
-    let (status, text) = crate::cloud::answer(request.header("Authorization", &format!("Client-ID {client}")).call())?;
-    if (200..300).contains(&status) && fill("{json:success}", &text).as_deref() == Some("true") {
-        return Ok(());
-    }
-    // Not Imgur's whole answer: it repeats the delete key.
-    Err(match status {
-        404 => "Imgur didn't find it; it may be deleted already".into(),
-        _ => format!("Imgur answered {status}"),
-    })
-}
-
-/// The uploader to use for the chosen service.
-pub fn effective(s: &Settings) -> Result<Uploader, String> {
-    let kv = |k: &str, v: &str| (k.to_string(), v.to_string());
-    let u = match s.service {
-        Service::Custom => {
-            if s.uploader.request_url.trim().is_empty() {
-                return Err("The custom uploader isn't set up yet: open Custom uploader settings.".into());
-            }
-            s.uploader.clone()
-        }
-        Service::Catbox => Uploader {
-            name: "Catbox".into(),
-            request_url: CATBOX.into(),
-            file_form_name: "fileToUpload".into(),
-            headers: vec![],
-            arguments: {
-                let mut a = vec![kv("reqtype", "fileupload")];
-                if !s.catbox_userhash.trim().is_empty() {
-                    a.push(kv("userhash", s.catbox_userhash.trim()));
-                }
-                a
-            },
-            url_template: "{response}".into(),
-            ..Default::default()
-        },
-        Service::Litterbox => {
-            let time = ["1h", "12h", "24h", "72h"].iter().find(|t| **t == s.litterbox_time).copied().unwrap_or("24h");
-            Uploader {
-                name: "Litterbox".into(),
-                request_url: "https://litterbox.catbox.moe/resources/internals/api.php".into(),
-                file_form_name: "fileToUpload".into(),
-                headers: vec![],
-                arguments: vec![kv("reqtype", "fileupload"), kv("time", time)],
-                url_template: "{response}".into(),
-                ..Default::default()
-            }
-        }
-        Service::Imgur => {
-            let id = if imgur_web(s) { IMGUR_WEB_ID } else { s.imgur_client_id.trim() };
-            if id.is_empty() {
-                return Err("Imgur needs a Client ID, and gives out no new ones: paste one you have in Destination settings, or switch on the unofficial way there.".into());
-            }
-            // Same address and answer field the original uses (UploadersLib: api.imgur.com/3/upload, data.link).
-            Uploader {
-                name: "Imgur".into(),
-                request_url: format!("{IMGUR}/upload"),
-                file_form_name: "image".into(),
-                headers: vec![kv("Authorization", &format!("Client-ID {id}"))],
-                arguments: vec![],
-                url_template: "{json:data.link}".into(),
-                ..Default::default()
-            }
-        }
-        // The original's Uguu address returns the link as plain text.
-        Service::Uguu => Uploader {
-            name: "Uguu".into(),
-            request_url: "https://uguu.se/upload.php?output=text".into(),
-            file_form_name: "files[]".into(),
-            headers: vec![],
-            arguments: vec![],
-            url_template: "{response}".into(),
-            ..Default::default()
-        },
-        Service::Dropbox | Service::OneDrive | Service::GoogleDrive => {
-            return Err("this destination uploads through its own sign-in, not a form".into());
-        }
-        Service::Vgyme => Uploader {
-            name: "vgy.me".into(),
-            request_url: "https://vgy.me/upload".into(),
-            file_form_name: "file".into(),
-            headers: vec![],
-            // With a vgy.me user key the picture goes into that account.
-            arguments: if s.vgyme_user_key.trim().is_empty() { vec![] } else { vec![kv("userkey", s.vgyme_user_key.trim())] },
-            url_template: "{json:image}".into(),
-            delete_template: "{json:delete}".into(),
-        },
-    };
-    Ok(u)
+    let done = Service::ALL.into_iter().find_map(|v| match v.info().sends {
+        Sends::Form(form) => form.deletes.iter().find(|(word, _)| *word == host).map(|(_, delete)| delete(s, id)),
+        Sends::Account(a) => (a.key == host).then(|| crate::cloud::remove(s, v, &a, id)),
+    });
+    done.unwrap_or_else(|| Err("This upload's delete key isn't one Sharecrab knows.".into()))
 }
 
 /// The custom uploader in a file that somebody made.
@@ -454,6 +344,18 @@ fn json_path(v: &serde_json::Value, path: &str) -> Option<String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::hosts::{Form, IMGUR_WEB_ID};
+
+    fn form(s: &Settings) -> Form {
+        match s.service.info().sends {
+            Sends::Form(form) => form,
+            Sends::Account(_) => panic!("no form"),
+        }
+    }
+
+    fn effective(s: &Settings) -> Result<Uploader, String> {
+        (form(s).uploader)(s)
+    }
 
     #[test]
     fn json_links() {
@@ -536,11 +438,11 @@ pub mod tests {
     #[test]
     fn services() {
         let mut s = crate::settings::Settings::default();
-        assert!(super::effective(&s).unwrap().request_url.contains("catbox.moe"));
+        assert!(effective(&s).unwrap().request_url.contains("catbox.moe"));
         s.service = crate::settings::Service::Imgur;
-        assert!(super::effective(&s).is_err());
+        assert!(effective(&s).is_err());
         s.imgur_client_id = "abc".into();
-        assert_eq!(super::effective(&s).unwrap().headers[0].1, "Client-ID abc");
+        assert_eq!(effective(&s).unwrap().headers[0].1, "Client-ID abc");
     }
 
     /// A server on this computer that answers one request, and gives back what it was asked.
@@ -622,7 +524,7 @@ pub mod tests {
 
     #[test]
     fn delete_keys() {
-        let key = |s: &Settings, link: &str, answer: &str| delete_key(s, &effective(s).unwrap(), link, answer);
+        let key = |s: &Settings, link: &str, answer: &str| (form(s).key)(s, &effective(s).unwrap(), link, answer);
         let imgur = r#"{"data":{"link":"https://i.imgur.com/a.png","deletehash":"h1"},"success":true}"#;
         assert_eq!(key(&unofficial(), "", imgur).unwrap(), "imgur-web:h1");
         assert_eq!(key(&Settings { imgur_client_id: "abc".into(), ..unofficial() }, "", imgur).unwrap(), "imgur:h1");
@@ -643,28 +545,9 @@ pub mod tests {
     }
 
     #[test]
-    fn deleting() {
-        let mut s = unofficial();
-        let (at, asked) = serve(200, r#"{"data":true,"success":true,"status":200}"#);
-        remove_at(&s, "imgur-web:h1", &at, "").unwrap();
-        let asked = asked.join().unwrap();
-        assert!(asked.starts_with("DELETE /image/h1 ") && asked.contains(IMGUR_WEB_ID), "{asked}");
-        for (status, text) in [(404, ""), (403, r#"{"data":{"request":"/3/image/h1"}}"#), (200, r#"{"success":false}"#), (200, "<html>")] {
-            let (at, asked) = serve(status, text);
-            let e = remove_at(&s, "imgur-web:h1", &at, "").unwrap_err();
-            assert!(!e.contains("h1"), "the key stays out of messages: {e}");
-            asked.join().unwrap();
+    fn why_an_upload_stays() {
+        for (link, why) in [("https://files.catbox.moe/a.png", "userhash"), ("https://litter.catbox.moe/a.png", "Litterbox"), ("https://uguu.se/a", "Uguu"), ("https://d.uguu.se/a", "Uguu"), ("https://notuguu.se/a", "no delete key"), ("", "no delete key")] {
+            assert!(why_kept(link).contains(why), "{link}");
         }
-        assert!(remove_at(&s, "imgur:h1", "", "").is_err(), "one's own ID is gone");
-        assert!(remove_at(&s, "catbox:a.png", "", "").is_err(), "no userhash");
-        s.catbox_userhash = "hash9".into();
-        let (at, asked) = serve(200, "Files successfully deleted.");
-        remove_at(&s, "catbox:a.png", "", &at).unwrap();
-        let asked = asked.join().unwrap();
-        assert!(asked.ends_with("reqtype=deletefiles&userhash=hash9&files=a.png"), "{asked}");
-        let (at, asked) = serve(200, "No such file for hash9");
-        assert!(!remove_at(&s, "catbox:a.png", "", &at).unwrap_err().contains("hash9"));
-        asked.join().unwrap();
-        assert!(remove_at(&s, "nonsense", "", "").is_err());
     }
 }

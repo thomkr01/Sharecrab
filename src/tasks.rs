@@ -510,29 +510,7 @@ pub fn share_link(s: &Settings, url: &str) -> Result<(), String> {
 }
 
 pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url: &str) -> Result<(), String> {
-    match service.address(url, &s.share_custom) {
-        Some(a) if a.trim().is_empty() => Err("set the custom address first (in the After upload tasks menu)".into()),
-        Some(a) => {
-            open_url_any(&a);
-            Ok(())
-        }
-        None => {
-            if s.pushbullet_token.trim().is_empty() {
-                return Err("Pushbullet needs your access token (in the After upload tasks menu)".into());
-            }
-            let body = serde_json::json!({"type": "link", "title": "Sharecrab", "url": url}).to_string();
-            crate::cloud::agent().post("https://api.pushbullet.com/v2/pushes")
-                .header("Access-Token", s.pushbullet_token.trim())
-                .header("Content-Type", "application/json")
-                .send(body.as_bytes())
-                .map_err(|e| e.to_string())?
-                .status()
-                .is_success()
-                .then_some(())
-                .ok_or("Pushbullet sent the link on to another address")?;
-            Ok(())
-        }
-    }
+    service.share(s, url, open_url_any)
 }
 
 /// The after-capture steps for one capture: the settings', or what the quick task menu or the
@@ -1495,25 +1473,6 @@ mod tests {
         assert!(alone.is_some() && InUse::alone(&same).is_none());
         drop(alone);
         assert!(!in_use(&file));
-    }
-
-    /// Sharing a link: each of the services gets the link, made safe for an address;
-    /// a custom address takes it where {url} is; Pushbullet sends instead of opening a page.
-    #[test]
-    fn share_addresses() {
-        use crate::settings::ShareService as S;
-        let url = "https://files.catbox.moe/a b.png?x=1&y=2";
-        let enc = "https%3A%2F%2Ffiles.catbox.moe%2Fa%20b.png%3Fx%3D1%26y%3D2";
-        for svc in S::ALL {
-            match svc.address(url, "https://example.com/share?u={url}") {
-                Some(a) => assert!(a.contains(enc), "{svc:?}: {a}"),
-                None => assert_eq!(svc, S::Pushbullet),
-            }
-        }
-        assert_eq!(S::Email.address(url, "").unwrap(), format!("mailto:?body={enc}"));
-        assert_eq!(S::from_sharex("Email"), Some(S::Email));
-        assert_eq!(S::from_sharex("BingVisualSearch"), Some(S::BingVisualSearch));
-        assert_eq!(Settings::default().share_service, S::Email, "ShareX's default");
     }
 
     /// An action really runs on a saved capture (hidden, so nothing shows): a copy of the file

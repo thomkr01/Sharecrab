@@ -806,26 +806,16 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         if let Some(app) = &found.app {
             let image_dest = text(app, &["DefaultTaskSettings", "ImageDestination"]).unwrap_or_default();
             let file_dest = text(app, &["DefaultTaskSettings", "ImageFileDestination"]).unwrap_or_default();
-            let chosen = match image_dest.as_str() {
-                "Imgur" => Some(Service::Imgur),
-                "Vgyme" => Some(Service::Vgyme),
-                "Dropbox" => Some(Service::Dropbox),
-                "OneDrive" => Some(Service::OneDrive),
-                "GoogleDrive" => Some(Service::GoogleDrive),
-                "CustomImageUploader" => Some(Service::Custom),
-                "FileUploader" => match file_dest.as_str() {
-                    "Uguu" => Some(Service::Uguu),
-                    "CustomFileUploader" => Some(Service::Custom),
-                    other => {
-                        skipped.push(format!("online destination {other} (not in Sharecrab yet; kept {})", st.service.short()));
-                        None
-                    }
-                },
-                other => {
-                    skipped.push(format!("online destination {other} (not in Sharecrab yet; kept {})", st.service.short()));
-                    None
-                }
+            let (dest, chosen) = if image_dest == "FileUploader" {
+                let is = |v: &Service| v.info().sharex_file == Some(file_dest.as_str());
+                (&file_dest, Service::ALL.into_iter().find(is))
+            } else {
+                let is = |v: &Service| v.info().sharex_image == Some(image_dest.as_str());
+                (&image_dest, Service::ALL.into_iter().find(is))
             };
+            if chosen.is_none() {
+                skipped.push(format!("online destination {dest} (not in Sharecrab yet; kept {})", st.service.short()));
+            }
             if let Some(c) = chosen {
                 if c == Service::Custom && !custom_chosen {
                     skipped.push(format!("custom uploader destination (ShareX's can't be used here; kept {})", st.service.short()));
