@@ -1,0 +1,3 @@
+*.sh text eol=lf
+# (env.sh reads the version from it.)
+rust-toolchain.toml text eol=lf
