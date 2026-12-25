@@ -281,7 +281,10 @@ async fn listen() -> Result<()> {
         .sender(SHELL)
         .path("/org/gnome/Shell")
         .build()?;
-    let mut said = MessageStream::for_match_rule(rule, bus().await?, None).await?;
+    // (Its own connection: many changes at once fill its queue, and the answers to `renew` would wait
+    // behind them.)
+    let bus = Connection::session().await?;
+    let mut said = MessageStream::for_match_rule(rule, &bus, None).await?;
     // It could have changed before this.
     renew_surely().await;
     while said.next().await.is_some() {
@@ -467,4 +470,49 @@ pub(super) fn film(id: &str, pointer: Pointer) -> Result<(u32, cast::Shared)> {
         anyhow::bail!("GNOME starts no film of the window")
     };
     block_on(start.or(late))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// It answers nobody while it switches its extensions, as GNOME Shell does.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+
+    struct Shell;
+
+    #[zbus::interface(name = "org.gnome.Shell.Extensions")]
+    impl Shell {
+        async fn get_extension_info(&self, _name: &str) -> HashMap<String, OwnedVariant> {
+            while BUSY.load(Ordering::SeqCst) {
+                Timer::after(Duration::from_millis(1)).await;
+            }
+            HashMap::from([("state".into(), f64::from(RUNS).into())])
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a bus of its own, without GNOME (dbus-run-session)"]
+    fn many_changes_at_once_do_not_cut_it_off() {
+        let shell = connection::Builder::session().name(SHELL);
+        let shell = shell.serve_at("/org/gnome/Shell", Shell).build();
+        let shell = block_on(shell).unwrap();
+        std::thread::spawn(|| block_on(listen()));
+        std::thread::sleep(SOON);
+        BUSY.store(true, Ordering::SeqCst);
+        for _ in 0..200 {
+            let part = "org.gnome.Shell.Extensions";
+            let what = "ExtensionStatusChanged";
+            let told = shell.emit_signal(None::<&str>, "/org/gnome/Shell", part, what, &NAME);
+            block_on(told).unwrap();
+        }
+        BUSY.store(false, Ordering::SeqCst);
+        std::thread::sleep(SOON);
+        let part = "org.gnome.Shell.Extensions";
+        let answer = call::<HashMap<String, OwnedVariant>>;
+        let answer = answer("/org/gnome/Shell", part, "GetExtensionInfo", &NAME);
+        assert!(block_on(answer).is_ok());
+    }
 }
