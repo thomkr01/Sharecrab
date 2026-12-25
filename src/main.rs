@@ -389,7 +389,7 @@ fn main() -> Ended {
     }
 
     #[cfg(windows)]
-    if let (ui::Opens::Centered, Some(under)) = (&opens, shutter::Under::from_arguments(&args)) {
+    if let (ui::Opens::Centered, Some(under)) = (&opens, sys::shutter::Under::from_arguments(&args)) {
         opens = ui::Opens::Under(under);
     }
 
@@ -397,7 +397,7 @@ fn main() -> Ended {
     // (Nothing of its own yet: Sharecrab is new here. On Windows the setup shows the shutter.)
     #[cfg(target_os = "linux")]
     if shot.is_none() && matches!(opens, ui::Opens::Centered) && !settings::data_dir().exists() {
-        shutter::wanted();
+        sys::shutter::wanted();
     }
     #[cfg(target_os = "linux")]
     sys::files::keep_private();

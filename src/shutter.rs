@@ -12,10 +12,6 @@
 
 use crate::icons::{blades, LOADING_FRAMES};
 
-#[cfg(windows)]
-pub use crate::sys::shutter::{behind, Under};
-#[cfg(target_os = "linux")]
-pub use crate::sys::shutter::{over, wanted};
 #[cfg(test)]
 mod tests;
 

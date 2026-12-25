@@ -251,7 +251,7 @@ pub enum Opens {
     At(Vec<f32>, Option<String>),
     /// Behind the shutter of the setup that installed it.
     #[cfg(windows)]
-    Under(crate::shutter::Under),
+    Under(crate::sys::shutter::Under),
 }
 
 /// What every window starts from: the theme's colours and the text's font and size.
@@ -732,7 +732,7 @@ impl Render for App {
             None => all,
         };
         #[cfg(target_os = "linux")]
-        let all = crate::shutter::over(all, window);
+        let all = crate::sys::shutter::over(all, window);
         all
     }
 }

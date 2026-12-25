@@ -359,10 +359,10 @@ impl App {
                 }
                 // (The first thing to be seen behind the shutter is Sharecrab itself: it asks afterwards.)
                 #[cfg(windows)]
-                Event::HotkeyProblems(p) if crate::shutter::behind() => {
+                Event::HotkeyProblems(p) if crate::sys::shutter::behind() => {
                     self.hotkey_problems = p;
                     cx.spawn(async move |this, cx| {
-                        while crate::shutter::behind() {
+                        while crate::sys::shutter::behind() {
                             cx.background_executor().timer(Duration::from_millis(50)).await;
                         }
                         // (The newest ones by then, and once. One that still waits as an event comes after these.)
