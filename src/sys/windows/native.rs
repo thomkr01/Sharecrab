@@ -1865,8 +1865,8 @@ fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: crate::scrollcap::
     crate::scrollcap::capture(&Scrolling { hotkeys, bar: std::cell::Cell::new(null_mut()) }, shared, area, start)
 }
 
-/// The window with see-through corners and its shadow: it's photographed over white and over
-/// black (a plain window put right behind it for a moment), and the difference gives how
+/// The window with see-through corners and its shadow: it's photographed over white, over black and
+/// over grey (a plain window put right behind it for a moment), and the difference gives how
 /// see-through each pixel is.
 unsafe fn transparent_window(hwnd: HWND, r: Rect) -> Option<RgbaImage> {
     let screen = capture::virtual_screen();
@@ -1893,10 +1893,10 @@ unsafe fn transparent_window(hwnd: HWND, r: Rect) -> Option<RgbaImage> {
         DestroyWindow(back);
         img
     };
-    let white = shot(0x00FF_FFFF)?;
-    let black = shot(0)?;
+    use crate::imgtools::GREY;
+    let shots = [shot(0x00FF_FFFF)?, shot(0)?, shot(u32::from_le_bytes([GREY, GREY, GREY, 0]))?];
     std::thread::sleep(std::time::Duration::from_millis(30));
-    crate::imgtools::see_through(&white, &black)
+    crate::imgtools::see_through(&shots)
 }
 
 /// What is to be recorded. `game`: a fullscreen game, read through the driver, with no bar over it.

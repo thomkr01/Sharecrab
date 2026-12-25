@@ -1,6 +1,6 @@
-//! Pictures of the window in front with one colour behind it, first white, then black. What differs
-//! between them is see-through. Only X11 lets a program put a window right behind another, and only
-//! a compositor draws windows that are see-through.
+//! Pictures of the window in front with one colour behind it: white, black and grey. What differs
+//! between the first two is see-through, unless the third says that it moved. Only X11 lets a program
+//! put a window right behind another, and only a compositor draws windows that are see-through.
 
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,8 @@ pub fn can() -> Can {
     }
 }
 
-/// The front window with its shadow, over white and over black. `None` if there is none.
-pub fn front() -> Result<Option<[RgbaImage; 2]>> {
+/// The front window with its shadow, over white, over black and over this grey. `None` if there is none.
+pub fn front(grey: u8) -> Result<Option<[RgbaImage; 3]>> {
     let (connection, root) = x11::connect()?;
     let desk = Desktop::new()?;
     let Some((window, place, shadow)) = desk.front()? else {
@@ -84,14 +84,18 @@ pub fn front() -> Result<Option<[RgbaImage; 2]>> {
         height: 1,
         ..area
     });
-    wait_for(255, corner);
-    let over_white = x11::part(area)?;
-    let black = ChangeWindowAttributesAux::new().background_pixel(root.black_pixel);
-    connection.change_window_attributes(back, &black)?;
-    connection.clear_area(false, back, 0, 0, 0, 0)?.check()?;
-    wait_for(0, corner);
-    let over_black = x11::part(area)?;
-    Ok(Some([over_white, over_black]))
+    let over = |pixel, shade| {
+        let colour = ChangeWindowAttributesAux::new().background_pixel(pixel);
+        connection.change_window_attributes(back, &colour)?;
+        connection.clear_area(false, back, 0, 0, 0, 0)?.check()?;
+        wait_for(shade, corner);
+        x11::part(area)
+    };
+    let white = over(root.white_pixel, 255)?;
+    let black = over(root.black_pixel, 0)?;
+    let level = u16::from(grey) * 257;
+    let mixed = connection.alloc_color(root.default_colormap, level, level, level)?;
+    Ok(Some([white, black, over(mixed.reply()?.pixel, grey)?]))
 }
 
 /// Until the ground has this colour in the corner.

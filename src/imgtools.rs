@@ -7,11 +7,24 @@ use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use moxcms::ColorProfile;
 use std::path::{Path, PathBuf};
 
-/// A picture of something that was photographed over white and over black: the difference gives how
-/// see-through each pixel is. It's cut to what isn't fully see-through. None: all of it is.
-pub fn see_through(white: &RgbaImage, black: &RgbaImage) -> Option<RgbaImage> {
+/// The grey behind the last picture for `see_through`.
+pub const GREY: u8 = 128;
+
+/// A picture of something that was photographed over white, over black and over grey: the difference between the
+/// first two gives how see-through each pixel is. What isn't about halfway over grey has moved, and is solid. It's cut
+/// to what isn't fully see-through. None: all of it is.
+pub fn see_through([white, black, grey]: &[RgbaImage; 3]) -> Option<RgbaImage> {
     let mut out = RgbaImage::new(white.width(), white.height());
-    for ((o, w), b) in out.pixels_mut().zip(white.pixels()).zip(black.pixels()) {
+    for (((o, w), b), last) in out.pixels_mut().zip(white.pixels()).zip(black.pixels()).zip(grey.pixels()) {
+        // (Not exactly: a screen can mix colours in its own way.)
+        let moved = (0..3).any(|c| {
+            let [w, b, last] = [w, b, last].map(|p| p[c] as i32);
+            (last - b - (w - b) * GREY as i32 / 255).abs() > 2 + (w - b).abs() / 6
+        });
+        if moved {
+            *o = Rgba([last[0], last[1], last[2], 255]);
+            continue;
+        }
         let diff = (0..3).map(|c| w[c] as i32 - b[c] as i32).max().unwrap_or(0).clamp(0, 255);
         let a = 255 - diff;
         if a == 0 {
@@ -1087,10 +1100,15 @@ mod corner_tests {
         let row = |px: [[u8; 3]; 3]| image::RgbaImage::from_fn(3, 1, |x, _| image::Rgba([px[x as usize][0], px[x as usize][1], px[x as usize][2], 255]));
         let white = row([[10, 200, 30], [155, 155, 155], [255; 3]]);
         let black = row([[10, 200, 30], [0; 3], [0; 3]]);
-        let out = super::see_through(&white, &black).unwrap();
+        let grey = row([[10, 200, 30], [78, 78, 78], [128; 3]]);
+        let out = super::see_through(&[white, black, grey]).unwrap();
         assert_eq!(out.dimensions(), (2, 1), "cut to what's there");
         assert_eq!((out.get_pixel(0, 0).0, out.get_pixel(1, 0).0), ([10, 200, 30, 255], [0, 0, 0, 100]));
-        assert!(super::see_through(&row([[255; 3]; 3]), &row([[0; 3]; 3])).is_none());
+        assert!(super::see_through(&[row([[255; 3]; 3]), row([[0; 3]; 3]), row([[128; 3]; 3])]).is_none());
+        // What moved between the pictures is no hole: it's as it was last.
+        let moved = [[[240; 3]; 3], [[240; 3], [20; 3], [20; 3]], [[240; 3], [20; 3], [240; 3]]].map(row);
+        let out = super::see_through(&moved).unwrap();
+        assert_eq!([0, 1, 2].map(|x| out.get_pixel(x, 0).0), [[240, 240, 240, 255], [20, 20, 20, 255], [240, 240, 240, 255]]);
     }
 
     /// Round window corners: the very corner is see-through, the middle and edges' centres aren't.

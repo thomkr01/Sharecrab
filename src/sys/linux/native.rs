@@ -979,8 +979,8 @@ pub fn window_picture(_: capture::Window, r: Rect, s: &Settings, now: bool) -> B
     // (That one is made of the window in front, which can be a dialog of this one.)
     if s.window_transparent && super::composited() && capture::window_rect(capture::Window::Front) == Some(r) {
         super::toast::make_way();
-        let both = backdrop::front().inspect_err(|e| crate::applog::line(&format!("Error: no see-through window: {e:#}"))).ok().flatten();
-        let picture = both.and_then(|[white, black]| crate::imgtools::see_through(&white, &black)).or_else(|| screen_picture(r, cursor));
+        let shots = backdrop::front(crate::imgtools::GREY).inspect_err(|e| crate::applog::line(&format!("Error: no see-through window: {e:#}"))).ok().flatten();
+        let picture = shots.and_then(|shots| crate::imgtools::see_through(&shots)).or_else(|| screen_picture(r, cursor));
         return Box::new(move || picture);
     }
     actions::now_or_later(now, move || capture::window_at(r, cursor).or_else(|| screen_picture(r, cursor)))
