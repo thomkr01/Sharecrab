@@ -41,8 +41,9 @@ pub mod words;
 
 use super::{offers, Depends};
 use crate::action::{Action, Needs};
+use crate::locks::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 /// Whether this desktop lets a program do it.

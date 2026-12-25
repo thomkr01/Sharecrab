@@ -5,10 +5,11 @@
 use super::over;
 use super::window::{for_desktop, pressed_outside, take_keys, Keys};
 use crate::icons::{pal, row, text_font, MENU_LINE};
+use crate::locks::Mutex;
 use crate::style::{ROUND, ROUND_SMALL, SPACE_M, SPACE_S, SPACE_XS};
 use gpui::{canvas, div, point, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Size, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use sharecrab_linux::screens;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 type Told = async_channel::Sender<Option<usize>>;

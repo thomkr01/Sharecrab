@@ -3,11 +3,12 @@
 //! swapped in only if it's smaller, the file hasn't been touched since, and the new file decodes
 //! (with the `image` crate's own decoder) to exactly the same pixels.
 
+use crate::locks::Mutex;
 use crate::tasks::{Event, Shared};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The smaller PNG, if there is one, with exactly the same pixels.

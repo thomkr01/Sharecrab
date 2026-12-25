@@ -1,9 +1,10 @@
 //! What is drawn on now, and then the finished picture, until somebody takes it: who started the
 //! drawing, or the way out when the system ends Sharecrab. Only one of them gets it.
 
+use crate::locks::Mutex;
 use super::{view::Frozen, Drawn};
 use gpui::WeakEntity;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 
 pub enum Now {
     Open(WeakEntity<Frozen>),

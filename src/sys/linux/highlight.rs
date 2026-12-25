@@ -1,11 +1,12 @@
 //! The pointer highlighter: a ring that goes with the pointer, over everything. Clicks go through it.
 
+use crate::locks::Mutex;
 use crate::webcam::ring_at;
 use crate::tasks::Shared;
 use sharecrab_linux::ring::{self, Look, Ring};
 use sharecrab_linux::Can;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 
 /// Each has a number of its own: one that ended leaves the next alone.
 static RING: Mutex<Option<(u32, Ring)>> = Mutex::new(None);

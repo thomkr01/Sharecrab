@@ -1,11 +1,11 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
+use crate::locks::Mutex;
 use crate::sys::files;
 use crate::tasks::{when_free, SHORT_WAIT};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {

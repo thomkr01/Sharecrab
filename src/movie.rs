@@ -44,13 +44,13 @@ pub const TRIED: (&str, &str) = ("sharecrab-can-", ".mp4");
 /// while: the encoder may only have been busy.
 pub struct Maker {
     find: fn() -> Option<String>,
-    known: std::sync::Mutex<Option<(Option<String>, std::time::Instant)>>,
+    known: crate::locks::Mutex<Option<(Option<String>, std::time::Instant)>>,
     asking: std::sync::atomic::AtomicBool,
 }
 
 impl Maker {
     pub const fn of(find: fn() -> Option<String>) -> Maker {
-        Maker { find, known: std::sync::Mutex::new(None), asking: std::sync::atomic::AtomicBool::new(false) }
+        Maker { find, known: crate::locks::Mutex::new(None), asking: std::sync::atomic::AtomicBool::new(false) }
     }
 
     /// The last answer, and whether it still counts.

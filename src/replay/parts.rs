@@ -5,10 +5,11 @@
 //! written into a clip.
 
 use super::{open, units, Part, Shelf, SECOND};
+use crate::locks::Mutex;
 use crate::mp4meta::{boxes, inside, u32_at};
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 fn u64_at(d: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(d.get(at..at + 8)?.try_into().ok()?))

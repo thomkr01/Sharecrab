@@ -355,7 +355,7 @@ impl App {
             Ok("compare-sample") => {
                 // How the results look, with numbers from an earlier run on this PC.
                 app.page = Page::Compare;
-                app.compare = Some(Arc::new(std::sync::Mutex::new(CompareRun { running: false, progress: String::new(), report: Some(crate::compare::Report::sample()) })));
+                app.compare = Some(Arc::new(crate::locks::Mutex::new(CompareRun { running: false, progress: String::new(), report: Some(crate::compare::Report::sample()) })));
             }
             Ok("editor") => {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {

@@ -3,12 +3,13 @@
 //! scale. An area on one screen is then exactly its pixels, also when it's used again later. One over
 //! several screens is counted from the finest of them, in its pixels, so it's as large as its picture.
 
+use crate::locks::Mutex;
 pub use crate::capture::Rect;
 use image::RgbaImage;
 use sharecrab_linux::{alone, around, screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 /// The screens on that plane.

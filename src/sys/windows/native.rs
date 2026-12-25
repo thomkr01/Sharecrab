@@ -158,7 +158,7 @@ static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static PENDING_HOTKEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The hotkeys Windows took for Sharecrab, to know them in reported key presses: (row, key,
 /// modifier bits).
-static COMBOS: std::sync::Mutex<Vec<(usize, u32, u8)>> = std::sync::Mutex::new(Vec::new());
+static COMBOS: crate::locks::Mutex<Vec<(usize, u32, u8)>> = crate::locks::Mutex::new(Vec::new());
 const M_CTRL: u8 = 1;
 const M_ALT: u8 = 2;
 const M_SHIFT: u8 = 4;
@@ -1100,7 +1100,7 @@ unsafe fn add_tray(hwnd: HWND) {
 }
 
 /// What the tray icon's tip tells about: the recording, else replay and a waiting update. Empty: nothing.
-static TIPS: std::sync::Mutex<[String; 3]> = std::sync::Mutex::new([const { String::new() }; 3]);
+static TIPS: crate::locks::Mutex<[String; 3]> = crate::locks::Mutex::new([const { String::new() }; 3]);
 const RECORDING_TIP: usize = 0;
 const REPLAY_TIP: usize = 1;
 const UPDATE_TIP: usize = 2;
@@ -1147,7 +1147,7 @@ use crate::icons::{add_dot, Dot, AMBER, RED};
 
 /// The logo in the theme's colours as a Windows icon, each made once; `dot`: with one in this colour.
 fn logo_icon(size: u32, dot: Option<Dot>) -> HICON {
-    static MADE: std::sync::Mutex<Vec<((usize, u32, Option<Dot>), isize)>> = std::sync::Mutex::new(Vec::new());
+    static MADE: crate::locks::Mutex<Vec<((usize, u32, Option<Dot>), isize)>> = crate::locks::Mutex::new(Vec::new());
     let key = (crate::icons::theme(), size, dot);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, icon)) = made.iter().find(|(k, _)| *k == key) {
@@ -1248,7 +1248,7 @@ unsafe fn icon_from_rgba(size: u32, rgba: &[u8]) -> HICON {
 /// A picture taken the moment Ctrl, Shift, Alt or Win went down while a menu or a taskbar
 /// flyout was open. Those close as soon as a key reaches them, which is before the hotkey's
 /// Print Screen arrives, so without this the picture never had the menu in it.
-static EARLY: std::sync::Mutex<Option<(std::time::Instant, capture::ScreenCopy)>> = std::sync::Mutex::new(None);
+static EARLY: crate::locks::Mutex<Option<(std::time::Instant, capture::ScreenCopy)>> = crate::locks::Mutex::new(None);
 /// The modifiers in hotkeys that take a picture: only those are worth an early one.
 static EARLY_KEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static MODIFIER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1848,7 +1848,7 @@ impl crate::scrollcap::System for Scrolling {
         crate::scrollui::take()
     }
 
-    fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &std::sync::Mutex<Rect>, stop: &std::sync::atomic::AtomicBool) {
+    fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &crate::locks::Mutex<Rect>, stop: &std::sync::atomic::AtomicBool) {
         unsafe { crate::scrollui::glide(area, monitor, sideways, goal, stop) };
     }
 }
@@ -2215,7 +2215,7 @@ unsafe fn capture_window(target: HWND) {
 }
 
 /// Windows made borderless: their style and place before.
-static BORDERLESS: std::sync::Mutex<Vec<(isize, isize, Rect)>> = std::sync::Mutex::new(Vec::new());
+static BORDERLESS: crate::locks::Mutex<Vec<(isize, isize, Rect)>> = crate::locks::Mutex::new(Vec::new());
 
 /// The window in front, if it's a program's (not the desktop, the taskbar or Sharecrab itself).
 unsafe fn active_program() -> Option<HWND> {
@@ -2392,7 +2392,7 @@ pub fn announce(title: &str, path: &str) {
     unsafe { notify(title, &format!("{name}\nClick to open it.")) };
 }
 
-static ANNOUNCED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static ANNOUNCED: crate::locks::Mutex<Option<PathBuf>> = crate::locks::Mutex::new(None);
 /// The last notification was about an update: clicking it opens About.
 static UPDATE_NOTICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The tray icon shows the update dot.
@@ -3329,13 +3329,14 @@ pub mod adminkeys {
     //! change it, with a scheduled task that starts it without a question. Uninstalling removes both.
     //! That copy stays the same when Sharecrab updates: a change in how the two talk needs a new name.
 
+    use crate::locks::Mutex;
     use crate::native::{wide, HOST_CLASS, WM_KEY_COMBO, WM_KEY_HELPER_UP};
     use crate::tasks::Shared;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Security::*;

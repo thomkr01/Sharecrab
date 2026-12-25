@@ -84,7 +84,7 @@ fn kept_facts(picture: &std::path::Path) -> Option<Facts> {
 }
 
 /// A thread that makes the small pictures asked for, one after the other.
-fn maker(name: String, jobs: std::sync::Arc<std::sync::Mutex<Receiver<(u32, String)>>>, done: Sender<Made>, wake: Wake) {
+fn maker(name: String, jobs: std::sync::Arc<crate::locks::Mutex<Receiver<(u32, String)>>>, done: Sender<Made>, wake: Wake) {
     std::thread::Builder::new()
         .name(name)
         .spawn(move || loop {
@@ -161,12 +161,12 @@ impl Thumbs {
         let (tx, job_rx) = channel::<(u32, String)>();
         let (videos, video_rx) = channel::<(u32, String)>();
         let (done_tx, rx) = channel();
-        let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+        let job_rx = std::sync::Arc::new(crate::locks::Mutex::new(job_rx));
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
         for n in 0..workers {
             maker(format!("thumbnails-{n}"), job_rx.clone(), done_tx.clone(), wake.clone());
         }
-        maker("video-thumbnails".into(), std::sync::Arc::new(std::sync::Mutex::new(video_rx)), done_tx, wake);
+        maker("video-thumbnails".into(), std::sync::Arc::new(crate::locks::Mutex::new(video_rx)), done_tx, wake);
         Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), facts: HashMap::new(), tx, videos, rx }
     }
 

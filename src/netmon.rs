@@ -1,9 +1,10 @@
 //! Network monitor: pings a few places every second and keeps how long each answer took, so
 //! drops and slow moments show up.
 
+use crate::locks::Mutex;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// One place watched: its name, address, and the last answers in ms (None = no answer).

@@ -7,13 +7,14 @@ use crate::action::{Does, Filmed, Take};
 use crate::capture::{self, Rect};
 use crate::faults::{self, Code};
 use crate::frozen;
+use crate::locks::Mutex;
 use crate::naming::NameInfo;
 use crate::native;
 use crate::settings::Action;
 use crate::tasks::{self, Event, Shared};
 use image::RgbaImage;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// What the helper thread is asked to wait for.
 #[derive(Clone, Copy, PartialEq, Eq)]

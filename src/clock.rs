@@ -2,8 +2,8 @@
 //! recording is paused, so both stay in step and the pause isn't in the file. The time the PC sleeps
 //! is left out too: hours of silence and of one still picture otherwise, made at once when it wakes.
 
+use crate::locks::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Nobody asked for the time for so long: the PC slept. (The sound asks 100 times a second, and the

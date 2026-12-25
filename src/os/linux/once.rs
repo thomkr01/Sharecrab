@@ -1,8 +1,8 @@
 //! Names that one program of this session holds at a time.
 
+use crate::locks::Mutex;
 use sharecrab_linux::instance;
 use std::fs::File;
-use std::sync::Mutex;
 use std::time::Duration;
 
 static HELD: Mutex<Vec<(String, File)>> = Mutex::new(Vec::new());

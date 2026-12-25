@@ -258,9 +258,10 @@ impl Turns {
 
 #[cfg(test)]
 mod tests {
+    use crate::locks::Mutex;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    use std::sync::{Barrier, Mutex};
+    use std::sync::Barrier;
     use std::time::Duration;
 
     /// From one picture to the next.

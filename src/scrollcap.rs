@@ -4,10 +4,11 @@
 //! so that it is the same on each.
 
 use crate::capture::Rect;
+use crate::locks::Mutex;
 use crate::tasks::{Event, Shared};
 use image::RgbaImage;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// What a scrolling capture asks of the system. Places are in the pixels of the screens.
 pub trait System {

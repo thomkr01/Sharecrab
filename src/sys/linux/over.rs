@@ -6,11 +6,12 @@
 
 use super::window::for_desktop;
 use crate::capture::Rect;
+use crate::locks::Mutex;
 use gpui::layer_shell::KeyboardInteractivity;
 use gpui::{point, px, App, AsyncApp, Bounds, DisplayId, Pixels, Point, Render, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions};
 use sharecrab_linux::{screens, windows, Above, Can, Screen};
 use sharecrab_picker::Pointed;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 /// Whether this desktop lets a window lie over all others.

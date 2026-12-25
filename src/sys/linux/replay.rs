@@ -10,6 +10,7 @@ use super::webm::WebM;
 use crate::audio::{Chunk, RATE};
 use crate::capture::Rect;
 use crate::clock::RecClock;
+use crate::locks::Mutex;
 use crate::movie::WEBM_ONLY;
 use crate::mp4file::{video_time, Mp4};
 use crate::replay::{open, Clip, Eyes, Host, Part, Plan, Saver, Shelf, World, SECOND};
@@ -22,7 +23,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The screen at one moment.

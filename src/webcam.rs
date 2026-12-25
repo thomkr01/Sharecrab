@@ -5,10 +5,11 @@
 
 use crate::capture::Rect;
 use crate::faults::{self, Code};
+use crate::locks::Mutex;
 use crate::settings::Corner;
 use fast_image_resize::{images::{CroppedImage, Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// How a recording shows the camera.
 #[derive(Clone, Debug, PartialEq)]

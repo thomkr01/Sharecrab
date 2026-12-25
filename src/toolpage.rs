@@ -13,6 +13,7 @@ pub use table::Tool;
 use crate::faults::{self, Code};
 use crate::icons::*;
 use crate::imgtools as it;
+use crate::locks::Mutex;
 use crate::settings::Settings;
 use crate::style::*;
 use crate::thumbs::Thumbs;
@@ -20,7 +21,7 @@ use crate::ui::{action_row, ask, card_below, card_box, card_head, file_line, hum
 use choices::Choices;
 use gpui::{div, prelude::*, px, AnyElement, App as Cx, Context, Div, Window};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use table::{Cards, Does, Ending, Saves, Takes};
 
 #[derive(Default)]

@@ -181,8 +181,8 @@ fn run<D: Output>(asked: &mpsc::Receiver<Do>, state: &AtomicU8) {
 
 #[cfg(test)]
 mod tests {
+    use crate::locks::Mutex;
     use super::*;
-    use std::sync::Mutex;
 
     /// What a made-up device was asked: a test's own, as each runs `Speaker` with its own type.
     macro_rules! device {

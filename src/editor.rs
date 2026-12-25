@@ -53,7 +53,7 @@ pub enum Outcome {
 impl gpui::EventEmitter<Outcome> for Editor {}
 
 /// Drawn things copied with Ctrl+C, for Ctrl+V here or in another picture.
-static SHAPE_CLIP: std::sync::Mutex<Vec<Shape>> = std::sync::Mutex::new(Vec::new());
+static SHAPE_CLIP: crate::locks::Mutex<Vec<Shape>> = crate::locks::Mutex::new(Vec::new());
 
 /// The copied drawings (still usable after a panic elsewhere held them).
 fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
@@ -2239,7 +2239,7 @@ mod tests {
     use super::*;
 
     /// Tests that copy drawings take turns (the copied drawings are one for the whole program).
-    static CLIP_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static CLIP_TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
     const STYLE: Style = Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0 };
 

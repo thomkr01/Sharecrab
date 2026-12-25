@@ -372,7 +372,7 @@ pub static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub const MAX_ON_SCREEN_MS: u32 = 15_000;
 
 #[cfg(windows)]
-static PIXELS: std::sync::Mutex<Option<(Vec<u8>, i32, i32)>> = std::sync::Mutex::new(None);
+static PIXELS: crate::locks::Mutex<Option<(Vec<u8>, i32, i32)>> = crate::locks::Mutex::new(None);
 
 /// Fill the monitor under the pointer with the picture (made at that monitor's size, see
 /// `make_sized`), in a window that comes to the front, so a capture of the active window or the

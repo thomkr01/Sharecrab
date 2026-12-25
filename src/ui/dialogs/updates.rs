@@ -14,7 +14,7 @@ pub(super) struct UpdateWindow {
 }
 
 /// The version being installed, once its download is done.
-pub(in crate::ui) static UPDATE_INSTALLING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub(in crate::ui) static UPDATE_INSTALLING: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
 
 /// The update window while it downloads: only the banner card, this big.
 pub(super) const UPDATE_CARD: (f32, f32) = (520.0, 250.0);

@@ -4,12 +4,13 @@ use super::over::{self, Spot, TakesKeys};
 use super::window::{hwnd_of, later};
 use crate::icons::geo::{pos2, vec2, Color32, Rect};
 use crate::icons::{text_font, Brush};
+use crate::locks::Mutex;
 use crate::overlays::{BUTTON, GRIP};
 use crate::settings::Action;
 use crate::style::ROUND_LARGE;
 use gpui::{canvas, div, prelude::*, px, Context, MouseButton, Window};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
 /// The same in every theme, as over any program.
 const BACK: Color32 = Color32::from_rgb(0x26, 0x26, 0x28);

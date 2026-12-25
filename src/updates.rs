@@ -469,7 +469,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
             }
             if background && (s.auto_download_update || s.auto_install_update) && can_self_update() && r.setup.is_some() {
                 // Already downloaded and checked this run: nothing to read or download again.
-                static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+                static READY: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
                 if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && same_file(&r, &folder()) != Some(false) {
                     shared.send(Event::UpdateReady(Box::new(r)));
                     return;
@@ -726,7 +726,7 @@ pub fn pending() -> Option<String> {
 }
 
 /// Held while a downloaded setup is saved, chosen or started, and while older ones are deleted.
-static CHOOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CHOOSING: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
 /// Delete the downloaded setups of other releases than `version`: its setup is here now, or it's the only one
 /// that is still offered (none: a release can be taken back). (Windows
@@ -797,7 +797,7 @@ pub fn prepare(setup: &Path) {
     crate::applog::line(&format!("The update isn't ready beside this version yet: {why}"));
 }
 
-static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static PREPARING: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
 /// The new version is just being put beside this one: starting the update would wait for it.
 pub fn preparing() -> bool {
@@ -914,7 +914,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The download under way, for the About page's filling bar: its version, bytes so far and the
 /// whole size (0 when GitHub doesn't say).
-static DOWNLOADING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static DOWNLOADING: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
 static DOWNLOAD_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DOWNLOAD_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -965,7 +965,7 @@ pub fn download_and_run(r: &Release) -> Result<(), String> {
 /// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept.
 pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     // One at a time: "Install now" during the download in the background waits for that one.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ONE: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
     let _one = ONE.lock();
     let url = r.setup.as_ref().ok_or("this release has no file for this system")?;
     let name = setup_file(&r.version);

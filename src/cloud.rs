@@ -7,11 +7,12 @@
 //! registers a free app once and pastes its key.
 
 use crate::hosts::{Account, Service};
+use crate::locks::Mutex;
 use crate::settings::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 /// Where the services send the answer after signing in; registered with the app.
 pub const REDIRECT: &str = "http://localhost:53682/";

@@ -3,11 +3,12 @@
 
 use super::{native, window};
 use crate::actions;
+use crate::locks::Mutex;
 use gpui::AsyncApp;
 use sharecrab_linux::leave::{self, Leaver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{MutexGuard, Once};
 use std::time::Duration;
 
 /// Why a window can't just go.

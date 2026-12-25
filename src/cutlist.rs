@@ -66,7 +66,7 @@ impl Gains {
 }
 
 /// `Gains` that change while the video plays.
-pub type Levels = std::sync::Arc<std::sync::Mutex<Gains>>;
+pub type Levels = std::sync::Arc<crate::locks::Mutex<Gains>>;
 
 #[derive(Debug)]
 pub struct CutList {

@@ -183,8 +183,9 @@ mod viewer;
 mod waves;
 mod webcam;
 
+use crate::locks::Mutex;
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 
 /// With SHARECRAB_TRACE set: write how long each start-up step took to sharecrab-start.log in
 /// the temp folder (for finding slow starts). Does nothing otherwise.

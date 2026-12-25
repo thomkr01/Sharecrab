@@ -5,6 +5,7 @@ use super::capture::{self, Plane};
 use super::{over, window, words};
 use crate::capture::Rect;
 use crate::icons;
+use crate::locks::Mutex;
 use crate::scrollcap::{self, bar, Command, Start, EDGE, EDGE_LINE, NOTCH};
 use crate::tasks::{Event, Shared};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
@@ -14,7 +15,7 @@ use sharecrab_linux::{film, notices, outline, screens, wheel, windows, Can, Plac
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Whether Sharecrab can scroll a page here, with a bar beside it. Asked once: it doesn't change while

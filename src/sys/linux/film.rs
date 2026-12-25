@@ -3,6 +3,7 @@
 use super::capture::Plane;
 use crate::capture::Rect;
 use crate::clock::RecClock;
+use crate::locks::Mutex;
 use crate::rec_native::{goes_on, held, Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
 use crate::webcam::{Ring, RingLook};
 use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
@@ -11,7 +12,7 @@ use sharecrab_linux::{screens, Can, Error, Place, Screen, Seen};
 use sharecrab_picker::desk;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Whether this desktop lets its screens be filmed. Asked once: it doesn't change while the desktop runs.

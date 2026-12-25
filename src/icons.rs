@@ -1,6 +1,7 @@
 //! Sharecrab's own controls, drawn with GPUI: icons beside text, buttons, switches, text boxes,
 //! sliders, number boxes, dropdowns, menus, scroll areas and questions. GPUI brings none of these.
 
+use crate::locks::Mutex;
 use crate::style::*;
 pub(crate) use crate::geo;
 use geo::*;
@@ -12,7 +13,7 @@ use gpui::{
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What the controls ask of the program they are in. main.rs gives it before there is any window.

@@ -3,10 +3,10 @@
 //! Windows, folders, start-up time), which hotkeys it got, and what it did (captures, uploads,
 //! problems). Nothing in it is ever sent anywhere; Settings can switch it off.
 
+use crate::locks::Mutex;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 
 static OFF: AtomicBool = AtomicBool::new(false);
 static FILE: Mutex<Option<(String, std::fs::File)>> = Mutex::new(None);

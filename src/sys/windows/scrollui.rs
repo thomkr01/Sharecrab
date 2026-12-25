@@ -4,11 +4,11 @@
 //! and the mouse wheel), and can be dragged by its text.
 
 use crate::capture::Rect;
+use crate::locks::Mutex;
 use crate::scrollcap::{bar::{self, labels, status, BUTTONS, H, TEXT_W}, step, turned, Command, EDGE, EDGE_LINE};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

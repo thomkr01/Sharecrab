@@ -100,3 +100,13 @@ fn every_code_is_used() {
     let without: Vec<_> = Code::ALL.iter().filter(|c| !used(c)).collect();
     assert!(without.is_empty(), "{without:?}");
 }
+
+/// A lock that a broken-off task leaves locked for ever stops everything after it.
+#[test]
+fn every_lock_opens_again() {
+    let lists = |line: &str| line.split_once("use std::sync::{").is_some_and(|(_, names)| names.split([',', '}']).any(|name| name.trim() == "Mutex"));
+    let theirs = |line: &str| lists(line) || ["std::sync::Mutex;", "std::sync::Mutex<", "std::sync::Mutex::"].iter().any(|way| line.contains(way));
+    let all = crate::sys::parity::every_source().into_iter().filter(|(name, _)| name != "faults/everywhere.rs");
+    let own: Vec<_> = all.filter(|(_, text)| text.lines().any(theirs)).map(|(name, _)| name).collect();
+    assert!(own.is_empty(), "std's Mutex instead of crate::locks::Mutex: {own:?}");
+}

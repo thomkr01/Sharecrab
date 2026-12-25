@@ -6,18 +6,18 @@ use super::*;
 
 /// Cameras the system knows, kept for this run (looked up when the webcam is switched on; no camera
 /// is started for that).
-pub(super) static CAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+pub(super) static CAMS: crate::locks::Mutex<Option<Vec<String>>> = crate::locks::Mutex::new(None);
 
 /// Microphones Windows knows, kept for this run (looked up when the picker is first shown).
-pub(super) static MICS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+pub(super) static MICS: crate::locks::Mutex<Option<Vec<String>>> = crate::locks::Mutex::new(None);
 
 /// A list kept in `at`, looked up the first time.
-pub(super) fn known(at: &std::sync::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Vec<String> {
+pub(super) fn known(at: &crate::locks::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Vec<String> {
     at.lock().map(|mut l| l.get_or_insert_with(look).clone()).unwrap_or_default()
 }
 
 /// Looks the list up again.
-pub(super) fn look_again(cx: &Context<App>, id: &'static str, at: &'static std::sync::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Btn {
+pub(super) fn look_again(cx: &Context<App>, id: &'static str, at: &'static crate::locks::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Btn {
     btn("Look again").id(id).small().click(App::on(cx, move |_, _, _| {
         let found = look();
         if let Ok(mut l) = at.lock() {

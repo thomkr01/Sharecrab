@@ -3,7 +3,7 @@
 use super::*;
 
 /// The analysis service's key while it's typed.
-pub(super) static AI_KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub(super) static AI_KEY: crate::locks::Mutex<String> = crate::locks::Mutex::new(String::new());
 
 /// How captures are taken.
 pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {

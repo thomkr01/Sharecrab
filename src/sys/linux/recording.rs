@@ -7,6 +7,7 @@ use super::{film, native, replay};
 use crate::actions::{self, Pick, Picked};
 use crate::capture::Rect;
 use crate::faults::{self, Code};
+use crate::locks::Mutex;
 use crate::naming::NameInfo;
 use crate::overlays::recording::State;
 use crate::record::{self, Recording};
@@ -16,7 +17,7 @@ use crate::tasks::{Event, Shared};
 use sharecrab_linux::film::{self as films, Pointer};
 use sharecrab_linux::{around, Seen};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 

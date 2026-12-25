@@ -3,11 +3,12 @@
 //! read from right to left, whose letters have to be put in order and joined.
 
 use crate::icons::geo::{pos2, Pos2, Rect, Vec2};
+use crate::locks::Mutex;
 use ab_glyph::{Font, FontRef};
 use resvg::usvg::{self, fontdb, tiny_skia_path::PathSegment};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 

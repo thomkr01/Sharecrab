@@ -7,12 +7,13 @@ mod tone;
 
 use crate::glass::canvas::AROUND;
 use crate::glass::{Look, State};
+use crate::locks::Mutex;
 use gpui::{AnyElement, AnyWindowHandle, Window};
 use gpui_platform_linux::gpui_renderer_wgpu::{wgpu, WgpuRenderer};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sharecrab_linux::behind::{self, Behind, Ours, Seen, Waker, Watch};
 use sharecrab_linux::{blur, Can};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A window that is seen draws a new picture much sooner.

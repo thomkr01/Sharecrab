@@ -2,6 +2,7 @@
 
 use crate::faults::{self, Code};
 use crate::history::{self, Item, Kind};
+use crate::locks::Mutex;
 use crate::textindex::Index;
 use crate::naming::{self, free_path, NameInfo};
 use crate::settings::{ImageFormat, Settings};
@@ -9,7 +10,7 @@ use image::RgbaImage;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 mod leftovers;
 pub use leftovers::{clean_half_saved, clean_working_files};

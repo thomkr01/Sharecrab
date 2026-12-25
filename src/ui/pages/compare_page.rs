@@ -68,7 +68,7 @@ impl App {
             if ok { c } else { c.opacity(0.4).cursor_default() }
         };
         let run = App::on(cx, move |app, _, _| {
-            let st = Arc::new(std::sync::Mutex::new(CompareRun { running: true, ..Default::default() }));
+            let st = Arc::new(crate::locks::Mutex::new(CompareRun { running: true, ..Default::default() }));
             app.compare = Some(st.clone());
             let start = app.compare_start_sharex && !sharex_running;
             let on_screen = app.compare_on_screen;

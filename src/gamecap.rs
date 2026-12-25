@@ -128,7 +128,7 @@ type Device = (windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win3
 /// and having one about 40 MB: so they are kept between pictures taken soon after each other, and
 /// let go of after that. Locked while a screen is read.
 #[cfg(windows)]
-static DEVICES: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept { devices: Vec::new(), used: None });
+static DEVICES: crate::locks::Mutex<Kept> = crate::locks::Mutex::new(Kept { devices: Vec::new(), used: None });
 
 #[cfg(windows)]
 struct Kept {

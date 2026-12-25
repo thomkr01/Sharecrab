@@ -2,12 +2,12 @@
 //! toolbar (buttons for chosen actions, always at hand) and the pointer highlighter (a ring that
 //! follows the mouse, which clicks go through).
 
+use crate::locks::Mutex;
 use crate::monitortest::{self, Block, Colour, Test};
 use crate::overlays::{BUTTON, GRIP};
 use crate::settings::Action;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -178,7 +178,7 @@ unsafe fn paint_test(dc: HDC, w: i32, h: i32) {
 // ---------------------------------------------------------------- actions toolbar
 
 static BAR: AtomicIsize = AtomicIsize::new(0);
-static BAR_ACTIONS: std::sync::Mutex<Vec<Action>> = std::sync::Mutex::new(Vec::new());
+static BAR_ACTIONS: crate::locks::Mutex<Vec<Action>> = crate::locks::Mutex::new(Vec::new());
 pub fn toolbar_open() -> bool {
     BAR.load(Ordering::SeqCst) != 0
 }

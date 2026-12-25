@@ -223,7 +223,7 @@ pub struct App {
     upload_test: Option<pages::Tested>,
     /// The ShareX comparison: running or finished.
     #[cfg(windows)]
-    compare: Option<Arc<std::sync::Mutex<CompareRun>>>,
+    compare: Option<Arc<crate::locks::Mutex<CompareRun>>>,
     #[cfg(windows)]
     compare_start_sharex: bool,
     /// Let the comparison show the test picture on screen for the programs' own screenshots.

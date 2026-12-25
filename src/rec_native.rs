@@ -11,14 +11,14 @@ use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::gifrec::GifRecorder;
 #[cfg(windows)]
+use crate::locks::Mutex;
+#[cfg(windows)]
 use crate::{gpu::HdrMode, webcam::{Ring, RingLook}};
 use crate::webcam::Camera;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
-#[cfg(windows)]
-use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,7 @@ pub(crate) const QUEUE: usize = 4;
 
 /// An exact copy that's still being written: how many pictures it lacks, or why there's none.
 pub type ExactJob = JoinHandle<Result<u64, String>>;
-type ExactSlot = Arc<std::sync::Mutex<Option<ExactJob>>>;
+type ExactSlot = Arc<crate::locks::Mutex<Option<ExactJob>>>;
 
 /// The most an exact copy may need while recording (compressed, on disk).
 const EXACT_MOST: u64 = 12 << 30;
@@ -3086,10 +3086,10 @@ struct Ask {
 }
 
 #[cfg(windows)]
-static ASKS: std::sync::Mutex<Vec<Ask>> = std::sync::Mutex::new(Vec::new());
+static ASKS: crate::locks::Mutex<Vec<Ask>> = crate::locks::Mutex::new(Vec::new());
 /// The screens a reader is open on.
 #[cfg(windows)]
-static READING: std::sync::Mutex<Vec<Rect>> = std::sync::Mutex::new(Vec::new());
+static READING: crate::locks::Mutex<Vec<Rect>> = crate::locks::Mutex::new(Vec::new());
 
 /// `part` of `screen` (B,G,R,255 rows) from the reader that has that screen open, with its next
 /// picture: None when none is open, or no picture comes within `wait` (nothing at all moves).
@@ -3670,7 +3670,7 @@ impl Duplicator {
 pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> {
     use windows::core::Interface;
     use windows::Win32::Graphics::Dxgi::*;
-    static KNOWN: std::sync::Mutex<Option<(Instant, Vec<Rect>)>> = std::sync::Mutex::new(None);
+    static KNOWN: crate::locks::Mutex<Option<(Instant, Vec<Rect>)>> = crate::locks::Mutex::new(None);
     let mut known = match KNOWN.lock() {
         Ok(k) => k,
         Err(_) => return Vec::new(),
@@ -4552,7 +4552,7 @@ pub mod tests {
     /// Recordings read the same screens: two at once get no pictures ("no samples were processed by
     /// the sink"), so the tests that record take turns.
     fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
         TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
 

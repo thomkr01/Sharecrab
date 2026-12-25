@@ -20,9 +20,10 @@ pub const COLOUR_HINT: [&str; 3] = ["Click or Enter = pick this colour (copied a
 /// The small picture of a capture in the corner of the screen: shown for a few seconds (longer while the
 /// pointer is on it), then it fades away. A click opens the picture, a right-click closes it.
 pub mod preview {
+    use crate::locks::Mutex;
     use image::RgbaImage;
     use std::path::PathBuf;
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{mpsc, Arc};
     use std::time::Duration;
 
     const SHOW: Duration = Duration::from_millis(3000);

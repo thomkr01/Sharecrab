@@ -5,13 +5,14 @@
 //! a crash or a power cut `repair` puts that file and its entry right.
 
 use crate::history::Item;
+use crate::locks::Mutex;
 use crate::os::files::{self, one_drive, one_name, rename, taken, used, PER_SECOND};
 use crate::tasks::{when_free, InUse};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A move didn't end: `repair` is needed.

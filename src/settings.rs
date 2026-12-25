@@ -2,11 +2,11 @@
 
 pub use crate::action::Action;
 pub use crate::hosts::Service;
+use crate::locks::Mutex;
 use crate::movie::{by_kind, WEBM_ONLY};
 pub use crate::shares::ShareService;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// What is in the settings file: settings and their text, something else, or it can't be opened.
 enum Kept {

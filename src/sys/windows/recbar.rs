@@ -304,7 +304,7 @@ mod tests {
     }
 
     /// One bar at a time.
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
     /// The microphone comes and goes beside the time; the buttons stay where they are.
     #[test]

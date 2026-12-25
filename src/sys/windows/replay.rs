@@ -4,13 +4,14 @@
 use crate::audio::Chunk;
 use crate::capture::Rect;
 use crate::clock::RecClock;
+use crate::locks::Mutex;
 use crate::rec_native::{mf, Direct, Extras};
 use crate::replay::parts::{self, Endless};
 use crate::replay::{open, Clip, Eyes, Plan, Shelf, World};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 use windows::core::{implement, Ref, Result as WinResult, BOOL};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};

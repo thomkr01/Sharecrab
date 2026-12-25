@@ -179,7 +179,7 @@ impl Render for Leaving {
 #[cfg(test)]
 #[test]
 fn the_window_stays_during_the_removal() {
-    use std::sync::Mutex;
+    use crate::locks::Mutex;
     static LEFT: Mutex<Vec<bool>> = Mutex::new(Vec::new());
     gpui::Application::new_inaccessible(gpui_platform_linux::current_platform(true)).run(|cx| {
         cx.spawn(async |cx| {

@@ -10,6 +10,7 @@ use super::window::{self, MAIN};
 use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF};
 use crate::capture::Rect;
 use crate::faults::{self, Code};
+use crate::locks::Mutex;
 use crate::naming::NameInfo;
 use crate::overlays;
 use crate::action::Does;
@@ -25,7 +26,7 @@ use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bo
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use super::highlight::highlighter_on;

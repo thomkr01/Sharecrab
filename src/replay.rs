@@ -4,11 +4,12 @@
 //! come. The system makes them (`sys::replay`): Windows' writer an endless file (`parts`), Linux one
 //! part for each picture. The sound is kept beside them. Nothing is on the disk until a clip is saved.
 
+use crate::locks::Mutex;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 

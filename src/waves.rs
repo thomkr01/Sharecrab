@@ -2,10 +2,11 @@
 //! each hundredth of a second of each track. It knows nothing about what draws it.
 
 use crate::audio::RATE;
+use crate::locks::Mutex;
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Sound frames in one value.
 const EACH: u64 = RATE as u64 / 100;
