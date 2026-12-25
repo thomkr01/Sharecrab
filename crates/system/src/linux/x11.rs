@@ -630,13 +630,16 @@ impl Asking {
         })
     }
 
+    /// Whether it is a panel or the desktop itself.
+    fn is_of_the_desktop(&self, window: Window) -> Result<bool> {
+        let kinds = self.numbers(window, "_NET_WM_WINDOW_TYPE")?;
+        Ok(kinds.contains(&self.atom("_NET_WM_WINDOW_TYPE_DESKTOP")?) || kinds.contains(&self.atom("_NET_WM_WINDOW_TYPE_DOCK")?))
+    }
+
     /// A window of another program that the person works with, not a panel or the desktop.
     fn other(&self, window: Window, front: Option<Window>) -> Result<Option<OtherWindow>> {
-        let kinds = self.numbers(window, "_NET_WM_WINDOW_TYPE")?;
-        for kind in ["_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK"] {
-            if kinds.contains(&self.atom(kind)?) {
-                return Ok(None);
-            }
+        if self.is_of_the_desktop(window)? {
+            return Ok(None);
         }
         // Its process is told only for windows that also name their computer.
         let names = self.text(window, AtomEnum::WM_CLASS.into())?;
@@ -663,12 +666,12 @@ fn shown_id(window: Window) -> String {
     format!("0x{window:X}")
 }
 
-/// The window in front, as the window manager names it.
+/// The window in front, as the window manager names it. The desktop and its panels are none.
 pub fn front() -> Result<Front> {
     let asking = Asking::new()?;
     match asking.front()? {
-        Some(window) => asking.name(window),
-        None => Ok(Front::default()),
+        Some(window) if !asking.is_of_the_desktop(window)? => asking.name(window),
+        _ => Ok(Front::default()),
     }
 }
 
