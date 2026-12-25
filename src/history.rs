@@ -439,6 +439,7 @@ pub fn import_previous() -> Vec<Item> {
     }
     let mut files = Vec::new();
     collect(&root, 0, &mut files);
+    let mut own_id = ids_beside(&[]);
     let mut items: Vec<Item> = files
         .into_iter()
         .filter_map(|(p, len, modified)| {
@@ -448,7 +449,7 @@ pub fn import_previous() -> Vec<Item> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             Some(Item {
-                id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                id: own_id(unix),
                 kind,
                 path: p.to_string_lossy().into_owned(),
                 time: local_time_text(modified),
@@ -522,9 +523,31 @@ pub fn new_id() -> u64 {
     (crate::naming::unix_time() << 20) | (crate::naming::random_u64() & 0xFFFFF)
 }
 
+/// Ids for many new items, by their second: none has that of another one or of `items`. (All files of a folder that
+/// was unpacked can have the same second, and the history goes by the id.)
+pub fn ids_beside(items: &[Item]) -> impl FnMut(u64) -> u64 + use<> {
+    let mut taken: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
+    move |unix| loop {
+        let id = (unix << 20) | (crate::naming::random_u64() & 0xFFFFF);
+        if taken.insert(id) {
+            return id;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_one_second_have_their_own_ids() {
+        let line = |id: u64| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"/{id}.png\",\"unix\":1700000000}}\n");
+        let mut own_id = ids_beside(&[]);
+        let items = parse(&(0..10_000).map(|_| line(own_id(1_700_000_000))).collect::<String>());
+        let mut own_id = ids_beside(&items);
+        let more: String = items.iter().map(|i| line(i.id)).chain((0..10_000).map(|_| line(own_id(1_700_000_000)))).collect();
+        assert_eq!((items.len(), parse(&more).len()), (10_000, 20_000));
+    }
 
     #[test]
     fn a_time_that_no_clock_has() {

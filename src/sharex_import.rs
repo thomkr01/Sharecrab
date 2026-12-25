@@ -847,15 +847,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             known.entry(key(from)).or_insert(n);
         }
     }
-    let mut ids: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
-    // (Many files can have the same second, and the history goes by the id.)
-    let mut own_id = move |unix: u64| loop {
-        let id = (unix << 20) | (crate::naming::random_u64() & 0xFFFFF);
-        if ids.insert(id) {
-            return id;
-        }
-    };
-    // (The setup of this PC's own ShareX is the person's. A backup can be somebody else's.)
+    let mut own_id = crate::history::ids_beside(&items);
     if found.folder.is_none() {
         skipped.extend(st.only_as_in(current));
     }
@@ -1248,7 +1240,8 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
             let (time, unix) = parse_time(&when);
             let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             out.push(Item {
-                id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                // (`apply` gives it one.)
+                id: 0,
                 kind,
                 path,
                 time,
