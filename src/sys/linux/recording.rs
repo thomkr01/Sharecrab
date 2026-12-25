@@ -62,6 +62,8 @@ struct Now {
     pending: Option<(Planned, Instant)>,
     /// It is starting now, which can take as long as the person needs to answer the desktop.
     starting: bool,
+    /// The person chooses the window for it in the desktop's list. Nothing is recorded yet.
+    choosing: bool,
     recording: Option<Recording>,
     /// What it records.
     area: Option<Rect>,
@@ -75,7 +77,7 @@ struct Now {
     tip: String,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, recording: None, area: None, alone: false, finishing: Vec::new(), game: false, tip: String::new() });
+static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, choosing: false, recording: None, area: None, alone: false, finishing: Vec::new(), game: false, tip: String::new() });
 static RECORDING: AtomicBool = AtomicBool::new(false);
 /// The one that is starting was called off. (Changed only while `NOW` is locked.)
 static CALLED_OFF: AtomicBool = AtomicBool::new(false);
@@ -93,7 +95,7 @@ pub fn on() -> bool {
 pub fn busy() -> bool {
     let mut now = now();
     now.finishing.retain(|j| !j.is_finished());
-    now.starting || now.recording.is_some() || !now.finishing.is_empty()
+    now.starting && !now.choosing || now.recording.is_some() || !now.finishing.is_empty()
 }
 
 pub fn paused() -> bool {
@@ -161,7 +163,7 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
         {
             // (Nothing is filmed yet, also not the area of the last recording.)
             let mut now = now();
-            (now.game, now.starting, now.area) = (false, true, None);
+            (now.game, now.starting, now.choosing, now.area) = (false, true, true, None);
         }
         let area = Rect { x: 0, y: 0, w: 0, h: 0 };
         // (Which program the window is of, the desktop doesn't tell either.)
@@ -230,6 +232,7 @@ fn choose(shared: &Arc<Shared>, plan: Planned) {
     super::toast::make_way();
     let chosen = film::prepare_chosen(pointer, &CALLED_OFF);
     let mut now = now();
+    now.choosing = false;
     let called_off = CALLED_OFF.swap(false, Ordering::SeqCst);
     match chosen {
         Ok(area) if !called_off => {
