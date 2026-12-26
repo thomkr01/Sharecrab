@@ -221,14 +221,6 @@ impl Index {
     pub fn part(&mut self, moof: &[u8], start: u64) -> Option<()> {
         part(moof, start, self.usual.as_ref()?, &mut self.tracks, &mut self.room)
     }
-
-    /// The pictures of the parts so far, to be handled: they aren't kept.
-    #[cfg(any(windows, test))]
-    pub fn take_pictures(&mut self) -> Vec<Sample> {
-        let taken = self.tracks.iter_mut().find(|t| !t.sound).map(|t| std::mem::take(&mut t.samples)).unwrap_or_default();
-        self.room += taken.len();
-        taken
-    }
 }
 
 /// The samples of one part of a file in parts, which begins at `start`.

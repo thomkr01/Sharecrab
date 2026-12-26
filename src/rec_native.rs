@@ -2852,7 +2852,8 @@ pub mod tests {
         for card in [true, false] {
             for (what, look) in [("easy", &easy as &dyn Fn(usize, usize, usize) -> u32), ("busy", &busy)] {
                 let (now, by) = size(mf::Setup { card, ..Extras::default().setup() }, look);
-                let (fixed, _) = size(mf::Setup { card, ..mf::OURS }, look);
+                // (With as many threads: those of the processor's encoder decide how soon it knows what a picture took.)
+                let (fixed, _) = size(mf::Setup { card, live: true, ..mf::OURS }, look);
                 eprintln!("{what}, {by}: {now} bytes, {fixed} at a fixed bitrate");
                 let most = if by.starts_with("NVIDIA") && what == "easy" { 0.95 } else { 1.03 };
                 assert!(now <= fixed * most, "{what}, {by}: {now} bytes, {fixed} at a fixed bitrate");

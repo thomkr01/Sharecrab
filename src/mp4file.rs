@@ -246,29 +246,6 @@ pub fn sized(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// The configuration of an H.264 track (`avcC`), from its parameter sets: those of the sequence and those
-/// of the pictures. None without them.
-#[cfg(any(test, all(target_os = "linux", feature = "h264")))]
-pub fn avc_config(sequence: &[Vec<u8>], picture: &[Vec<u8>]) -> Option<Vec<u8>> {
-    let first = sequence.first().filter(|s| s.len() > 3 && !picture.is_empty())?;
-    let mut c = vec![1, first[1], first[2], first[3], 0xFF];
-    let all = |c: &mut Vec<u8>, sets: &[Vec<u8>]| {
-        for set in sets {
-            c.extend((set.len() as u16).to_be_bytes());
-            c.extend(set);
-        }
-    };
-    c.push(0xE0 | u8::try_from(sequence.len()).ok().filter(|n| *n < 32)?);
-    all(&mut c, sequence);
-    c.push(picture.len().try_into().ok()?);
-    all(&mut c, picture);
-    // High and above also say how pictures are stored: 4:2:0 with 8 bits.
-    if ![66, 77, 88].contains(&first[1]) {
-        c.extend([0xFD, 0xF8, 0xF8, 0]);
-    }
-    Some(sized(b"avcC", &[&c]))
-}
-
 /// Whether a file of `live` was never finished.
 pub fn is_open(file: &mut File) -> bool {
     let begins = [&first_box()[..], &OPEN].concat();
@@ -374,7 +351,7 @@ impl<W: Output> Mp4<W> {
     }
 
     /// How far a track goes, in its own time.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub fn reaches(&self, track: usize) -> u64 {
         self.tracks[track].length
     }
@@ -747,6 +724,7 @@ impl Holds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::units::avc_config;
     use crate::mp4meta::{boxes, inside};
 
     /// A file on a drive that takes so many bytes.

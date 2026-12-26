@@ -4,25 +4,20 @@
 use super::reader::av1_units;
 use super::turns::{Encode, Takes, Turns};
 use crate::movie::Codec;
-#[cfg(feature = "h264")]
-use crate::mp4file::avc_config;
 use crate::mp4file::sized;
+#[cfg(feature = "h264")]
+use crate::units::avc_config;
+#[cfg(feature = "hevc")]
+use crate::units::hevc_config;
+#[cfg(any(feature = "h264", feature = "hevc"))]
+use crate::units::units_with_lengths;
+use crate::units::{keep, Sets};
 use nanocodec::encoder::TimingSignal;
 use nanocodec::common::colour::{ColourDescription, ColourInfo};
 use nanocodec::{av1::Av1Backend, preset_params, vp9::Vp9Backend, CodecBackend, Encoder, EncoderConfig, FrameRate, RateControlConfig, RawFrame, StreamSignal};
 
 /// One picture as it goes into a file.
 pub use super::turns::Done as Coded;
-
-/// What describes a video: what holds for all of it, and what holds for its pictures.
-#[derive(Default, Debug, PartialEq)]
-struct Sets {
-    #[cfg(feature = "hevc")]
-    whole: Vec<Vec<u8>>,
-    sequence: Vec<Vec<u8>>,
-    #[cfg(any(feature = "h264", feature = "hevc"))]
-    picture: Vec<Vec<u8>>,
-}
 
 pub trait Coder {
     fn name(&self) -> String;
@@ -210,103 +205,9 @@ fn av1_config(first: &[u8]) -> Option<Vec<u8>> {
     Some(sized(b"av1C", &[&[0x81, level, tier << 7 | 0x0C, 0], first]))
 }
 
-/// The configuration of an H.265 track (`hvcC`): 4:2:0 with 8 bits.
-#[cfg(feature = "hevc")]
-fn hevc_config(sets: &Sets) -> Option<Vec<u8>> {
-    // (Without the zeros' guards: the profile and the level come early.)
-    let mut plain: Vec<u8> = Vec::new();
-    for &b in sets.sequence.first()?.iter().take(32) {
-        if b != 3 || !plain.ends_with(&[0, 0]) {
-            plain.push(b);
-        }
-    }
-    let first = *plain.get(2)?;
-    let layers = (first >> 1 & 7) + 1;
-    let mut c = vec![1];
-    c.extend(plain.get(3..15)?);
-    c.extend([0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, layers << 3 | (first & 1) << 2 | 3, 3]);
-    for (kind, all) in [(32, &sets.whole), (33, &sets.sequence), (34, &sets.picture)] {
-        c.push(0x80 | kind);
-        c.extend((all.len() as u16).to_be_bytes());
-        for set in all {
-            c.extend((set.len() as u16).to_be_bytes());
-            c.extend(set);
-        }
-    }
-    Some(sized(b"hvcC", &[&c]))
-}
-
-fn keep(all: &mut Vec<Vec<u8>>, set: &[u8]) {
-    if !all.iter().any(|s| s == set) {
-        all.push(set.to_vec());
-    }
-}
-
-/// A picture as an encoder gives it (units after start codes) in the way files have it, and whether it's a
-/// key picture. The parameter sets go into `sets`. H.265 numbers its units in another way than H.264.
-#[cfg(any(feature = "h264", feature = "hevc"))]
-fn units_with_lengths(stream: &[u8], sets: &mut Sets, h264: bool) -> (Vec<u8>, bool) {
-    let (mut out, mut key) = (Vec::with_capacity(stream.len() + 16), false);
-    for unit in units(stream) {
-        let kind = if h264 { unit[0] & 0x1F } else { unit[0] >> 1 & 0x3F };
-        match (h264, kind) {
-            #[cfg(feature = "hevc")]
-            (false, 32) => keep(&mut sets.whole, unit),
-            (true, 7) | (false, 33) => keep(&mut sets.sequence, unit),
-            (true, 8) | (false, 34) => keep(&mut sets.picture, unit),
-            // (The end of a picture is told by the file.)
-            (true, 9) | (false, 35) => {}
-            _ => {
-                key |= if h264 { kind == 5 } else { (16..=21).contains(&kind) };
-                out.extend((unit.len() as u32).to_be_bytes());
-                out.extend(unit);
-            }
-        }
-    }
-    (out, key)
-}
-
-/// The units between start codes (0 0 1), without the zeros around them.
-#[cfg(any(feature = "h264", feature = "hevc"))]
-fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= stream.len() {
-        // (Most bytes are over 1, and then no start code can begin at the next two.)
-        if stream[i + 2] > 1 {
-            i += 3;
-        } else if stream[i..i + 3] == [0, 0, 1] {
-            starts.push(i);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let ends: Vec<usize> = starts.iter().skip(1).copied().chain([stream.len()]).collect();
-    starts.into_iter().zip(ends).filter_map(|(from, to)| {
-        let unit = &stream[from + 3..to];
-        let end = unit.iter().rposition(|b| *b != 0)? + 1;
-        Some(&unit[..end])
-    })
-}
-
 #[cfg(all(test, feature = "h264"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn start_codes_become_lengths() {
-        let mut sets = Sets::default();
-        let stream = [&[0, 0, 0, 1, 0x67, 77, 0, 42][..], &[0, 0, 0, 1, 0x68, 1], &[0, 0, 0, 1, 0x68, 2], &[0, 0, 1, 0x65, 9, 0, 0, 3, 1], &[0, 0, 0, 1, 0x65, 8]].concat();
-        let (data, key) = units_with_lengths(&stream, &mut sets, true);
-        assert!(key);
-        assert_eq!(data, [&[0, 0, 0, 6, 0x65, 9, 0, 0, 3, 1][..], &[0, 0, 0, 2, 0x65, 8]].concat());
-        assert_eq!(sets, Sets { sequence: vec![vec![0x67, 77, 0, 42]], picture: vec![vec![0x68, 1], vec![0x68, 2]], ..Default::default() });
-        // Each key picture has them again.
-        units_with_lengths(&stream, &mut sets, true);
-        assert_eq!((sets.sequence.len(), sets.picture.len()), (1, 2));
-        assert_eq!(units_with_lengths(&[], &mut sets, true), (vec![], false));
-    }
 
     #[test]
     fn a_video_with_missing_pictures_has_a_key_picture_every_two_seconds() {

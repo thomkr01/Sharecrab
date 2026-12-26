@@ -4,13 +4,14 @@
 mod live;
 #[path = "windows/play.rs"]
 mod play;
-#[path = "windows/stream.rs"]
-mod stream;
+#[path = "windows/sounds.rs"]
+mod sounds;
 
 pub use crate::movie::*;
 pub use play::*;
 use crate::gpu::cut;
 use crate::reading::Reader;
+use sounds::{add_sound, sound_sample};
 pub use crate::soundtracks::every_sound;
 use windows::core::{GUID, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
@@ -93,11 +94,14 @@ impl Drop for Writer {
         if self.finished {
             return;
         }
-        struct Last(Vec<IMFSinkWriter>);
+        struct Last {
+            writers: Vec<IMFSinkWriter>,
+            _live: Option<live::Live>,
+        }
         // (Media Foundation's objects are used from any thread of its apartment, which the
         // thread below joins.)
         unsafe impl Send for Last {}
-        let last = Last(self.writers().cloned().collect());
+        let last = Last { writers: self.writers().cloned().collect(), _live: self.live.take() };
         let (done, wait) = std::sync::mpsc::channel();
         // On a thread of its own, which holds the writer as long as a stuck driver takes: the
         // caller goes on, and nothing is released under the encoder.
@@ -105,7 +109,7 @@ impl Drop for Writer {
             let last = last;
             let _session = Session::start();
             // (Fails when no picture was written: then there's nothing to wait for.)
-            last.0.iter().for_each(|writer| unsafe { _ = writer.Finalize() });
+            last.writers.iter().for_each(|writer| unsafe { _ = writer.Finalize() });
             drop(last);
             let _ = done.send(());
         });
@@ -167,6 +171,8 @@ pub enum Target<'a> {
     File(&'a std::path::Path),
     /// An MP4 in parts (see replay.rs).
     Parts(&'a IMFByteStream),
+    /// Our own file, which takes the pictures as they come.
+    Live(&'a live::Live),
 }
 
 /// How the encoder is set up.
@@ -252,6 +258,11 @@ fn encoder_params(setup: Setup, fps: u32, bitrate: u32) -> Option<IMFAttributes>
                 let _ = a.SetUINT32(&key, v);
             }
         }
+        // The encoder on the processor keeps a picture back for each of its threads, and has as many as the processor:
+        // with 16, a crash cost 9 s of a still screen. Four are as fast, up to 4K, and the pictures as good.
+        if setup.live && setup.codec == Codec::H264 {
+            let _ = a.SetUINT32(&CODECAPI_AVEncNumWorkerThreads, 4);
+        }
         Some(a)
     }
 }
@@ -259,24 +270,6 @@ fn encoder_params(setup: Setup, fps: u32, bitrate: u32) -> Option<IMFAttributes>
 /// The converter's encoder settings: best quality for the time. (Two B-pictures were worth
 /// 0.05 dB, PARITY.md: not for wrong times. A quality-based rate, rc=3, was worse.)
 const TUNED: &str = "qvs=100,b=0";
-
-/// The best Windows Media Audio type the encoder offers for 48 kHz stereo.
-fn wma_type(rate: u32) -> Result<IMFMediaType, String> {
-    use windows::core::Interface;
-    unsafe {
-        let list = MFTranscodeGetAudioOutputAvailableTypes(&MFAudioFormat_WMAudioV8, MFT_ENUM_FLAG_ALL.0 as u32, None).map_err(|e| format!("The Windows Media Audio encoder isn't available: {e}"))?;
-        let mut best: Option<(u32, IMFMediaType)> = None;
-        for i in 0..list.GetElementCount().unwrap_or(0) {
-            let Some(t) = list.GetElement(i).ok().and_then(|u| u.cast::<IMFMediaType>().ok()) else { continue };
-            let ok = t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) == Ok(rate) && t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) == Ok(2);
-            let bytes = t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(0);
-            if ok && best.as_ref().is_none_or(|b| bytes > b.0) {
-                best = Some((bytes, t));
-            }
-        }
-        best.map(|b| b.1).ok_or_else(|| "Windows Media Audio has no 48 kHz stereo setting here".into())
-    }
-}
 
 /// The graphics card a device is on.
 pub fn adapter(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter> {
@@ -1068,38 +1061,6 @@ unsafe fn buffer(from: *const u8, len: usize) -> windows::core::Result<IMFMediaB
     Ok(buf)
 }
 
-/// Interleaved 48 kHz stereo 16-bit samples starting at frame `start`.
-unsafe fn sound_sample(start: u64, samples: &[i16]) -> windows::core::Result<IMFSample> {
-    let rate = crate::sound::RATE as u64;
-    let s = MFCreateSample()?;
-    s.AddBuffer(&buffer(samples.as_ptr() as *const u8, samples.len() * 2)?)?;
-    s.SetSampleTime((start * 10_000_000 / rate) as i64)?;
-    s.SetSampleDuration((samples.len() as u64 / 2 * 10_000_000 / rate) as i64)?;
-    Ok(s)
-}
-
-/// A sound track: AAC at 192 kbps (or the best WMA) from 48 kHz stereo 16-bit.
-unsafe fn add_sound(writer: &IMFSinkWriter, codec: Codec) -> Result<u32, String> {
-    let rate = crate::sound::RATE;
-    let a = |sub: &GUID, avg: u32| -> windows::core::Result<IMFMediaType> {
-        let t = MFCreateMediaType()?;
-        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg)?;
-        Ok(t)
-    };
-    let out = if codec == Codec::Wmv { wma_type(rate)? } else { a(&MFAudioFormat_AAC, 24_000).map_err(|e| e.to_string())? };
-    let idx = writer.AddStream(&out).map_err(|e| format!("The sound encoder isn't available: {e}"))?;
-    let input = a(&MFAudioFormat_PCM, rate * 4).map_err(|e| e.to_string())?;
-    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).map_err(|e| e.to_string())?;
-    input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).map_err(|e| e.to_string())?;
-    writer.SetInputMediaType(idx, &input, None).map_err(|e| format!("The sound encoder doesn't accept the sound: {e}"))?;
-    Ok(idx)
-}
-
 /// For a file that is made as fast as it goes. Windows' writer lets a track that is far ahead of another wait
 /// until that one comes after it. When a video's pictures end before its sound, that is for good. So it
 /// lets none wait, and `put` keeps what is on its way small.
@@ -1128,34 +1089,32 @@ unsafe fn put(writer: &IMFSinkWriter, stuck: &std::cell::Cell<bool>, stream: u32
     writer.WriteSample(stream, sample)
 }
 
+/// The encoder of a stream of pictures.
+unsafe fn encoder_in(writer: &IMFSinkWriter, stream: u32) -> Option<IMFTransform> {
+    let writer = windows::core::Interface::cast::<IMFSinkWriterEx>(writer).ok()?;
+    (0..8).find_map(|i| {
+        let (mut kind, mut step) = (GUID::zeroed(), None);
+        writer.GetTransformForStream(stream, i, Some(&mut kind), &mut step).ok()?;
+        step.filter(|_| kind == MFT_CATEGORY_VIDEO_ENCODER)
+    })
+}
+
 /// `Writer::encoder_name`, for a writer that isn't ready yet. `kind`: such as "H.264".
 unsafe fn encoder_of(writer: &IMFSinkWriter, stream: u32, kind: &str) -> String {
-    let Ok(ex) = windows::core::Interface::cast::<IMFSinkWriterEx>(writer) else {
+    let Some(attrs) = encoder_in(writer, stream).and_then(|t| t.GetAttributes().ok()) else {
         return format!("Windows {kind} encoder");
     };
-    for i in 0..8u32 {
-        let mut cat = GUID::zeroed();
-        let mut t: Option<IMFTransform> = None;
-        if ex.GetTransformForStream(stream, i, Some(&mut cat), &mut t).is_err() {
-            break;
-        }
-        if cat != MFT_CATEGORY_VIDEO_ENCODER {
-            continue;
-        }
-        let Some(attrs) = t.and_then(|t| t.GetAttributes().ok()) else { continue };
-        let mut p = windows::core::PWSTR::null();
-        let mut n = 0u32;
-        let name = if attrs.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
-            let s = p.to_string().unwrap_or_default();
-            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            s
-        } else {
-            format!("{kind} encoder")
-        };
-        let hardware = attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
-        return format!("{name} ({})", if hardware { "graphics card" } else { "software" });
-    }
-    format!("Windows {kind} encoder")
+    let mut p = windows::core::PWSTR::null();
+    let mut n = 0u32;
+    let name = if attrs.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
+        let s = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s
+    } else {
+        format!("{kind} encoder")
+    };
+    let hardware = attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
+    format!("{name} ({})", if hardware { "graphics card" } else { "software" })
 }
 
 impl Writer {
@@ -1267,14 +1226,6 @@ impl Writer {
             if let Some((_, mgr)) = &gpu {
                 attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, mgr).map_err(|e| e.to_string())?;
             }
-            let writer = match to {
-                Target::File(path) => MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs),
-                Target::Parts(stream) => {
-                    attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4).map_err(|e| e.to_string())?;
-                    MFCreateSinkWriterFromURL(None, stream, &attrs)
-                }
-            }
-            .map_err(|e| format!("Couldn't create the video file: {e}"))?;
             // Encoder settings (ICodecAPI values handed over by the sink writer). For the kind that was
             // asked for: replay's memory is sized for a fixed bitrate, on a very big screen too.
             let bitrate = bitrate_kbps.clamp(100, 200_000) * 1000;
@@ -1293,13 +1244,26 @@ impl Writer {
             if let Some(p) = profile {
                 let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, p);
             }
-            let stream = writer.AddStream(&out).map_err(|e| format!("The {name} encoder isn't available: {e}"))?;
+            let writer = match to {
+                Target::Live(live) => live.writer(live::PICTURES, &out, &attrs),
+                Target::File(path) => MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs),
+                Target::Parts(stream) => {
+                    attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4).map_err(|e| e.to_string())?;
+                    MFCreateSinkWriterFromURL(None, stream, &attrs)
+                }
+            }
+            .map_err(|e| format!("Couldn't create the video file: {e}"))?;
+            let stream = if let Target::Live(_) = to { 0 } else { writer.AddStream(&out).map_err(|e| format!("The {name} encoder isn't available: {e}"))? };
             // Frames come as finished video pictures (NV12): the conversion from the screen's
             // colours is Sharecrab's own (gpu.rs). Windows' converter uses the old TV colours
             // (BT.601) below 1280 x 720 whatever the file says, which shifted colours.
             let input = video_type(&MFVideoFormat_NV12, w, h, fps).map_err(|e| e.to_string())?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
-            let takes = writer.SetInputMediaType(stream, &input, params.as_ref());
+            let mut takes = writer.SetInputMediaType(stream, &input, params.as_ref());
+            // (A graphics card's encoder has no use for it, and could refuse it.)
+            if let (Err(_), Some(params)) = (&takes, params.as_ref().filter(|p| setup.live && p.DeleteItem(&CODECAPI_AVEncNumWorkerThreads).is_ok())) {
+                takes = writer.SetInputMediaType(stream, &input, params);
+            }
             // (Windows can take another one, such as for a size that the card's refuses, and an encoder's
             // way with the bitrate can't be changed any more. And a driver can refuse a rate that varies: the
             // other settings still count.)

@@ -1,63 +1,254 @@
-//! A recording's MP4 on Windows, which plays however Sharecrab or the PC ends. Windows' own writer can only
-//! make such a file whose sound lags behind while the screen stands still. So it makes the pictures alone, a writer
-//! of their own makes each sound track, and `mp4parts` puts them into one file as they come.
+//! A recording's MP4 on Windows, which plays however Sharecrab or the PC ends. Windows' own writers can't make
+//! such a file: one refuses H.265, and lets the sound lag behind while the screen stands still. So Windows only
+//! encodes: the pictures and each sound track have a writer of their own, which gives what it made to our file.
 
-use super::{add_sound, sound_sample, stream, Codec, Setup, Target, Writer};
+use super::sounds::{aac_type, sound_sample, take_sound};
+use super::{Setup, Target, Writer};
 use crate::keeper::Keeper;
 use crate::locks::Mutex;
-use crate::mp4file::{Mp4, PART};
-use crate::mp4parts::Joined;
+use crate::mp4file::{video_time, Holds, Mp4, PART};
 use crate::sound::Unbroken;
+use crate::units::{avc_config, hevc_config, units_with_lengths, Sets};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs::File;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use windows::core::{implement, Ref, Result as WinResult, GUID};
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Media::MediaFoundation::*;
 
-/// The file. None once it's finished: a writer that is let go of late writes nowhere.
+/// The track of the pictures. The sound tracks come after it.
+pub const PICTURES: usize = 0;
+
+/// Moments of sound in a packet of AAC.
+const PACKET: u32 = 1024;
+
+/// The file as it grows.
+struct Joined {
+    file: Mp4<File>,
+    size: (u16, u16),
+    h264: bool,
+    sets: Sets,
+    /// What the encoder says about its pictures beside them. (Most put it before the first one.)
+    told: Vec<u8>,
+    /// The time of the picture that came last (100 ns).
+    last: Option<i64>,
+    /// When each picture that is on its way through the encoder is shown, and when it ends (100 ns).
+    given: VecDeque<(i64, i64)>,
+    /// Why nothing more is taken.
+    broken: Option<String>,
+}
+
+impl Joined {
+    fn new(file: File, size: (u16, u16), sounds: usize) -> io::Result<Joined> {
+        let sound = || Holds::Aac { config: vec![0x11, 0x90], rate: crate::sound::RATE, channels: 2, bits: 192_000 };
+        // (What the pictures are is known with the first one.)
+        let picture = Holds::Video { coded: b"avc1", config: Vec::new(), size };
+        let tracks = std::iter::once(picture).chain((0..sounds).map(|_| sound())).collect();
+        let file = Mp4::live(file, tracks, PART)?;
+        Ok(Joined { file, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), broken: None })
+    }
+
+    /// What an encoder made: a picture with its time, or a packet of sound. (What went wrong is kept.)
+    fn take(&mut self, track: usize, time: i64, data: &[u8]) {
+        if self.broken.is_none() {
+            let taken = if track == PICTURES { self.picture(time, data) } else { self.file.add(track, data, PACKET, true) };
+            self.broken = taken.err().map(|e| e.to_string());
+        }
+    }
+
+    fn picture(&mut self, time: i64, data: &[u8]) -> io::Result<()> {
+        let wrong = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what);
+        let (data, key) = units_with_lengths(data, &mut self.sets, self.h264);
+        if data.is_empty() {
+            return Ok(());
+        }
+        let (begin, end) = self.given_for(time).ok_or(wrong("more pictures came than were given"))?;
+        // (A later one can bring something new.)
+        if key || self.last.is_none() {
+            let holds = self.holds().or_else(|| {
+                units_with_lengths(&std::mem::take(&mut self.told), &mut self.sets, self.h264);
+                self.holds()
+            });
+            self.file.describe(PICTURES, holds.ok_or(wrong("the encoder doesn't describe its pictures"))?);
+        }
+        match self.last {
+            Some(last) if time <= last => return Err(wrong("the pictures are out of order")),
+            // (The one before stays for those that the encoder left out.)
+            Some(_) if video_time(begin) > self.file.reaches(PICTURES) + 1 => self.file.until(PICTURES, &[], begin, false)?,
+            _ => {}
+        }
+        self.last = Some(time);
+        self.file.until(PICTURES, &data, end, key)
+    }
+
+    /// What the pictures are, once their sets are known.
+    fn holds(&self) -> Option<Holds> {
+        let (coded, config) = if self.h264 { (b"avc1", avc_config(&self.sets.sequence, &self.sets.picture)?) } else { (b"hvc1", hevc_config(&self.sets)?) };
+        Some(Holds::Video { coded, config, size: self.size })
+    }
+
+    /// Which picture this is, by its time. (An encoder can leave one out.)
+    fn given_for(&mut self, time: i64) -> Option<(i64, i64)> {
+        let mut now = self.given.pop_front()?;
+        while self.given.front().is_some_and(|next| (next.0 - time).abs() < (now.0 - time).abs()) {
+            now = self.given.pop_front()?;
+        }
+        Some(now)
+    }
+
+    /// The end. Why the file holds less than it was given, if it does.
+    fn finish(self) -> Result<Option<String>, String> {
+        if !self.given.is_empty() {
+            crate::applog::line(&format!("{} pictures of the recording didn't come out of the encoder.", self.given.len()));
+        }
+        if self.last.is_none() {
+            return Err(self.broken.unwrap_or_else(|| "there was no picture".into()));
+        }
+        let (_, short) = self.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
+        Ok(short.map(|e| e.to_string()).or(self.broken))
+    }
+}
+
+/// None once it's finished: a writer that is let go of late writes nowhere.
 #[derive(Clone)]
-struct Shared(Arc<Mutex<Option<Joined<File>>>>);
+struct Shared(Arc<Mutex<Option<Joined>>>);
 
 impl Shared {
-    fn now(&self) -> MutexGuard<'_, Option<Joined<File>>> {
+    fn now(&self) -> MutexGuard<'_, Option<Joined>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Windows hands it all that is encoded for one track.
+#[implement(IMFSampleGrabberSinkCallback)]
+struct Taker {
+    file: Shared,
+    track: usize,
+}
+
+impl IMFClockStateSink_Impl for Taker_Impl {
+    fn OnClockStart(&self, _now: i64, _from: i64) -> WinResult<()> {
+        Ok(())
+    }
+
+    fn OnClockStop(&self, _now: i64) -> WinResult<()> {
+        Ok(())
+    }
+
+    fn OnClockPause(&self, _now: i64) -> WinResult<()> {
+        Ok(())
+    }
+
+    fn OnClockRestart(&self, _now: i64) -> WinResult<()> {
+        Ok(())
+    }
+
+    fn OnClockSetRate(&self, _now: i64, _rate: f32) -> WinResult<()> {
+        Ok(())
+    }
+}
+
+impl IMFSampleGrabberSinkCallback_Impl for Taker_Impl {
+    fn OnSetPresentationClock(&self, _clock: Ref<IMFPresentationClock>) -> WinResult<()> {
+        Ok(())
+    }
+
+    fn OnProcessSample(&self, _kind: *const GUID, _flags: u32, time: i64, _stays: i64, data: *const u8, size: u32) -> WinResult<()> {
+        if let Some(file) = self.file.now().as_mut().filter(|_| !data.is_null()) {
+            file.take(self.track, time, unsafe { std::slice::from_raw_parts(data, size as usize) });
+        }
+        Ok(())
+    }
+
+    fn OnShutdown(&self) -> WinResult<()> {
+        Ok(())
+    }
+}
+
+/// Where a writer's encoder puts what it made. (It's only gone once it's shut down.)
+struct Sink(IMFMediaSink);
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.Shutdown() };
     }
 }
 
 pub struct Live {
     file: Shared,
     sounds: Vec<Sound>,
+    sinks: RefCell<Vec<Sink>>,
     _keeper: Option<Keeper>,
 }
 
 struct Sound {
     writer: IMFSinkWriter,
-    stream: u32,
     whole: RefCell<Unbroken>,
 }
 
 impl Live {
-    /// The file with so many sound tracks, and where the writer of its pictures writes to.
-    pub fn open(path: &Path, (w, h): (u32, u32), sounds: usize) -> Result<(Live, IMFByteStream), String> {
-        let size = (w as u16, h as u16);
+    /// The file with so many sound tracks.
+    fn open(path: &Path, (w, h): (u32, u32), sounds: usize) -> Result<Live, String> {
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
         let _keeper = Keeper::of(path);
-        let file = Mp4::live(file, Joined::<File>::tracks(size, sounds), PART).map_err(|e| e.to_string())?;
-        let file = Shared(Arc::new(Mutex::new(Some(Joined::new(file, size, sounds)))));
-        let sounds = (0..sounds).map(|track| Sound::open(&file, track)).collect::<Result<_, _>>()?;
-        let to = file.clone();
-        let pictures = stream::to(move |at, d| {
-            // (What went wrong is asked for after each picture.)
-            let _ = to.now().as_mut().map(|file| file.pictures(at, d));
-        });
-        Ok((Live { file, sounds, _keeper }, pictures))
+        let file = Joined::new(file, (w as u16, h as u16), sounds).map_err(|e| e.to_string())?;
+        let mut live = Live { file: Shared(Arc::new(Mutex::new(Some(file)))), sounds: Vec::new(), sinks: RefCell::default(), _keeper };
+        for track in 1..=sounds {
+            let sound = live.sound_writer(track)?;
+            live.sounds.push(sound);
+        }
+        Ok(live)
+    }
+
+    /// A writer whose only stream is encoded as `kind`, for this track of the file.
+    pub fn writer(&self, track: usize, kind: &IMFMediaType, attrs: &IMFAttributes) -> WinResult<IMFSinkWriter> {
+        unsafe {
+            if let Some(file) = self.file.now().as_mut().filter(|_| track == PICTURES) {
+                file.h264 = kind.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_H264;
+            }
+            let taker: IMFSampleGrabberSinkCallback = Taker { file: self.file.clone(), track }.into();
+            let made = MFCreateSampleGrabberSinkActivate(kind, &taker)?;
+            // (As they come, and not at the time when they'd be shown.)
+            made.SetUINT32(&MF_SAMPLEGRABBERSINK_IGNORE_CLOCK, 1)?;
+            let sink = Sink(made.ActivateObject()?);
+            let writer = MFCreateSinkWriterFromMediaSink(&sink.0, attrs);
+            self.sinks.borrow_mut().push(sink);
+            writer
+        }
+    }
+
+    fn sound_writer(&self, track: usize) -> Result<Sound, String> {
+        unsafe {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1).map_err(|e| e.to_string())?;
+            let attrs: IMFAttributes = attrs.ok_or("no attributes")?;
+            let writer = self.writer(track, &aac_type()?, &attrs).map_err(|e| format!("The sound can't be written: {e}"))?;
+            take_sound(&writer, 0)?;
+            writer.BeginWriting().map_err(|e| e.to_string())?;
+            Ok(Sound { writer, whole: Default::default() })
+        }
+    }
+
+    /// Keeps what the encoder of the pictures says about them.
+    fn listen(&self, writer: &IMFSinkWriter) {
+        let told = unsafe {
+            super::encoder_in(writer, 0).and_then(|encoder| encoder.GetOutputCurrentType(0).ok()).and_then(|kind| {
+                let mut told = vec![0; kind.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
+                kind.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut told, None).ok().map(|()| told)
+            })
+        };
+        if let (Some(file), Some(told)) = (self.file.now().as_mut(), told) {
+            file.told = told;
+        }
     }
 
     /// The next picture that goes to the writer is shown so long (100 ns).
     pub fn picture(&self, begin: i64, end: i64) {
         if let Some(file) = self.file.now().as_mut() {
-            file.picture(begin, end);
+            file.given.push_back((begin, end));
         }
     }
 
@@ -68,7 +259,7 @@ impl Live {
 
     pub fn sound(&self, track: usize, start: u64, samples: &[i16]) -> Result<(), String> {
         let Some(sound) = self.sounds.get(track) else { return Ok(()) };
-        let give = |at, piece: &[i16]| unsafe { sound.writer.WriteSample(sound.stream, &sound_sample(at, piece)?) };
+        let give = |at, piece: &[i16]| unsafe { sound.writer.WriteSample(0, &sound_sample(at, piece)?) };
         sound.whole.borrow_mut().put(start, samples, give).map_err(|e| e.to_string())?;
         self.fault()
     }
@@ -76,31 +267,12 @@ impl Live {
     /// The end, once all writers are finished. Why the file is shorter than it should be, if it is.
     pub fn end(&self) -> Result<Option<String>, String> {
         let file = self.file.now().take().ok_or("the video is finished already")?;
-        file.finish().map(|(_, short)| short)
+        file.finish()
     }
 
     /// Nothing more goes into the file.
     pub fn close(&self) {
         self.file.now().take();
-    }
-}
-
-impl Sound {
-    fn open(file: &Shared, track: usize) -> Result<Sound, String> {
-        let file = file.clone();
-        let to = stream::to(move |_, d| {
-            let _ = file.now().as_mut().map(|file| file.sound(track, d));
-        });
-        unsafe {
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 1).map_err(|e| e.to_string())?;
-            let attrs: IMFAttributes = attrs.ok_or("no attributes")?;
-            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_ADTS).map_err(|e| e.to_string())?;
-            let writer = MFCreateSinkWriterFromURL(None, &to, &attrs).map_err(|e| format!("The sound can't be written: {e}"))?;
-            let stream = add_sound(&writer, Codec::H264)?;
-            writer.BeginWriting().map_err(|e| e.to_string())?;
-            Ok(Sound { writer, stream, whole: Default::default() })
-        }
     }
 }
 
@@ -110,10 +282,11 @@ impl Writer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn live(path: &Path, w: u32, h: u32, fps: u32, kbps: u32, gpu: Option<(ID3D11Device, IMFDXGIDeviceManager)>, sounds: usize, setup: Setup) -> Result<Writer, String> {
         let plain = Setup { live: false, ..setup };
-        let made = Live::open(path, (w, h), sounds).and_then(|(live, pictures)| {
-            let writer = Self::with(Target::Parts(&pictures), w, h, fps, kbps, gpu.clone(), 0, setup);
+        let made = Live::open(path, (w, h), sounds).and_then(|live| {
+            let writer = Self::with(Target::Live(&live), w, h, fps, kbps, gpu.clone(), 0, setup);
             match writer {
                 Ok(mut writer) => {
+                    live.listen(&writer.writer);
                     writer.live = Some(live);
                     Ok(writer)
                 }
@@ -147,6 +320,92 @@ impl Writer {
         match &self.live {
             Some(live) => live.end().map(|short| short.or(ended.err())),
             None => ended.map(|()| None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mf::{decode, Codec, Session, RECORDING};
+
+    fn own_place(what: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sharecrab-{what}-{:x}.mp4", crate::naming::random_u64()))
+    }
+
+    /// None of them goes the way of a file that has to be finished, which nobody would see.
+    #[test]
+    fn every_kind_of_picture_goes_into_an_open_file() {
+        let _s = Session::start().unwrap();
+        // (A small one goes to the encoder on the processor, and a very wide one is H.265.)
+        for (codec, w, h) in [(Codec::H264, 640, 360), (Codec::H264, 100, 40), (Codec::Hevc, 640, 360), (Codec::H264, 5120, 720)] {
+            let to = own_place("open");
+            let writer = match Writer::set_up(&to, w, h, 30, 2000, 1, Setup { codec, ..RECORDING }) {
+                Ok(writer) => writer,
+                // (Not every PC has an encoder for H.265.)
+                Err(_) if codec == Codec::Hevc || w > 4096 => continue,
+                Err(e) => panic!("{codec:?} {w}x{h}: {e}"),
+            };
+            assert!(writer.live.is_some(), "{codec:?} {w}x{h}");
+            for i in 0..20i64 {
+                writer.write(&vec![i as u8 * 10; (w * h * 4) as usize], i * 333_333, 333_333).unwrap();
+                writer.write_audio(0, i as u64 * 1600, &[0; 3200]).unwrap();
+            }
+            writer.finish().unwrap();
+            let mut times = Vec::new();
+            decode(&to, |_, _, _, time| times.push(time)).unwrap();
+            assert!(times.len() == 20 && times.iter().enumerate().all(|(i, t)| t.abs_diff(i as i64 * 333_333) < 200), "{codec:?} {w}x{h}: {times:?}");
+            std::fs::remove_file(to).unwrap();
+        }
+    }
+
+    fn joined(what: &str) -> (std::path::PathBuf, Joined) {
+        let to = own_place(what);
+        (to.clone(), Joined::new(File::create(to).unwrap(), (640, 360), 1).unwrap())
+    }
+
+    #[test]
+    fn a_picture_that_was_left_out_moves_no_other() {
+        let (to, mut file) = joined("left-out");
+        file.given = (0..60).map(|i| (i * 10_000_000 / 60, (i + 1) * 10_000_000 / 60)).collect();
+        let came: Vec<i64> = (0..60).filter(|i| ![20, 21].contains(i)).collect();
+        for &i in &came {
+            let sets = [&[0, 0, 0, 1, 0x67, 77, 0, 42, 9][..], &[0, 0, 0, 1, 0x68, 1]].concat();
+            let picture = [0, 0, 0, 1, if i == 0 { 0x65 } else { 0x41 }, i as u8 + 1];
+            file.take(PICTURES, i * 10_000_000 / 60, &[if i == 0 { &sets[..] } else { &[] }, &picture].concat());
+        }
+        assert_eq!(file.finish(), Ok(None));
+        let samples = crate::mp4read::open(&to).unwrap().1.remove(0).samples;
+        assert_eq!(samples.iter().map(|s| s.decoded).collect::<Vec<_>>(), came.iter().map(|i| i * 1500).collect::<Vec<_>>());
+        std::fs::remove_file(to).unwrap();
+    }
+
+    #[test]
+    fn pictures_can_be_described_beside_them_or_later() {
+        let (first, more, key) = ([0, 0, 0, 1, 0x67, 77, 0, 42, 9, 0, 0, 0, 1, 0x68, 1], [0, 0, 0, 1, 0x68, 2], [0, 0, 0, 1, 0x65, 8]);
+        let (to, mut file) = joined("described");
+        file.given = vec![(0, 1), (333_333, 666_666)].into();
+        file.told = first.to_vec();
+        file.take(PICTURES, 0, &key);
+        file.take(PICTURES, 333_333, &[&more[..], &key].concat());
+        assert_eq!(file.finish(), Ok(None));
+        let entry = crate::mp4read::open(&to).unwrap().1.remove(0).entries.concat();
+        let config = avc_config(&[first[4..9].to_vec()], &[vec![0x68, 1], vec![0x68, 2]]).unwrap();
+        assert!(entry.windows(config.len()).any(|at| at == config), "{entry:x?}");
+        std::fs::remove_file(to).unwrap();
+    }
+
+    #[test]
+    fn what_can_not_be_read_ends_it() {
+        // Pictures that nothing describes, one that nobody gave, and one from before.
+        let describes = [0, 0, 0, 1, 0x67, 77, 0, 42, 9, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 8];
+        for (given, first, second) in [(2, &describes[15..], &describes[15..]), (1, &describes[..], &describes[15..]), (2, &describes[..], &describes[15..])] {
+            let (to, mut file) = joined("wrong");
+            file.given = vec![(0, 1); given].into();
+            file.take(PICTURES, 0, first);
+            file.take(PICTURES, 0, second);
+            assert!(file.broken.is_some());
+            std::fs::remove_file(to).unwrap();
         }
     }
 }

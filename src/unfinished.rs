@@ -352,7 +352,10 @@ mod tests {
         let least = crate::movie::by_kind("4", "2").parse::<usize>().unwrap() * 30;
         assert!(count >= least, "{count} pictures");
         assert!(super::film(&film).unwrap().is_some());
-        assert_eq!(pictures(&film), (count, last));
+        // (Windows rounds the times of an open file in another way.)
+        let (all, end) = pictures(&film);
+        let off = if cfg!(windows) { 112 } else { 0 };
+        assert!(all == count && end.abs_diff(last) <= off, "{count} pictures to {last} became {all} to {end}");
         let long = crate::vidtools::length(&film).unwrap();
         assert!((last..last + 10_000_000).contains(&((long * 1e7) as i64)), "{long} s, and the last picture at {last}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
