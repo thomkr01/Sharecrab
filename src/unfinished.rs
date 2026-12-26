@@ -128,8 +128,10 @@ fn look(path: &Path) -> io::Result<Found> {
         return Ok(Found::Later);
     };
     let film = Path::new(&about.path);
-    let there = film.parent().is_some_and(Path::is_dir);
     let kept = about.gif.as_ref().map(|gif| Path::new(&gif.kept)).filter(|kept| kept.is_file());
+    // (The folder of its month goes when it's empty, as after the pictures were moved to another drive.)
+    let again = |folder| kept.is_some() && crate::os::files::drive_there(film) && std::fs::create_dir_all(folder).is_ok();
+    let there = film.parent().is_some_and(|folder| folder.is_dir() || again(folder));
     if there && about.tried <= TRIES && (film.is_file() || kept.is_some()) {
         return Ok(Found::BrokeOff(about, note(), file));
     }
@@ -394,6 +396,23 @@ mod tests {
         assert!(room.is_err());
     }
 
+    /// Its month folder went when the pictures were moved to another drive.
+    #[test]
+    fn a_gif_gets_its_folder_back() {
+        let dir = own_folder("month");
+        let kept = dir.join("pictures.tmp");
+        std::fs::write(&kept, b"pictures").unwrap();
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+        let about = About { path: dir.join("2026-12/film.gif").to_string_lossy().into_owned(), gif, ..Default::default() };
+        let runs = note_in(&dir.join("notes"), &about).unwrap();
+        let note = runs.path.clone();
+        std::mem::ManuallyDrop::new(runs).file = None;
+        let found = look(&note).unwrap();
+        assert!(matches!(found, Found::BrokeOff(..)));
+        drop(found);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Records at the speed of the clock until it's ended from outside.
     #[test]
     #[ignore = "started and ended by the test after it"]
@@ -521,7 +540,13 @@ mod tests {
             let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
             About { path: dir.join(path).to_string_lossy().into_owned(), gif, tried, ..Default::default() }
         };
-        for (path, tried, now) in [("no drive/film.gif", 0, false), ("film.gif", 0, true), ("film.gif", TRIES, true), ("film.gif", TRIES + 1, false)] {
+        let nowhere = if cfg!(windows) {
+            let mut letters = (b'D'..=b'Z').map(|l| format!("{}:\\film.gif", l as char));
+            letters.find(|p| !crate::os::files::drive_there(Path::new(p))).unwrap()
+        } else {
+            "/media/nobody/USB/film.gif".into()
+        };
+        for (path, tried, now) in [(&*nowhere, 0, false), ("film.gif", 0, true), ("film.gif", TRIES, true), ("film.gif", TRIES + 1, false)] {
             let runs = note_in(&dir.join("notes"), &about(path, tried)).unwrap();
             let note = runs.path.clone();
             std::mem::ManuallyDrop::new(runs).file = None;
