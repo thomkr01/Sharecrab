@@ -356,13 +356,43 @@ pub fn every_sound(path: &Path, stop: &AtomicBool, opened: impl FnOnce(usize), m
 
 /// Play a video from `start` seconds, as `playback::play_for` does: all sound tracks are heard as one,
 /// and pictures that are late already are left out.
-pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
-    let mut reader = Reader::open(path, true, true)?;
-    if reader.sounds() == 0 && reader::facts(path).is_some_and(|f| f.sounds > 0) && !emit(start, Output::SilentTrack) {
+#[cfg(test)]
+pub fn play_for(view: &View, path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
+    play_on(view, path, start, &mut None, emit)
+}
+
+/// What stays open of a video between two places that are played, see `playback::play_on`.
+pub struct Kept {
+    reader: Reader,
+    /// It has sound, but none that can be decoded here.
+    silent: bool,
+}
+
+/// `play_for`, with what was `kept` open of the same video.
+pub fn play_on(view: &View, path: &Path, start: f64, kept: &mut Option<Kept>, emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
+    let mut open = match kept.take() {
+        Some(mut open) => {
+            open.reader.jump((start * 1e7) as i64)?;
+            open
+        }
+        None => {
+            let mut reader = Reader::open(path, true, true)?;
+            if start > 0. {
+                reader.jump((start * 1e7) as i64)?;
+            }
+            let silent = reader.sounds() == 0 && reader::facts(path).is_some_and(|f| f.sounds > 0);
+            Kept { reader, silent }
+        }
+    };
+    play_from(view, path, start, &mut open, emit)?;
+    *kept = Some(open);
+    Ok(())
+}
+
+/// Plays from `start`, where the reader is already.
+fn play_from(view: &View, path: &Path, start: f64, Kept { reader, silent }: &mut Kept, mut emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
+    if *silent && !emit(start, Output::SilentTrack) {
         return Ok(());
-    }
-    if start > 0. {
-        reader.jump((start * 1e7) as i64)?;
     }
     let picture = |p: &Picture| {
         let (width, height, bgra) = p.pixels_for(&view.room)?;

@@ -318,7 +318,7 @@ const RULES: &[Rule] = &[
             ("tasks.rs", 1, "until the captures are saved: each save that ends or breaks off counts"),
             ("textread.rs", 1, "a thread that works until nobody asks any more"),
             ("ui/waiting.rs", 1, "until the captures are saved: a job that breaks off is an answer too"),
-            ("viewer/video.rs", 1, "the decoder's end is an answer too"),
+            ("viewer/video.rs", 2, "the decoder's end is an answer too, and so is that of the video for the decoder"),
         ],
         wrong: &["fn a() { rx.recv(); }", "fn a() { let v = rx\n    .recv()\n    .ok(); }", "use std::sync::mpsc::Receiver; fn a() { Receiver::recv(&rx); }", "fn a() { block_on(told.recv()); }"],
         right: &["fn a() { rx.recv_timeout(d); rx.try_recv(); }", "async fn a() { rx.recv().await; }", "fn a() { socket.recv(&mut answer); }"],

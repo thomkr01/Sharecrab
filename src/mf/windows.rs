@@ -2,10 +2,13 @@
 
 #[path = "windows/live.rs"]
 mod live;
+#[path = "windows/play.rs"]
+mod play;
 #[path = "windows/stream.rs"]
 mod stream;
 
 pub use crate::movie::*;
+pub use play::*;
 use crate::gpu::cut;
 use crate::reading::Reader;
 pub use crate::soundtracks::every_sound;
@@ -621,74 +624,6 @@ pub(crate) unsafe fn sound_floats(s: &IMFSample, float: bool) -> Result<Vec<f32>
     Ok(floats)
 }
 
-/// Play a video with Windows' decoders, from `start` seconds, as `playback::play_for` does: on the
-/// graphics card when possible, without it otherwise. The pictures stay on `view`'s card when they can.
-pub fn play_for(view: &crate::playback::View, path: &std::path::Path, start: f64, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
-    use crate::playback::Output;
-    let _s = Session::start()?;
-    // The last picture that was given, and where the sound ends that was.
-    let (shown, heard) = (std::cell::Cell::new(None::<f64>), std::cell::Cell::new(None::<f64>));
-    let mut emit = |t: f64, mut out: Output| {
-        match &mut out {
-            Output::Picture { .. } | Output::Card(_) => shown.set(Some(t)),
-            Output::Sound(a) => heard.set(Some(t + a.long())),
-            _ => {}
-        }
-        emit(t, out)
-    };
-    let mut outgrown = false;
-    if let Some(mut frames) = view.card.as_ref().and_then(CardFrames::new) {
-        let done = manager_for(&frames.device).and_then(|gpu| play_with(view, path, start, Some(&gpu), Some(&mut frames), &mut emit));
-        if done.is_ok() || shown.get().is_some() {
-            let device = frames.device.clone();
-            drop(frames);
-            if view.rests() {
-                drop(Trim(device));
-            }
-            if done != Ok(false) {
-                return done.map(|_| ());
-            }
-            outgrown = true;
-        } else {
-            crate::applog::line(&format!("Video not kept on the graphics card: {}", done.unwrap_err()));
-        }
-    }
-    if let Some((device, gpu)) = if outgrown { None } else { gpu_manager() } {
-        let done = play_with(view, path, start, Some(&gpu), None, &mut emit);
-        if done.is_ok() || shown.get().is_some() {
-            drop(gpu);
-            if view.rests() {
-                drop(Trim(device));
-            }
-            if done != Ok(false) {
-                return done.map(|_| ());
-            }
-        }
-    }
-    // Without the card it goes on after what was given already. It begins a little before the end of that,
-    // since a block of sound is only taken whole, and leaves out what's known. (Sound can end long before the
-    // pictures.)
-    let (last, heard) = (shown.get(), heard.get());
-    let from = last.map_or(start, |t| heard.map_or(t - 1., |h| h.clamp(t - 1., t)) - 0.2).max(start);
-    play_with(view, path, from, None, None, &mut |mut t, mut out| {
-        match (&mut out, last, heard) {
-            (Output::Picture { .. }, Some(last), _) if t < last + 0.002 => return true,
-            (Output::SilentTrack, Some(_), _) => return true,
-            (Output::Sound(a), _, Some(heard)) if t < heard => {
-                let known = ((heard - t) * f64::from(a.rate)).round() as usize * usize::from(a.channels);
-                a.samples.drain(..known.min(a.samples.len()));
-                if a.samples.is_empty() {
-                    return true;
-                }
-                t = heard;
-            }
-            _ => {}
-        }
-        emit(t, out)
-    })
-    .map(|_| ())
-}
-
 /// Pictures on their way to the window, on the graphics card that draws it.
 struct CardFrames {
     device: crate::playback::Card,
@@ -785,21 +720,26 @@ impl CardFrames {
     }
 }
 
-/// `play` as it is on a PC without a usable graphics card.
-#[cfg(test)]
-pub fn play_soft(path: &std::path::Path, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
-    play_with(&Default::default(), path, 0., None, None, &mut emit).map(|_| ())
+/// A video that is open for playing.
+struct Open {
+    reader: Reader,
+    /// The one of its streams that has the pictures.
+    stream: u32,
+    /// (A picture that is kept for later also keeps what was true for it.)
+    pictures: std::rc::Rc<Pictures>,
+    /// The pictures got another size in the file, and that wasn't looked at yet.
+    changed: bool,
+    card: Option<CardFrames>,
+    gpu: Option<IMFDXGIDeviceManager>,
 }
 
-/// Gives whether it's done: the graphics card can't go on in some videos, see `Reader::outgrown`.
-fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, mut card: Option<&mut CardFrames>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<bool, String> {
-    use crate::playback::Output;
+fn open(path: &std::path::Path, gpu: Option<IMFDXGIDeviceManager>, mut card: Option<CardFrames>) -> Result<Open, String> {
     let e = |e: windows::core::Error| e.to_string();
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 3).map_err(e)?;
         let attrs = attrs.ok_or("no attributes")?;
-        if let Some(gpu) = gpu {
+        if let Some(gpu) = &gpu {
             attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, gpu).map_err(e)?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(e)?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).map_err(e)?;
@@ -809,13 +749,24 @@ fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, g
         let mut reader = Reader::open(path, &attrs).map_err(|_| "Windows can't read this kind of video.")?;
         let vs = first_pictures(&reader, path).map_err(|_| "There is no picture in this file.")?;
         let marks = crate::marks::of(path);
-        // (A picture that is kept for later also keeps what was true for it.)
-        let mut pictures = std::rc::Rc::new(match &mut card {
+        let pictures = std::rc::Rc::new(match &mut card {
             Some(_) if marks.turn > 0 => return Err("it's turned".into()),
             Some(_) if pixel_shape(&reader, vs, &marks) != (1, 1) => return Err("its pixels aren't square".into()),
             Some(card) => card.ask(&reader, vs, marks.matrix)?,
             None => Pictures::ask(&mut reader, vs, gpu.is_none(), marks).map_err(|_| "Windows has no decoder for this video.")?,
         });
+        Ok(Open { reader, stream: vs, pictures, changed: false, card, gpu })
+    }
+}
+
+/// Plays from `start`. `again`: something was read from it before. Gives whether it's done: the graphics card
+/// can't go on in some videos, see `Reader::outgrown`.
+fn play_with(open: &mut Open, view: &crate::playback::View, path: &std::path::Path, start: f64, again: bool, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<bool, String> {
+    use crate::playback::Output;
+    let e = |e: windows::core::Error| e.to_string();
+    let Open { reader, stream: vs, pictures, changed, card, gpu } = open;
+    let (vs, mut card) = (*vs, card.as_mut());
+    unsafe {
         let picture = |card: &mut Option<&mut CardFrames>, pictures: &Pictures, s: &IMFSample| -> Result<Output, String> {
             Ok(match card {
                 Some(card) => Output::Card(card.copy(s, pictures).map_err(|e| e.to_string())?),
@@ -831,16 +782,23 @@ fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, g
         let mut wanted = (None, std::time::Instant::now());
         let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
         let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
-        let mut audio = crate::soundtracks::Tracks::open(&reader, path);
+        if again {
+            // (It was left out at the end of the file, as each stream is.)
+            reader.SetStreamSelection(vs, true).map_err(e)?;
+        }
+        let mut audio = crate::soundtracks::Tracks::open(reader, path);
         if has_sound && audio.count() == 0 && !emit(start, Output::SilentTrack) {
             return Ok(true);
         }
         // All tracks are heard, as one.
         let mut mix: Option<crate::sound::Mixer> = None;
         let (late, _) = crate::mp4meta::starts_at(path);
-        if start > 0. {
-            // (A file that can't jump is read from its beginning up to there.)
-            let _ = reader.jump((start * 1e7) as i64 + late);
+        if again || start > 0. {
+            let went = reader.jump((start * 1e7) as i64 + late);
+            // (A file that can't jump is read from its beginning up to there: by a reader that is there.)
+            if again {
+                went.map_err(e)?;
+            }
         }
         let (mut sounds, times) = (crate::playback::Waiting::default(), crate::playback::Times::of(path));
         let mut sounding = audio.count();
@@ -852,7 +810,6 @@ fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, g
         // last one is, since a video ends on it.
         let (mut skipped, mut last) = (0, None);
         let mut seen = 0i64;
-        let mut changed = false;
         // Windows gives a picture as soon as it is decoded. After one that stays for long, that is before the
         // sound that is heard meanwhile: it waits here until that has come, up to `heard`. (Not many: they are
         // the decoder's.)
@@ -886,22 +843,24 @@ fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, g
                 break;
             }
             // (The picture that said it was made in the old size, and it costs one or two as well.)
-            let resized = if std::mem::take(&mut changed) && gpu.is_some() && card.is_none() { pictures.resized(&reader, vs) } else { None };
+            let resized = if std::mem::take(changed) && gpu.is_some() && card.is_none() { pictures.resized(reader, vs) } else { None };
             let grown = resized.is_some();
-            pictures = resized.map_or(pictures, Into::into);
+            if let Some(resized) = resized {
+                *pictures = resized.into();
+            }
             let want = view.room.smaller(pictures.whole_size());
             if want != wanted.0 {
                 wanted = (want, std::time::Instant::now());
             }
             if grown || shrinks && want != pictures.want && (!shown || wanted.1.elapsed().as_millis() > 200) {
-                let fits = pictures.fitted(&reader, vs, want.filter(|_| shrinks)).or_else(|_| {
+                let fits = pictures.fitted(reader, vs, want.filter(|_| shrinks)).or_else(|_| {
                     shrinks = false;
-                    pictures.fitted(&reader, vs, None)
+                    pictures.fitted(reader, vs, None)
                 });
                 // (Better a new size that isn't sharp than an end.)
-                pictures = if grown { fits.or_else(|_| pictures.again(&reader, vs)) } else { fits }.map_err(e)?.into();
+                *pictures = if grown { fits.or_else(|_| pictures.again(reader, vs)) } else { fits }.map_err(e)?.into();
             }
-            let read = next_sample(&mut reader, seen);
+            let read = next_sample(reader, seen);
             if reader.outgrown.is_some() {
                 return Ok(false);
             }
@@ -920,11 +879,11 @@ fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, g
                 continue;
             }
             if idx == vs && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                pictures = match &mut card {
-                    Some(card) => card.given(&reader, vs)?,
-                    None => pictures.again(&reader, vs).map_err(e)?,
+                *pictures = match &mut card {
+                    Some(card) => card.given(reader, vs)?,
+                    None => pictures.again(reader, vs).map_err(e)?,
                 }.into();
-                changed = true;
+                *changed = true;
             }
             let Some(s) = sample else { continue };
             let time = time - if idx == vs { late } else { audio.late(idx) };

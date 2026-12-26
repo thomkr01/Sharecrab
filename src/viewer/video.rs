@@ -4,7 +4,7 @@ use super::files::is_gif;
 use crate::colours::LIMIT;
 use crate::cutlist::Levels;
 use crate::faults::{self, Code};
-use crate::frames::Follower;
+use crate::frames::{Follower, STAYS};
 use crate::icons::{Fitted, Room};
 use crate::imgtools::gif;
 use crate::playback::{Audio, Output, View};
@@ -16,9 +16,10 @@ use crate::sys::card::{is_gone, Card};
 use crate::timeline::Scrub;
 use gpui::{RenderImage, Window};
 use image::{AnimationDecoder, Frame, ImageDecoder};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -150,6 +151,127 @@ fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<
     }
 }
 
+/// One place that is played from, for the thread that decodes and the one that shows it.
+#[derive(Default)]
+struct Run {
+    /// Something came: it isn't still looking for its place.
+    came: AtomicBool,
+    /// Nobody waits for more of it.
+    over: AtomicBool,
+}
+
+/// What is made from one place on.
+struct Made {
+    rx: Receiver<Message>,
+    run: Arc<Run>,
+}
+
+impl Made {
+    fn nothing() -> Made {
+        Made { rx: sync_channel(0).1, run: Default::default() }
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.run.over.store(true, Relaxed);
+    }
+}
+
+/// Play from here, and give what's decoded to this.
+struct Go {
+    at: f64,
+    to: SyncSender<Result<(f64, Output), String>>,
+    run: Arc<Run>,
+}
+
+impl Go {
+    fn give(&self, pts: f64, data: Output) -> bool {
+        let wanted = !self.run.over.load(Relaxed) && self.to.send(Ok((pts, data))).is_ok();
+        self.run.came.fetch_or(wanted, Relaxed);
+        wanted
+    }
+}
+
+/// From `at` on: the order for the thread that decodes, and what will come of it.
+fn from_here(at: f64, view: &View, solid: bool, slow: &Arc<AtomicBool>) -> (Go, Made) {
+    // Backpressure caps the number of full-size decoded frames.
+    let (to, made) = sync_channel(1);
+    // (Pictures on the graphics card are there at once, and take its memory.)
+    let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
+    let (room, slow, run) = (view.room.clone(), slow.clone(), Arc::new(Run::default()));
+    faults::spawn(Code::Action, move || prepare(made, ready, solid, &room, &slow));
+    (Go { at, to, run: run.clone() }, Made { rx, run })
+}
+
+/// The thread that decodes a video.
+struct Source {
+    made: Made,
+    /// Where it's told to go on from another place. None: it's gone, or can't do that.
+    go: Option<Sender<Go>>,
+    /// What it plays for.
+    view: View,
+    /// Where the video's first thing is, known before that comes.
+    begins: Arc<std::sync::OnceLock<f64>>,
+}
+
+impl Source {
+    fn open(path: &Path, at: f64, view: &View, slow: &Arc<AtomicBool>) -> Source {
+        let gif = is_gif(path);
+        let (first, made) = from_here(at, view, !gif, slow);
+        let begins = Arc::new(std::sync::OnceLock::new());
+        let (found, wanted, source) = (begins.clone(), view.clone(), path.to_owned());
+        let (go, orders) = channel();
+        faults::spawn(Code::Action, move || {
+            if let Some(at) = crate::matroska::begins(&source) {
+                let _ = found.set(at);
+            }
+            let (mut next, mut kept) = (Some(first), None);
+            while let Some(now) = next.take() {
+                let play = || if gif {
+                    stream_gif(&source, |pts, data| now.give(pts, data))
+                } else {
+                    crate::playback::play_on(&wanted, &source, now.at, &mut kept, |pts, data| now.give(pts, data))
+                };
+                let result = faults::caught(Code::Action, play).unwrap_or_else(|| Err(faults::says(Code::Action)));
+                if let Err(e) = result {
+                    let _ = now.to.send(Err(e));
+                }
+                drop(now);
+                if gif {
+                    return;
+                }
+                next = match orders.recv_timeout(STAYS) {
+                    Ok(order) => Some(order),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    // (The video ran out: its decoder isn't kept for longer.)
+                    Err(RecvTimeoutError::Timeout) => {
+                        kept = None;
+                        orders.recv().ok()
+                    }
+                };
+            }
+        });
+        Source { made, go: Some(go).filter(|_| !gif), view: view.clone(), begins }
+    }
+
+    /// Go on from `at`, with the decoder that's open. False: another one has to do it, as this one can't, or
+    /// still looks for the place before (that can take long in a file without an index).
+    fn goes(&mut self, at: f64, view: &View, slow: &Arc<AtomicBool>) -> bool {
+        let Some(go) = self.go.as_ref().filter(|_| self.made.run.came.load(Relaxed) && self.view.plays_as(view)) else { return false };
+        let (order, made) = from_here(at, view, true, slow);
+        self.view.is_at(at);
+        // (What was on its way is dropped: it stops waiting for room.)
+        self.made = made;
+        go.send(order).is_ok()
+    }
+
+    /// Let go of the decoder.
+    fn end(&mut self) {
+        (self.made, self.go) = (Made::nothing(), None);
+    }
+}
+
 /// The last time of a video that still has a picture, a little before its end.
 pub(super) fn last_time(length: f64) -> f64 {
     (length - 0.05).max(0.)
@@ -157,6 +279,11 @@ pub(super) fn last_time(length: f64) -> f64 {
 
 /// So many seconds before its time, sound goes to the speaker.
 const EARLY: f64 = 0.12;
+/// Times are rounded: a picture this near to a time counts as on it.
+const SAME: f64 = 0.001;
+/// Reading on to a picture this far ahead is quicker than a jump. (Each on the way is made ready to be drawn,
+/// which a jump leaves out.)
+const AHEAD: f64 = 0.1;
 /// In place of the first picture until it's there.
 pub(super) const LOADING: &str = "Loading…";
 /// After the last one.
@@ -166,9 +293,12 @@ const NO_SOUND: &str = "No audio output";
 
 pub(super) struct Video {
     pub(super) path: PathBuf,
-    rx: Receiver<Message>,
-    pending: Option<(f64, Part)>,
+    source: Source,
+    /// What came from there and isn't due yet.
+    pending: VecDeque<Message>,
     pub(super) frame: Option<Shown>,
+    /// Those shown before it.
+    old: Vec<Arc<RenderImage>>,
     /// The time of that picture.
     at: f64,
     pub(super) view: View,
@@ -187,13 +317,14 @@ pub(super) struct Video {
     sound: Option<(u32, u16)>,
     /// How long the video is, once that's been looked up.
     pub(super) length: Arc<std::sync::OnceLock<f64>>,
-    /// Where its first thing is, known before that comes.
-    begins: Arc<std::sync::OnceLock<f64>>,
     started: Option<Instant>,
     offset: f64,
     pub(super) paused: bool,
     /// Paused after a jump: its first picture is still to come.
     pub(super) waiting: bool,
+    /// That picture is read on for from the one shown: the last one that came on the way.
+    onward: bool,
+    passed: Option<(Shown, f64)>,
     /// Its decoder is gone: playing on opens another.
     pub(super) closed: bool,
     /// Just opened: none of its sound has been played.
@@ -213,40 +344,19 @@ impl Video {
     }
 
     fn open_at(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>, card: Option<Card>, levels: Option<Levels>) -> Self {
-        // Backpressure caps the number of full-size decoded frames. Replacing
-        // the receiver on seek/close also cancels its decoder.
-        let (tx, made) = sync_channel(1);
-        let gif = is_gif(&path);
-        let mut view = View::new(card.filter(|_| !gif), room.clone());
+        let mut view = View::new(card.filter(|_| !is_gif(&path)), room.clone());
         view.levels = levels;
-        // (Pictures on the graphics card are there at once, and take its memory.)
-        let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
-        let (solid, place, keeps) = (!gif, room.clone(), slow.clone());
-        faults::spawn(Code::Action, move || prepare(made, ready, solid, &place, &keeps));
-        let source = path.clone();
-        let wanted = view.clone();
-        let begins = Arc::new(std::sync::OnceLock::new());
-        let found = begins.clone();
-        faults::spawn(Code::Action, move || {
-            if let Some(at) = crate::matroska::begins(&source) {
-                let _ = found.set(at);
-            }
-            let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
-            let play = || if gif {
-                stream_gif(&source, emit)
-            } else {
-                crate::playback::play_for(&wanted, &source, offset, emit)
-            };
-            let result = faults::caught(Code::Action, play).unwrap_or_else(|| Err(faults::says(Code::Action)));
-            if let Err(e) = result {
-                let _ = tx.send(Err(e));
-            }
-        });
+        let source = Source::open(&path, offset, &view, &slow);
+        Self::with(path, offset, view, slow, source)
+    }
+
+    fn with(path: PathBuf, offset: f64, view: View, slow: Arc<AtomicBool>, source: Source) -> Self {
         Self {
             path,
-            rx,
-            pending: None,
+            source,
+            pending: VecDeque::new(),
             frame: None,
+            old: Vec::new(),
             at: offset,
             view,
             resting: false,
@@ -257,11 +367,12 @@ impl Video {
             speaker: None,
             sound: None,
             length: Arc::default(),
-            begins,
             started: None,
             offset,
             paused: false,
             waiting: false,
+            onward: false,
+            passed: None,
             closed: false,
             opens: true,
             follow: None,
@@ -280,8 +391,14 @@ impl Video {
     }
     /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
     pub(super) fn seek(&mut self, time: f64, play: bool) {
-        let mut next = Self::open_at(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone(), self.view.levels.clone());
-        next.frame = self.frame.take();
+        let mut next = if !play && self.source.goes(time, &self.view, &self.slow) {
+            let view = self.view.clone();
+            let gone = Source { made: Made::nothing(), go: None, view: view.clone(), begins: Default::default() };
+            Self::with(self.path.clone(), time, view, self.slow.clone(), std::mem::replace(&mut self.source, gone))
+        } else {
+            Self::open_at(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone(), self.view.levels.clone())
+        };
+        (next.frame, next.old) = (self.frame.take(), std::mem::take(&mut self.old));
         next.muted = self.muted;
         (next.speaker, next.sound, next.opens) = (self.speaker.take(), self.sound, self.opens);
         if let Some(speaker) = &next.speaker {
@@ -290,6 +407,15 @@ impl Video {
         next.length = self.length.clone();
         (next.paused, next.waiting) = (!play, !play);
         *self = next;
+    }
+    /// It stands still: show the picture at `time`. The next few after the one shown are
+    /// decoded already.
+    pub(super) fn step(&mut self, time: f64) {
+        let next = self.paused && !self.ended && !self.closed && !self.waiting && self.pictures > 0;
+        if !next || time < self.at || time - self.at > AHEAD {
+            return self.seek(time, false);
+        }
+        (self.offset, self.waiting, self.onward) = (time, true, true);
     }
     /// Its time line is pressed at `to`: it stands still while that's held.
     pub(super) fn hold(&mut self, to: f64) -> Scrub {
@@ -342,7 +468,8 @@ impl Video {
     fn still(&mut self, made: crate::frames::Picture, window: &mut Window) {
         let Some(pixels) = image::RgbaImage::from_raw(made.width, made.height, made.bgra) else { return };
         let full = crate::icons::frames_to_show(vec![Frame::new(pixels)]);
-        self.picture(Shown::Memory(Fitted::plain(full), made.whole), made.time, window);
+        self.picture(Shown::Memory(Fitted::plain(full), made.whole), made.time);
+        self.clear(window);
         self.status.clear();
     }
     /// The time line is let go.
@@ -387,7 +514,9 @@ impl Video {
     }
     /// Let go of the decoder: a large video's takes hundreds of megabytes. What's shown stays.
     pub(super) fn close(&mut self) {
-        (self.rx, self.pending, self.closed) = (sync_channel(0).1, None, true);
+        self.source.end();
+        self.pending.clear();
+        self.closed = true;
         if let Some(speaker) = &self.speaker {
             speaker.empty();
             self.keep_awake();
@@ -442,10 +571,14 @@ impl Video {
         let end = self.length.get().map_or(f64::MAX, |&l| last_time(l));
         self.seek((self.time() + by).min(end).max(0.), !self.paused || self.ended);
     }
-    fn picture(&mut self, frame: Shown, at: f64, window: &mut Window) {
+    fn picture(&mut self, frame: Shown, at: f64) {
         self.pictures += 1;
         self.at = at;
-        if let Some(old) = self.frame.replace(frame).and_then(|f| f.uploaded()) {
+        self.old.extend(self.frame.replace(frame).and_then(|f| f.uploaded()));
+    }
+    /// Take the pictures that were shown off the graphics card.
+    fn clear(&mut self, window: &mut Window) {
+        for old in self.old.drain(..) {
             let _ = window.drop_image(old);
         }
     }
@@ -475,7 +608,7 @@ impl Video {
     /// A piece of a longer video can keep its times, and then nothing comes for an hour: the clock goes
     /// to its beginning. (Not every reader gives the file's own times.)
     fn skip_to_beginning(&mut self, pts: f64) {
-        if let Some(&begins) = self.begins.get().filter(|b| self.time() < **b - EARLY && pts >= **b - EARLY) {
+        if let Some(&begins) = self.source.begins.get().filter(|b| self.time() < **b - EARLY && pts >= **b - EARLY) {
             (self.offset, self.started) = (begins, self.started.map(|_| Instant::now()));
         }
     }
@@ -485,14 +618,16 @@ impl Video {
             return;
         }
         self.looks();
-        self.view.is_at(self.time());
+        // (After a step the pictures up to its time are still wanted.)
+        self.view.is_at(if self.onward { self.at } else { self.time() });
         window.request_animation_frame();
         for _ in 0..128 {
-            let Some((pts, part)) = self.next() else { return };
-            if !self.take(pts, part, window) {
-                return;
+            let Some((pts, part)) = self.next() else { break };
+            if !self.take(pts, part) {
+                break;
             }
         }
+        self.clear(window);
     }
     /// The window can have got another graphics card, or was hidden: go on with the one it has now.
     /// False: it gets one soon.
@@ -526,12 +661,11 @@ impl Video {
     }
     /// What the decoder made next, if it's there.
     fn next(&mut self) -> Option<(f64, Part)> {
-        if let Some(kept) = self.pending.take() {
-            return Some(kept);
-        }
-        match self.rx.try_recv() {
+        match self.pending.pop_front().map_or_else(|| self.source.made.rx.try_recv(), Ok) {
             Ok(Ok(made)) => return Some(made),
             Ok(Err(e)) => self.fails(e),
+            // (The picture before the end is the one.)
+            Err(TryRecvError::Disconnected) if self.waiting && self.onward => self.arrives(),
             Err(TryRecvError::Disconnected) => self.stops(FINISHED.into()),
             Err(TryRecvError::Empty) => {}
         }
@@ -560,7 +694,7 @@ impl Video {
         self.status = status;
     }
     /// Show or play this once it's due. False: nothing after it is due either.
-    fn take(&mut self, pts: f64, part: Part, window: &mut Window) -> bool {
+    fn take(&mut self, pts: f64, part: Part) -> bool {
         match part {
             Part::Progress => {
                 if !self.ended {
@@ -572,7 +706,7 @@ impl Video {
                 self.status = "Unsupported audio".into();
                 return true;
             }
-            Part::Picture(_) | Part::Sound(_) if self.waiting => return self.waits_for_picture(pts, part, window),
+            Part::Picture(_) | Part::Sound(_) if self.waiting => return self.waits_for_picture(pts, part),
             Part::Picture(_) | Part::Sound(_) => {}
         }
         // A video that is just opened starts with its sound.
@@ -581,7 +715,7 @@ impl Video {
             if self.opens {
                 // (Its first picture can be there already.)
                 (self.offset, self.started) = (self.time(), None);
-                self.pending = Some((pts, part));
+                self.pending.push_front(Ok((pts, part)));
                 return false;
             }
         }
@@ -593,13 +727,13 @@ impl Video {
         let early = if matches!(part, Part::Sound(_)) { EARLY } else { 0. };
         self.skip_to_beginning(pts);
         if pts > self.time() + early {
-            self.pending = Some((pts, part));
+            self.pending.push_front(Ok((pts, part)));
             return false;
         }
         match part {
             Part::Picture(frame) => {
                 self.keep_pace(self.time() - pts);
-                self.picture(frame, pts, window);
+                self.picture(frame, pts);
             }
             Part::Sound(audio) if !self.muted => self.hear(audio, pts),
             Part::Sound(_) | Part::Progress | Part::SilentTrack => {}
@@ -607,10 +741,22 @@ impl Video {
         true
     }
     /// Paused after a jump: the first picture is shown, and the sound before it isn't played. False: it came.
-    fn waits_for_picture(&mut self, pts: f64, part: Part, window: &mut Window) -> bool {
+    fn waits_for_picture(&mut self, pts: f64, part: Part) -> bool {
         match part {
+            Part::Picture(_) if self.onward && pts > self.offset + SAME => {
+                self.pending.push_front(Ok((pts, part)));
+                self.arrives();
+                return false;
+            }
+            Part::Picture(frame) if self.onward => {
+                self.passed = Some((frame, pts));
+                if pts >= self.offset - SAME {
+                    self.arrives();
+                    return false;
+                }
+            }
             Part::Picture(frame) => {
-                self.picture(frame, pts, window);
+                self.picture(frame, pts);
                 self.waiting = false;
                 if self.ended {
                     self.view.rest();
@@ -623,15 +769,22 @@ impl Video {
             Part::Sound(ref audio) => {
                 self.wake(audio);
                 if self.has_no_picture_at(pts) {
-                    self.pending = Some((pts, part));
-                    self.waiting = false;
-                    self.status.clear();
+                    self.pending.push_front(Ok((pts, part)));
+                    self.arrives();
                     return false;
                 }
             }
             Part::Progress | Part::SilentTrack => {}
         }
         true
+    }
+    /// The picture that was waited for is there, or the one shown stays.
+    fn arrives(&mut self) {
+        if let Some((frame, pts)) = self.passed.take() {
+            self.picture(frame, pts);
+        }
+        (self.waiting, self.onward) = (false, false);
+        self.status.clear();
     }
     /// Sound for `pts` goes to the speaker.
     fn hear(&mut self, audio: Audio, pts: f64) {
@@ -651,6 +804,7 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replay::tests::until;
 
     /// A held time line stops the video, and letting go leaves it playing or paused as it was.
     #[test]
@@ -685,7 +839,7 @@ mod tests {
         v.started = Some(Instant::now());
         v.skip_to_beginning(3600.);
         assert!(v.time() < 1.);
-        v.begins.set(3600.).unwrap();
+        v.source.begins.set(3600.).unwrap();
         v.skip_to_beginning(0.5);
         assert!(v.time() < 1.);
         v.skip_to_beginning(3600.);
@@ -817,7 +971,7 @@ mod tests {
         };
         let alone = users();
         let mut v = Video::open(file.clone(), 0., &Room::default(), Arc::default(), Some(card.clone()));
-        let first = v.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+        let first = v.source.made.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
         assert!(matches!(first.1, Part::Picture(Shown::Card(_))) && users() > alone);
         drop(first);
         v.rest();
@@ -827,6 +981,68 @@ mod tests {
         }
         let _ = std::fs::remove_file(&file);
         assert_eq!(users(), alone);
+    }
+
+    /// Shows what is due until the picture that is waited for is there.
+    fn arrives(v: &mut Video) {
+        until("the picture", || {
+            while v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
+            assert!(!v.ended, "{} at {}", v.status, v.offset);
+            !v.waiting
+        });
+    }
+
+    /// Steps and jumps show the picture of their time, and that takes no new player.
+    #[test]
+    fn steps_and_jumps_keep_the_player() {
+        use crate::testvideos::*;
+        let _s = crate::mf::Session::start().unwrap();
+        let file = temp("steps");
+        // Each second picture has its own brightness, and decoding can begin at every tenth.
+        let shades: Vec<[[u8; 3]; 1]> = (0..60).map(|n| [[40 + n / 2 * 6; 3]]).collect();
+        let looks: Vec<Look> = shades.iter().map(|s| Look { colours: s, ..HD }).collect();
+        exact_pictures(&file, 320, 240, Kind { sound: true, starts: 10, ..PLAIN }, &looks);
+        let levels = Some(crate::cutlist::Levels::default());
+        for levels in [None, levels] {
+            let mut v = Video::open_at(file.clone(), 0., &Room::default(), Arc::default(), None, levels.clone());
+            v.muted = true;
+            (v.paused, v.waiting) = (true, true);
+            arrives(&mut v);
+            let first = v.source.begins.clone();
+            for n in [1, 2, 3, 13, 12, 50, 59, 58, 0, 20, 21, 21] {
+                let to = n as f64 / 30.;
+                v.step(to);
+                arrives(&mut v);
+                let Some(Shown::Memory(p, _)) = &v.frame else { panic!("no picture") };
+                let shade = p.drawn().as_bytes(0).unwrap()[0];
+                assert!(shade.abs_diff(shades[n][0][0]) <= 3, "{n}: {shade}");
+                assert_eq!((v.time(), v.paused, v.ended), (to, true, false));
+            }
+            // Between two pictures the earlier one stays.
+            v.step(21.5 / 30.);
+            arrives(&mut v);
+            assert!((v.at - 21. / 30.).abs() < 0.002, "{}", v.at);
+            for to in [1., 0.2, 1.5] {
+                v.seek(to, false);
+                until("the first picture from there", || {
+                    while v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
+                    v.pictures > 0
+                });
+                assert!((v.at - to).abs() < 0.002, "{} is not {to}", v.at);
+            }
+            assert!(Arc::ptr_eq(&first, &v.source.begins), "a new player was opened");
+            // Closed, or played for something else, it gets a new one.
+            v.close();
+            v.step(1.);
+            arrives(&mut v);
+            assert!(!Arc::ptr_eq(&first, &v.source.begins) && !v.closed);
+            let second = v.source.begins.clone();
+            v.view.levels = Some(Default::default());
+            v.step(0.5);
+            arrives(&mut v);
+            assert!(!Arc::ptr_eq(&second, &v.source.begins));
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     /// While its window is minimized, a video's clock stands still.

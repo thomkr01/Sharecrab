@@ -203,13 +203,13 @@ impl Source {
             }
             Source::Other { path, reader, tracks, over } => {
                 *over = false;
-                let fresh = playback::reader(path)?;
-                let old = std::mem::replace(reader, fresh);
+                // (Without an index a used one only goes forwards.)
+                *reader = playback::reader(path)?;
                 let pictures = tracks.iter().find(|t| t.number == 0);
                 let Some(t) = pictures.or(tracks.first()).filter(|_| time > 0) else { return Ok(true) };
                 let at_key = |d: &[u8]| pictures.is_none() || key(d);
                 let looks;
-                (*reader, looks) = playback::jump(path, old, t.id, t.clock, &at_key, time as f64 / 1e7)?;
+                (*reader, looks) = playback::jump(path, playback::reader(path)?, t.id, t.clock, &at_key, time as f64 / 1e7)?;
                 Ok(!looks)
             }
         }

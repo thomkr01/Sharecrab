@@ -284,6 +284,12 @@ impl Viewer {
         if !delete {
             return;
         }
+        // (One that ran out keeps its file open for a moment.)
+        if let Media::Video(video) = &mut self.media {
+            if video.ended {
+                video.close();
+            }
+        }
         let (path, owner) = (self.path.clone(), crate::sys::window::hwnd_of(window));
         let job = faults::background(cx.background_executor(), Code::Delete, {
             let path = path.clone();

@@ -135,6 +135,15 @@ impl View {
         View { card, room, ..Default::default() }
     }
 
+    /// Whoever plays for the one plays for the other as well.
+    pub fn plays_as(&self, other: &View) -> bool {
+        let levels = match (&self.levels, &other.levels) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.card == other.card && levels
+    }
+
     /// The driver's spare memory goes too, once the decoder has ended. (Between two jumps it stays:
     /// the next decoder is ready sooner with it.)
     pub fn rest(&self) {
@@ -503,11 +512,18 @@ const OTHER_SOUND: &str = "Sound for the other reader";
 /// video. Stops when the receiver is dropped or replaced.
 #[cfg(any(windows, test))]
 pub fn play(path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
-    play_for(&View::default(), path, start, emit)
+    play_on(&View::default(), path, start, &mut None, emit)
 }
 
 /// `play`, with the pictures of large video as `view` wants them.
-pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+#[cfg(test)]
+pub fn play_for(view: &View, path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+    play_on(view, path, start, &mut None, emit)
+}
+
+/// `play_for`, again and again from other places. `kept` is what stays open from one to the next, for the same
+/// `view` and `path`: nothing at first, and nothing where only a new reader is sure to find the place.
+pub fn play_on(view: &View, path: &Path, start: f64, kept: &mut Option<crate::mf::Kept>, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
     let shown = std::cell::Cell::new(false);
     // Where the sound ends that was given before the first picture. (Another way may start over then, and give
     // it again.)
@@ -521,8 +537,16 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
         }
         emit(t, out)
     };
+    if kept.is_some() {
+        let done = crate::mf::play_on(view, path, start, kept, &mut emit);
+        if done.is_ok() || shown.get() {
+            return done;
+        }
+        // (It can't go on: all is opened anew.)
+        *kept = None;
+    }
     if view.levels.is_some() {
-        let windows = crate::mf::play_for(view, path, start, &mut emit);
+        let windows = crate::mf::play_on(view, path, start, kept, &mut emit);
         if windows.is_ok() || shown.get() {
             return windows;
         }
@@ -532,7 +556,7 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
     if here.is_ok() || shown.get() {
         return here;
     }
-    let windows = crate::mf::play_for(view, path, start, &mut emit);
+    let windows = crate::mf::play_on(view, path, start, kept, &mut emit);
     if windows.is_err() && left && !shown.get() {
         // (Unless nobody waits for it any more.)
         return if emit(start, Output::Progress) { play_here(path, start, u32::MAX, emit) } else { Ok(()) };
@@ -777,6 +801,82 @@ pub(crate) mod tests {
             assert_eq!((done, times), (Ok(()), vec![2.9]), "with Windows' decoder: {windows}");
         }
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A video that stays open gives the same from every place as one that is opened there: forwards and
+    /// backwards, after it was left in the middle and after its end.
+    #[test]
+    fn an_open_video_plays_every_place_as_a_new_one() {
+        use crate::{icons::Room, mf};
+        let _s = mf::Session::start().unwrap();
+        let file = temp("places");
+        let turned = file.with_extension("turned.mp4");
+        let parts = file.with_extension("parts.mp4");
+        let shades: Vec<[[u8; 3]; 2]> = (0..60).map(|n| [[40 + n * 3, 90, 60], [60, 200 - n * 2, 90]]).collect();
+        let looks: Vec<Look> = shades.iter().map(|s| Look { colours: s, ..HD }).collect();
+        exact_pictures(&file, 320, 240, Kind { sound: true, starts: 12, ..PLAIN }, &looks);
+        let mkv = as_mkv(&file, &[]);
+        let indexed = file.with_extension("index.mkv");
+        let mut tracks = stored(&file, &[]);
+        tracks[0].keys = 12;
+        mkv_with(&indexed, &tracks, 2000., true);
+        std::fs::copy(&file, &turned).unwrap();
+        mark(&turned, 1);
+        std::fs::copy(&file, &parts).unwrap();
+        in_parts(&parts, &[(12, 0., true), (24, 0.4, true), (24, 1.2, true)]);
+        // What was given: pictures by a few of their pixels, sound by its samples.
+        type Given = Vec<(f64, (u32, u32), Vec<i32>)>;
+        let keep = |all: &mut Given, passed: &mut usize, t, out: Output| match out {
+            Output::Picture { width, height, bgra, .. } => all.push((t, (width, height), bgra.iter().step_by(997).map(|v| i32::from(*v)).collect())),
+            #[cfg(windows)]
+            Output::Card(p) => {
+                let (width, px) = from_card(&p);
+                all.push((t, (width, px.len() as u32 / 4 / width), px.iter().step_by(997).map(|v| i32::from(*v)).collect()));
+            }
+            Output::Sound(a) => all.push((t, (0, 0), a.samples.iter().map(|v| i32::from(*v) / 100).collect())),
+            Output::Progress => *passed += 1,
+            Output::SilentTrack => {}
+        };
+        let views = [
+            ("as it is", View::default()),
+            ("edited", View { levels: Some(Default::default()), ..Default::default() }),
+            ("made smaller", View::new(None, Room::of(100., 100.))),
+            ("on the card", View::new(mf::shared_device().and_then(crate::os::card::shared), Room::default())),
+        ];
+        for path in [&file, &mkv, &indexed, &turned, &parts] {
+            for (how, view) in &views {
+                for direct in [false, true] {
+                    let mut kept = None;
+                    for (start, most) in [(0., 9), (1.5, 9), (0.41, 9), (1.9, usize::MAX), (0., 9), (1.97, usize::MAX), (0.7, 1), (0.7, usize::MAX), (0., usize::MAX)] {
+                        let what = format!("{} {how} {direct} from {start}", path.display());
+                        let (mut open, mut new, mut passed) = (Given::new(), Given::new(), [0; 2]);
+                        let each = |t, out| {
+                            keep(&mut open, &mut passed[0], t, out);
+                            open.len() < most
+                        };
+                        if direct { mf::play_on(view, path, start, &mut kept, each) } else { play_on(view, path, start, &mut kept, each) }.unwrap();
+                        let each = |t, out| {
+                            keep(&mut new, &mut passed[1], t, out);
+                            new.len() < most
+                        };
+                        if direct { mf::play_for(view, path, start, each) } else { play_for(view, path, start, each) }.unwrap();
+                        // (The decoder has several threads: a picture can be ready just before or after a sound.)
+                        let [open, new] = [open, new].map(|all| all.into_iter().partition::<Given, _>(|g| g.1 == (0, 0)));
+                        let many = [open.0.len(), open.1.len(), new.0.len(), new.1.len()];
+                        assert!(many[0] + many[1] > 0 && (most < usize::MAX || many[..2] == many[2..]), "{what}: {many:?}");
+                        for (a, b) in open.0.iter().zip(&new.0).chain(open.1.iter().zip(&new.1)) {
+                            assert!((a.0 - b.0).abs() < 0.0005 && a.1 == b.1 && a.2.len() == b.2.len(), "{what}: {} {:?} {} is not {} {:?} {}", a.0, a.1, a.2.len(), b.0, b.1, b.2.len());
+                            assert!(a.2.iter().zip(&b.2).all(|(a, b)| (a - b).abs() <= 2), "{what}: another picture or sound at {}", a.0);
+                        }
+                        // (An open one doesn't read more of the file to get there.)
+                        assert!(passed[0] <= passed[1], "{what}: {passed:?} pictures on the way");
+                        // (Only then is anything gained.)
+                        assert!(!direct || path.extension().unwrap() == "mkv" || kept.is_some(), "{what}: not kept open");
+                    }
+                }
+            }
+        }
+        [file, mkv, indexed, turned, parts].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 
     /// Windows plays large H.264: the same pictures at the same times as the decoder here.

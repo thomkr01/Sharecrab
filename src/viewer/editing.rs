@@ -76,7 +76,7 @@ impl Viewer {
         }
         if !video.waiting {
             if let Some(t) = edit.want.take() {
-                video.seek(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.), false);
+                video.step(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.));
                 window.request_animation_frame();
             }
         }
