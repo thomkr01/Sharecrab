@@ -91,6 +91,17 @@ fn sources() -> Vec<(String, String)> {
 
 /// Every .rs file under src (its name from there) without its tests and comment lines.
 pub(crate) fn every_source() -> Vec<(String, String)> {
+    under("src")
+}
+
+/// The same with those of the program's own crates, which are named `crates/..`.
+pub(crate) fn every_source_and_crate() -> Vec<(String, String)> {
+    let crates = under("crates").into_iter().filter(|(name, _)| name.split('/').nth(1) == Some("src"));
+    every_source().into_iter().chain(crates.map(|(name, text)| (format!("crates/{name}"), text))).collect()
+}
+
+/// The .rs files in a folder of the repository, by their name in it.
+fn under(folder: &str) -> Vec<(String, String)> {
     fn look(folder: &Path, found: &mut Vec<PathBuf>) {
         for path in std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()) {
             if path.is_dir() {
@@ -100,10 +111,10 @@ pub(crate) fn every_source() -> Vec<(String, String)> {
             }
         }
     }
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     let mut found = Vec::new();
-    look(&src, &mut found);
-    let named = found.iter().map(|p| (p.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), p));
+    look(&root, &mut found);
+    let named = found.iter().map(|p| (p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), p));
     named.map(|(name, p)| (name, without_tests(&std::fs::read_to_string(p).unwrap()))).collect()
 }
 

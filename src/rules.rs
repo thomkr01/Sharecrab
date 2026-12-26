@@ -4,7 +4,7 @@
 mod calls;
 pub(crate) mod source;
 
-use crate::sys::parity::every_source;
+use crate::sys::parity::{every_source, every_source_and_crate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -14,6 +14,7 @@ const LONG: usize = 800;
 /// The files that are longer, and the most each can have. Move a part into a file of its own first.
 const LONGER: &[(&str, usize)] = &[
     ("compare.rs", 1750),
+    ("crates/system/src/linux/film/cast.rs", 850),
     ("editor.rs", 1950),
     ("icons.rs", 3400),
     ("mf/windows.rs", 2115),
@@ -52,7 +53,7 @@ fn only_down(what: &str, now: usize, most: usize, slack: usize) -> Option<String
 #[test]
 fn files_stay_short() {
     let mut wrong = Vec::new();
-    let sizes: BTreeMap<String, usize> = every_source().into_iter().map(|(name, text)| (name, text.lines().filter(|l| !l.trim().is_empty()).count())).collect();
+    let sizes: BTreeMap<String, usize> = every_source_and_crate().into_iter().map(|(name, text)| (name, text.lines().filter(|l| !l.trim().is_empty()).count())).collect();
     for (name, now) in &sizes {
         match LONGER.iter().find(|(known, _)| known == name) {
             Some((_, most)) => wrong.extend(only_down(name, *now, *most, 100)),
@@ -68,7 +69,7 @@ fn files_stay_short() {
 fn looks_have_names() {
     let (mut corners, mut spaces, mut places, mut colours) = (Vec::new(), 0, 0, 0);
     // (style.rs has the names, a theme is colours, and pictures for tests are drawn by hand.)
-    for (name, text) in every_source().into_iter().filter(|(name, _)| !["style.rs", "testimage.rs", "compare.rs"].contains(&name.as_str())) {
+    for (name, text) in every_source_and_crate().into_iter().filter(|(name, _)| !["style.rs", "testimage.rs", "compare.rs"].contains(&name.as_str())) {
         corners.extend(typed(&text, CORNERS).into_iter().map(|n| format!("{name}: {n}")));
         spaces += typed(&text, SPACES).len();
         places += typed(&text, PLACES).len();
@@ -119,12 +120,13 @@ fn a_typed_look_is_found_however_it_is_written() {
 fn lists_of_all_are_made() {
     // (The kinds of file: some are only on one system.)
     let made = ["every.rs", "toolpage/table.rs", "convert.rs", "rules.rs"];
-    let is_typed = |text: &str| text.split_whitespace().collect::<String>().split("constALL:").skip(1).any(|list| list.starts_with(['[', '&']));
-    let typed: Vec<_> = every_source().into_iter().filter(|(name, text)| !made.contains(&name.as_str()) && is_typed(text)).map(|(name, _)| name).collect();
+    let is_typed = |text: &str| text.split_whitespace().collect::<String>().split("constALL:").skip(1).any(|list| list.starts_with(['[', '&']) && !list.starts_with("&str"));
+    let typed: Vec<_> = every_source_and_crate().into_iter().filter(|(name, text)| !made.contains(&name.as_str()) && is_typed(text)).map(|(name, _)| name).collect();
     assert!(typed.is_empty(), "use every::every! for the list of all: {typed:?}");
     for code in ["pub const ALL: [Kind; 2] = [Kind::A, Kind::B];", "const ALL: &[Kind] = &[Kind::A];", "const ALL : &'static [Kind] =", "const\n    ALL: [Kind; 1]"] {
         assert!(is_typed(code), "not found: {code}");
     }
+    assert!(!is_typed("const ALL: &str = \"all\";"));
 }
 
 #[test]
