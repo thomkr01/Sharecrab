@@ -177,6 +177,7 @@ mod testimage;
 mod textindex;
 mod textread;
 mod textsearch;
+mod thumbqueue;
 mod thumbs;
 mod timeline;
 mod titlebar;

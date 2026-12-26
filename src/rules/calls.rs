@@ -315,7 +315,6 @@ const RULES: &[Rule] = &[
             ("sys/windows/native.rs", 2, "a recording that is being started: its end is an answer too"),
             ("tasks.rs", 1, "until the captures are saved: each save that ends or breaks off counts"),
             ("textread.rs", 1, "a thread that works until nobody asks any more"),
-            ("thumbs.rs", 1, "a thread that works until nobody asks any more"),
             ("ui/waiting.rs", 1, "until the captures are saved: a job that breaks off is an answer too"),
             ("viewer/video.rs", 1, "the decoder's end is an answer too"),
         ],

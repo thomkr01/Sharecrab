@@ -650,6 +650,7 @@ impl Render for App {
             return div().into_any_element();
         }
         begin_view(window);
+        self.thumbs.begin();
         self.check_viewer(window, cx);
         self.look_for_installed();
         self.write_let_go();

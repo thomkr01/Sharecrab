@@ -7,9 +7,12 @@
 use crate::faults::Code;
 use crate::icons::{Pic, Wake};
 use crate::keptthumbs::{name_of, remove_kept, FOLDER, SIZES};
+use crate::thumbqueue::{Key, Queue};
 use crate::videothumb::{self, Facts};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar};
 
 pub enum Thumb {
     Ready(Pic),
@@ -18,22 +21,51 @@ pub enum Thumb {
 }
 
 pub struct Thumbs {
-    map: HashMap<(u32, String), Thumb>,
+    /// Each with the drawing of the window that showed it last.
+    map: HashMap<Key, (Thumb, u64)>,
     /// Keep them as big as they're shown (the setting).
     pub sharp: bool,
-    order: VecDeque<(u32, String)>,
     pixels: usize,
-    pending: HashSet<(u32, String)>,
+    turn: u64,
     /// Of the videos and iPhone photos whose picture was made or read.
     facts: HashMap<String, Facts>,
-    tx: Sender<(u32, String)>,
-    /// Videos have a thread of their own: they're slow to read, and one at a time takes little memory.
-    videos: Sender<(u32, String)>,
+    asked: Arc<Waiting>,
     rx: Receiver<Made>,
 }
 
-/// A small picture as a thread made it.
-type Made = ((u32, String), Result<(Pic, Option<Facts>), String>);
+/// A small picture as a thread made it, with its number in the queue.
+struct Made {
+    key: Key,
+    number: u64,
+    /// None: the file changed while it was read.
+    made: Option<Result<(Pic, Option<Facts>), String>>,
+}
+
+/// What the threads that make them wait for.
+#[derive(Default)]
+struct Waiting {
+    queue: crate::locks::Mutex<Queue>,
+    more: Condvar,
+    ended: AtomicBool,
+}
+
+impl Waiting {
+    fn change<T>(&self, how: impl FnOnce(&mut Queue) -> T) -> T {
+        how(&mut self.queue.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The next one to make, once there is one. None: that was all.
+    fn next(&self, video: bool) -> Option<(Key, u64)> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.ended.load(Relaxed) {
+            if let Some(next) = queue.next(video) {
+                return Some(next);
+            }
+            queue = self.more.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+        None
+    }
+}
 
 /// The usual size of the small pictures.
 const MAX_SIDE: u32 = SIZES[0];
@@ -88,17 +120,26 @@ fn kept_facts(picture: &std::path::Path) -> Option<Facts> {
     Facts::from_line(&std::fs::read_to_string(picture.with_extension("video")).ok()?)
 }
 
-/// A thread that makes the small pictures asked for, one after the other.
-fn maker(name: String, jobs: std::sync::Arc<crate::locks::Mutex<Receiver<(u32, String)>>>, done: Sender<Made>, wake: Wake) {
+/// A thread that makes the small pictures asked for, one after the other. Videos have one of their own:
+/// they're slow to read, and one at a time takes little memory.
+fn maker(name: String, video: bool, asked: Arc<Waiting>, done: Sender<Made>, wake: Wake) {
     std::thread::Builder::new()
         .name(name)
-        .spawn(move || loop {
-            let job = jobs.lock().ok().and_then(|r| r.recv().ok());
-            let Some((side, path)) = job else { break };
-            // (A file that breaks the reader has no picture. The next one gets its turn.)
-            let img = crate::faults::caught(Code::Background, || make(&path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::new(&t), cache_file(&path, side).and_then(|c| kept_facts(&c))));
-            let _ = done.send(((side, path), img));
-            wake.wake();
+        .spawn(move || {
+            while let Some((key, number)) = asked.next(video) {
+                let (side, path) = (key.0, key.1.as_str());
+                let file = || cache_file(path, side);
+                let before = file();
+                // (A file that breaks the reader has no picture. The next one gets its turn.)
+                let made = crate::faults::caught(Code::Background, || make(path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::new(&t), before.as_deref().and_then(kept_facts)));
+                let made = (file() == before).then_some(made);
+                if made.is_none() {
+                    // (One that is still being written is asked for again and again.)
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                let _ = done.send(Made { key, number, made });
+                wake.wake();
+            }
         })
         .ok();
 }
@@ -172,16 +213,20 @@ fn pixels(p: &Pic) -> usize {
 
 impl Thumbs {
     pub fn new(wake: Wake) -> Thumbs {
-        let (tx, job_rx) = channel::<(u32, String)>();
-        let (videos, video_rx) = channel::<(u32, String)>();
-        let (done_tx, rx) = channel();
-        let job_rx = std::sync::Arc::new(crate::locks::Mutex::new(job_rx));
+        let (done, rx) = channel();
+        let asked = Arc::new(Waiting::default());
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
         for n in 0..workers {
-            maker(format!("thumbnails-{n}"), job_rx.clone(), done_tx.clone(), wake.clone());
+            maker(format!("thumbnails-{n}"), false, asked.clone(), done.clone(), wake.clone());
         }
-        maker("video-thumbnails".into(), std::sync::Arc::new(crate::locks::Mutex::new(video_rx)), done_tx, wake);
-        Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), facts: HashMap::new(), tx, videos, rx }
+        maker("video-thumbnails".into(), true, asked.clone(), done, wake);
+        Thumbs { map: HashMap::new(), sharp: false, pixels: 0, turn: 0, facts: HashMap::new(), asked, rx }
+    }
+
+    /// The window is drawn again: what it asks for from now on is on the screen.
+    pub fn begin(&mut self) {
+        self.turn += 1;
+        self.asked.change(Queue::begin);
     }
 
     /// A video's length and size, or an iPhone photo's size, once its small picture is there.
@@ -191,12 +236,10 @@ impl Thumbs {
 
     /// Take in the ones made since the last time. Not `shown`: nobody looks, they're let go again.
     pub fn poll(&mut self, shown: bool, cx: &mut gpui::App) {
-        while let Ok((key, img)) = self.rx.try_recv() {
-            self.pending.remove(&key);
-            if !shown {
-                continue;
-            }
-            let t = match img {
+        while let Ok(Made { key, number, made }) = self.rx.try_recv() {
+            let wanted = self.asked.change(|q| q.done(&key, number));
+            let Some(made) = made.filter(|_| wanted && shown) else { continue };
+            let t = match made {
                 Ok((pic, facts)) => {
                     if let Some(facts) = facts {
                         self.facts.insert(key.1.clone(), facts);
@@ -206,14 +249,24 @@ impl Thumbs {
                 }
                 Err(why) => Thumb::Failed(why),
             };
-            self.map.insert(key.clone(), t);
-            self.order.push_back(key);
-            while self.pixels > MAX_PIXELS && self.order.len() > 1 {
-                if let Some(Thumb::Ready(old)) = self.order.pop_front().and_then(|old| self.map.remove(&old)) {
-                    self.pixels = self.pixels.saturating_sub(pixels(&old));
-                    old.free(cx);
-                }
-            }
+            self.map.insert(key, (t, self.turn));
+            self.make_room(cx);
+        }
+    }
+
+    /// Those not shown for the longest time go first, and none that is on the screen.
+    fn make_room(&mut self, cx: &mut gpui::App) {
+        while self.pixels > MAX_PIXELS {
+            let gone = self.map.iter().filter(|(_, (t, seen))| matches!(t, Thumb::Ready(_)) && *seen < self.turn);
+            let Some(gone) = gone.min_by_key(|(_, (_, seen))| *seen).map(|(key, _)| key.clone()) else { return };
+            self.drop_one(&gone, cx);
+        }
+    }
+
+    fn drop_one(&mut self, key: &Key, cx: &mut gpui::App) {
+        if let Some((Thumb::Ready(old), _)) = self.map.remove(key) {
+            self.pixels = self.pixels.saturating_sub(pixels(&old));
+            old.free(cx);
         }
     }
 
@@ -221,22 +274,21 @@ impl Thumbs {
     /// that big is made; meanwhile a smaller one already there stands in.
     pub fn get(&mut self, path: &str, shown: f32) -> Option<&Thumb> {
         let side = if self.sharp { SIZES.into_iter().find(|s| *s as f32 >= shown).unwrap_or(SIZES[3]) } else { MAX_SIDE };
-        let key = (side, path.to_string());
-        if !self.map.contains_key(&key) && !self.pending.contains(&key) {
-            self.pending.insert(key.clone());
-            let to = if videothumb::is_video(path.as_ref()) { &self.videos } else { &self.tx };
-            let _ = to.send(key.clone());
+        let mut key = (side, path.to_string());
+        if !self.map.contains_key(&key) {
+            if self.asked.change(|q| q.ask(&key, videothumb::is_video(path.as_ref()))) {
+                self.asked.more.notify_all();
+            }
+            key.0 = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
         }
-        if self.map.contains_key(&key) {
-            return self.map.get(&key);
-        }
-        let other = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
-        self.map.get(&(other, path.to_string()))
+        let (thumb, seen) = self.map.get_mut(&key)?;
+        *seen = self.turn;
+        Some(thumb)
     }
 
     /// The small picture of a file that is shown already.
     pub fn shown(&self, path: &str) -> Option<&Pic> {
-        SIZES.iter().find_map(|side| match self.map.get(&(*side, path.to_string()))? {
+        SIZES.iter().find_map(|side| match &self.map.get(&(*side, path.to_string()))?.0 {
             Thumb::Ready(pic) => Some(pic),
             Thumb::Failed(_) => None,
         })
@@ -244,30 +296,36 @@ impl Thumbs {
 
     /// Let go of all of them. They're read again from the disk when they're shown.
     pub fn clear(&mut self, cx: &mut gpui::App) {
-        for (_, t) in self.map.drain() {
+        self.asked.change(Queue::stop);
+        for (_, (t, _)) in self.map.drain() {
             if let Thumb::Ready(pic) = t {
                 pic.free(cx);
             }
         }
-        self.order.clear();
         self.pixels = 0;
     }
 
     /// The person may have installed what was missing for these.
     pub fn try_photos_again(&mut self) {
         let again = |t: &Thumb| matches!(t, Thumb::Failed(why) if crate::os::photos::needs_a_part(why));
-        self.map.retain(|_, t| !again(t));
-        self.order.retain(|key| self.map.contains_key(key));
+        self.map.retain(|_, (t, _)| !again(t));
     }
 
+    /// The file changed or goes: what was made of it before isn't shown any more, nor what is being made now.
     pub fn forget(&mut self, path: &str, cx: &mut gpui::App) {
         self.facts.remove(path);
+        self.asked.change(|q| q.forget(path));
         for s in SIZES {
-            if let Some(Thumb::Ready(old)) = self.map.remove(&(s, path.to_string())) {
-                self.pixels = self.pixels.saturating_sub(pixels(&old));
-                old.free(cx);
-            }
+            self.drop_one(&(s, path.to_string()), cx);
         }
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        // (Under the lock: no thread is between its look and its wait.)
+        self.asked.change(|_| self.asked.ended.store(true, Relaxed));
+        self.asked.more.notify_all();
     }
 }
 
