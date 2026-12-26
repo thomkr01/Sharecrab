@@ -4,6 +4,7 @@
 use super::picker::picker;
 use super::{ToolPage, App};
 use crate::convert::Format;
+use crate::hardware::{Hardware, Here};
 use crate::icons::{geo::*, *};
 use crate::imgtools::Effect;
 use crate::settings::Settings;
@@ -230,7 +231,9 @@ pub(super) fn model(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div
         })
     });
     let says = small("Like ShareX, it runs a model you choose. A small free one (U\u{00B2}-Netp, 4.6 MB):").text_color(pal().text);
-    col().child(model).child(wrap().child(says).child(btn("Download it").small().click(download)))
+    let here = Here { card: crate::bgremove::card(), ..Default::default() };
+    let instead = crate::sys::shows(GPU).then(|| Hardware::CardForBackgrounds.note(&s.wants(), &here)).flatten();
+    col().child(model).children(instead.map(|says| small(says).text_color(pal().text))).child(wrap().child(says).child(btn("Download it").small().click(download)))
 }
 
 /// The video converter's cards: format and quality, size and part, sound or pictures a second.

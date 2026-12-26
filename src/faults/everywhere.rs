@@ -38,6 +38,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("sys/linux/toast.rs", 1, "waits for a recording's file"),
     ("sys/linux/turns.rs", 1, "the encoder of a recording"),
     ("sys/linux/window.rs", 2, "follow the pointer"),
+    ("sys/windows/bgremove.rs", 2, "both programs end the one that waits too long for the graphics card"),
     ("sys/windows/capture.rs", 1, "a window that is asked for its picture"),
     ("sys/windows/native.rs", 9, "the hotkeys' thread itself, and small waits"),
     ("sys/windows/opener.rs", 2, "waits for Windows to open something"),

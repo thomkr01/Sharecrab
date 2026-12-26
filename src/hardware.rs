@@ -15,6 +15,7 @@ pub struct Wanted {
     /// A choice for HDR screens other than the usual one.
     pub hdr: bool,
     pub fixed_region: bool,
+    pub card_for_backgrounds: bool,
 }
 
 /// What is here now. None: not known (yet), and nothing is said about it.
@@ -27,6 +28,8 @@ pub struct Here {
     pub hdr_screen: Option<bool>,
     /// The screen that the fixed region is on.
     pub region_screen: Option<bool>,
+    /// The graphics card, for running a model.
+    pub card: Option<bool>,
 }
 
 crate::every::every! {
@@ -38,6 +41,7 @@ crate::every::every! {
         H265,
         HdrScreen,
         RegionScreen,
+        CardForBackgrounds,
     }
 }
 
@@ -64,6 +68,7 @@ impl Hardware {
             Hardware::H265 => gone(wanted.h265, here.h265, "Nothing in this PC can make H.265 now, so recordings use H.264."),
             Hardware::HdrScreen => gone(wanted.hdr, here.hdr_screen, "No screen shows HDR now, so recordings use the normal colours."),
             Hardware::RegionScreen => gone(wanted.fixed_region, here.region_screen, "It is on a screen that isn't connected, so its hotkeys capture nothing."),
+            Hardware::CardForBackgrounds => gone(wanted.card_for_backgrounds, here.card, "The graphics card couldn't do it the last time, so the processor did."),
         }
     }
 
@@ -103,7 +108,7 @@ mod tests {
     use super::*;
 
     fn all_wanted() -> Wanted {
-        Wanted { microphone: Some("Desk".into()), microphone_in_replay: false, camera: Some("Top".into()), desktop_sound: true, h265: true, hdr: true, fixed_region: true }
+        Wanted { microphone: Some("Desk".into()), microphone_in_replay: false, camera: Some("Top".into()), desktop_sound: true, h265: true, hdr: true, fixed_region: true, card_for_backgrounds: true }
     }
 
     fn list(names: &[&str]) -> Option<Vec<String>> {
@@ -111,12 +116,12 @@ mod tests {
     }
 
     fn all_here() -> Here {
-        Here { microphones: list(&["Desk", "Laptop"]), cameras: list(&["Front", "Top"]), speakers: Some(true), h265: Some(true), hdr_screen: Some(true), region_screen: Some(true) }
+        Here { microphones: list(&["Desk", "Laptop"]), cameras: list(&["Front", "Top"]), speakers: Some(true), h265: Some(true), hdr_screen: Some(true), region_screen: Some(true), card: Some(true) }
     }
 
     #[test]
     fn each_says_what_is_missing_and_nothing_else_does() {
-        let none = Here { microphones: list(&[]), cameras: list(&[]), speakers: Some(false), h265: Some(false), hdr_screen: Some(false), region_screen: Some(false) };
+        let none = Here { microphones: list(&[]), cameras: list(&[]), speakers: Some(false), h265: Some(false), hdr_screen: Some(false), region_screen: Some(false), card: Some(false) };
         for what in Hardware::ALL {
             assert_eq!(what.note(&all_wanted(), &all_here()), None, "{what:?} is here");
             assert_eq!(what.note(&all_wanted(), &Here::default()), None, "{what:?} isn't known yet");

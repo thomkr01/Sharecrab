@@ -16,6 +16,7 @@ fn look(s: &Settings) -> Here {
         h265: s.wants().h265.then(|| crate::rec_native::mf::H265.ask(|| ())).flatten().map(|by| by.is_some()),
         hdr_screen: crate::capture::shows_hdr(),
         region_screen: s.custom_region.map(|r| crate::actions::on_the_screens(r, crate::capture::virtual_screen()).is_some()),
+        card: crate::bgremove::card(),
     }
 }
 

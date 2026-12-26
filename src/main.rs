@@ -257,6 +257,11 @@ fn main() -> Ended {
         return Ok(());
     }
     #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(sys::bgremove::RUN_MODEL)) {
+        std::env::args_os().nth(2).into_iter().for_each(|model| sys::bgremove::serve(&PathBuf::from(model)));
+        return Ok(());
+    }
+    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-check")) {
         std::process::exit(release_check::check());
     }

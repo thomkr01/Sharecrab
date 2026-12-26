@@ -41,14 +41,47 @@ pub fn size_of(shape: &[i64]) -> Result<(u32, u32), String> {
     }
 }
 
-/// The picture with its background made see-through; `gpu` false runs on the processor only.
+/// Whether the graphics card could run the model the last time it was asked to.
+static CARD: crate::locks::Mutex<Option<bool>> = crate::locks::Mutex::new(None);
+
+pub fn card() -> Option<bool> {
+    CARD.lock().map_or(None, |card| *card)
+}
+
+/// The picture with its background made see-through; `gpu` false runs on the processor only. Where the
+/// graphics card can't do it, the processor does, and the next time the card is asked again.
 pub fn remove(img: &RgbaImage, model: &Path, gpu: bool) -> Result<RgbaImage, String> {
-    let mut size = (0, 0);
-    let answer = crate::sys::bgremove::answer(model, gpu, |w, h| {
-        size = (w, h);
-        numbers(img, w, h)
-    })?;
-    Ok(cut_out(img, answer, size))
+    let size = std::cell::Cell::new((0, 0));
+    let run = |gpu| {
+        crate::sys::bgremove::answer(model, gpu, |w, h| {
+            size.set((w, h));
+            numbers(img, w, h)
+        })
+    };
+    let answer = if gpu && crate::sys::can_have(crate::sys::Depends::BackgroundOnCard) {
+        let (answer, by_card) = card_first(run)?;
+        if let Ok(mut card) = CARD.lock() {
+            *card = Some(by_card);
+        }
+        answer
+    } else {
+        run(false)?
+    };
+    Ok(cut_out(img, answer, size.get()))
+}
+
+/// `run`: the model, on the graphics card or not. Comes back with whether the card did it. (A model that runs
+/// on neither says nothing about the card.)
+fn card_first(run: impl Fn(bool) -> Result<Answer, String>) -> Result<(Answer, bool), String> {
+    let sound = |answer: Answer| if answer.mask.iter().all(|v| v.is_finite()) { Ok(answer) } else { Err("the graphics card's answer has no numbers".to_string()) };
+    match run(true).and_then(sound) {
+        Ok(answer) => Ok((answer, true)),
+        Err(why) => {
+            let answer = run(false)?;
+            crate::applog::line(&format!("The graphics card couldn't remove a background, so the processor did: {why}"));
+            Ok((answer, false))
+        }
+    }
 }
 
 /// The picture as a model of this size takes it: all red, then all green, then all blue.
@@ -87,6 +120,22 @@ fn cut_out(img: &RgbaImage, Answer { mut mask, shape }: Answer, asked: (u32, u32
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A card that fails, or that answers nonsense, is no fault: the processor does it, and the card is asked again.
+    #[test]
+    fn the_processor_does_what_the_card_cannot() {
+        let answer = |v: f32| Ok(Answer { mask: vec![v], shape: vec![1, 1] });
+        let got = |card: Result<Answer, String>, other: Result<Answer, String>| {
+            let ways = std::cell::RefCell::new([Some(other), Some(card)]);
+            card_first(|gpu| ways.borrow_mut()[gpu as usize].take().unwrap()).map(|(a, by_card)| (a.mask[0], by_card))
+        };
+        assert_eq!(got(answer(1.), answer(2.)), Ok((1., true)));
+        assert_eq!(got(Err("no card".into()), answer(2.)), Ok((2., false)));
+        assert_eq!(got(answer(f32::NAN), answer(2.)), Ok((2., false)));
+        assert_eq!(got(Err("a".into()), Err("b".into())), Err("b".into()));
+    }
+
     /// With the small model (fetched for the tests into target\models): a bright square on a plain
     /// background keeps the square and drops the background.
     #[test]
@@ -100,13 +149,10 @@ mod tests {
             let inside = (120..280).contains(&x) && (70..230).contains(&y);
             if inside { image::Rgba([230, 60, 40, 255]) } else { image::Rgba([235, 235, 235, 255]) }
         });
-        for gpu in if cfg!(windows) { &[false, true][..] } else { &[false] } {
-            let t = std::time::Instant::now();
-            let out = super::remove(&img, &model, *gpu).unwrap();
-            let (middle, corner) = (out.get_pixel(200, 150)[3], out.get_pixel(10, 10)[3]);
-            eprintln!("graphics card {gpu}: {} ms, middle {middle}, corner {corner}", t.elapsed().as_millis());
-            assert!(middle > 200 && corner < 40, "middle {middle}, corner {corner}");
-            assert_eq!(&out.get_pixel(200, 150).0[..3], &[230, 60, 40]);
-        }
+        // (The test program can't be the one that runs a model on the graphics card.)
+        let out = remove(&img, &model, false).unwrap();
+        let (middle, corner) = (out.get_pixel(200, 150)[3], out.get_pixel(10, 10)[3]);
+        assert!(middle > 200 && corner < 40, "middle {middle}, corner {corner}");
+        assert_eq!(&out.get_pixel(200, 150).0[..3], &[230, 60, 40]);
     }
 }

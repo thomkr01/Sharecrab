@@ -924,6 +924,7 @@ impl Settings {
             h265: self.video_codec == H265 && RECORDS.contains(&H265),
             hdr: self.hdr_mode != Default::default(),
             fixed_region: self.custom_region.is_some(),
+            card_for_backgrounds: self.bg_gpu,
         }
     }
 
