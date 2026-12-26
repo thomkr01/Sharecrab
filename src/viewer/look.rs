@@ -1,5 +1,6 @@
 //! What the viewer shows: the picture, the buttons at the bottom, the time line and the questions.
 
+use super::alarm::Alarm;
 use super::files::is_gif;
 use super::video::{Shown, Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
@@ -180,14 +181,20 @@ impl Viewer {
         for old in self.retired.drain(..) {
             let _ = window.drop_image(old);
         }
-        self.edit_tick(window);
+        let stop = self.edit_tick(window);
         self.video_rests(window, cx);
         if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
             video.follow(scrub, window);
         }
         self.refit(window, cx);
-        if let Media::Video(video) = &mut self.media {
-            video.tick(window);
+        let Media::Video(video) = &mut self.media else {
+            self.alarm = None;
+            return;
+        };
+        match video.tick(stop, window) {
+            Some(at) => self.alarm.get_or_insert_with(|| Alarm::new(cx)).ring(at),
+            None if video.stands_still() => self.alarm = None,
+            None => {}
         }
     }
 

@@ -2,6 +2,7 @@
 //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
 
 mod ahead;
+mod alarm;
 mod editing;
 mod files;
 mod look;
@@ -128,6 +129,8 @@ pub struct Viewer {
     rests: Option<gpui::Task<()>>,
     /// What is read of the chosen picture and those beside it.
     pictures: ahead::Pictures,
+    /// Draws the video when its next picture is due.
+    alarm: Option<alarm::Alarm>,
     /// "Delete this file?" is being asked.
     asking: bool,
     /// The last click was on the picture itself.
@@ -152,7 +155,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
         viewer.load(window, cx);
         viewer
     }

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `Output` with its pictures ready to be drawn.
 enum Part {
@@ -279,11 +279,18 @@ pub(super) fn last_time(length: f64) -> f64 {
 
 /// So many seconds before its time, sound goes to the speaker.
 const EARLY: f64 = 0.12;
+/// A picture that is due so soon is shown. (The clock starts with a picture of the screen, so the video's often
+/// come at the same time as one: a hair too late would be the whole time of a picture.)
+const SOON: f64 = 0.002;
 /// Times are rounded: a picture this near to a time counts as on it.
 const SAME: f64 = 0.001;
 /// Reading on to a picture this far ahead is quicker than a jump. (Each on the way is made ready to be drawn,
 /// which a jump leaves out.)
 const AHEAD: f64 = 0.1;
+/// While it plays it's drawn at least this often: its time line goes on where a picture stays for long.
+const LINE: f64 = 1. / 30.;
+/// A GIF has none. (After a gap of 0.1 s the window is taken for hidden, see `looks`.)
+const NO_LINE: f64 = 0.05;
 /// In place of the first picture until it's there.
 pub(super) const LOADING: &str = "Loading…";
 /// After the last one.
@@ -612,22 +619,63 @@ impl Video {
             (self.offset, self.started) = (begins, self.started.map(|_| Instant::now()));
         }
     }
-    /// Before each time the window is drawn: show and play what is due.
-    pub(super) fn tick(&mut self, window: &mut Window) {
+    /// Before each time the window is drawn: show and play what is due. Gives when to draw it again, at the
+    /// latest when it's at `stop`. None: with the next picture of the screen, which is asked for here, or
+    /// not by itself.
+    pub(super) fn tick(&mut self, stop: Option<f64>, window: &mut Window) -> Option<Instant> {
         if !self.follows_card(window) || self.stays() {
-            return;
+            return None;
         }
         self.looks();
         // (After a step the pictures up to its time are still wanted.)
         self.view.is_at(if self.onward { self.at } else { self.time() });
-        window.request_animation_frame();
         for _ in 0..128 {
             let Some((pts, part)) = self.next() else { break };
+            // (The one after a kept piece isn't shown before its time.)
+            if stop.is_some_and(|stop| pts > self.time() && pts >= stop - SAME) && matches!(part, Part::Picture(_)) {
+                self.pending.push_front(Ok((pts, part)));
+                break;
+            }
             if !self.take(pts, part) {
                 break;
             }
         }
         self.clear(window);
+        let rests = self.rests_for(stop);
+        if rests.is_none() {
+            window.request_animation_frame();
+        }
+        rests.map(|long| Instant::now() + long)
+    }
+    /// How long nothing new is to be seen. None: that isn't known, or not worth a rest.
+    fn rests_for(&mut self, stop: Option<f64>) -> Option<Duration> {
+        self.started?;
+        let most = if is_gif(&self.path) { NO_LINE } else { LINE };
+        let next = self.nothing_until()?.min(stop.unwrap_or(f64::MAX));
+        let long = (next - self.time()).min(most) - SOON;
+        (long > 0.).then(|| Duration::from_secs_f64(long))
+    }
+    /// No picture is shown before this time. None: what comes next isn't there yet.
+    fn nothing_until(&mut self) -> Option<f64> {
+        let mut last = None;
+        for i in 0.. {
+            if i == self.pending.len() {
+                // (Sound comes up to 0.1 s before the picture it's heard with, see `Waiting::with`.)
+                if last.is_some_and(|t| t - 0.1 > self.time() + NO_LINE) {
+                    break;
+                }
+                match self.source.made.rx.try_recv() {
+                    Ok(next) => self.pending.push_back(next),
+                    Err(_) => break,
+                }
+            }
+            match &self.pending[i] {
+                Ok((pts, Part::Picture(_))) => return Some(*pts),
+                Ok((pts, Part::Sound(_))) => last = Some(*pts),
+                Ok((_, Part::Progress | Part::SilentTrack)) | Err(_) => return None,
+            }
+        }
+        last.map(|t| t - 0.1)
     }
     /// The window can have got another graphics card, or was hidden: go on with the one it has now.
     /// False: it gets one soon.
@@ -724,7 +772,7 @@ impl Video {
         if self.status == LOADING || self.status.starts_with("Seeking") {
             self.status.clear();
         }
-        let early = if matches!(part, Part::Sound(_)) { EARLY } else { 0. };
+        let early = if matches!(part, Part::Sound(_)) { EARLY } else { SOON };
         self.skip_to_beginning(pts);
         if pts > self.time() + early {
             self.pending.push_front(Ok((pts, part)));
@@ -1043,6 +1091,34 @@ mod tests {
             assert!(!Arc::ptr_eq(&second, &v.source.begins));
         }
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// A playing video is drawn when its next picture is due, though sound comes before that, and before the end
+    /// of a kept piece; at least so often that its time line goes on.
+    #[test]
+    fn a_playing_video_rests_until_something_is_new() {
+        let picture = |t: f64| Ok((t, Part::Picture(Shown::Memory(Fitted::plain(crate::icons::frames_to_show(vec![Frame::new(image::RgbaImage::new(2, 2))])), (2, 2)))));
+        let sound = |t: f64| Ok((t, Part::Sound(Audio { samples: vec![0; 2], channels: 2, rate: 48_000 })));
+        let rests = |path: &str, stop: Option<f64>, all: Vec<Message>| {
+            let mut v = Video::open(path.into(), 5., &Room::default(), Arc::default(), None);
+            let many = all.len();
+            (v.started, v.pending, v.source.made) = (Some(Instant::now()), all.into(), Made::nothing());
+            let long = v.rests_for(stop).map(|d| d.as_secs_f64());
+            // Nothing is lost by looking.
+            assert_eq!(v.pending.len(), many);
+            long
+        };
+        // (Some time goes by meanwhile, so none is longer than this.)
+        let about = |is: Option<f64>, most: f64| is.is_some_and(|is| is <= most && is > most / 2.);
+        assert!(about(rests("none.mp4", None, vec![sound(5.13), picture(5.02), picture(5.03)]), 0.018));
+        assert!(about(rests("none.mp4", None, vec![picture(9.)]), LINE - SOON));
+        assert!(about(rests("none.gif", None, vec![picture(9.)]), NO_LINE - SOON));
+        assert!(about(rests("none.mp4", Some(5.02), vec![picture(9.)]), 0.018));
+        // Sound alone: no picture comes before it.
+        assert!(about(rests("none.mp4", None, vec![sound(5.2), sound(5.3)]), LINE - SOON));
+        for now in [vec![], vec![picture(5.)], vec![sound(5.05)], vec![Err("broken".into())]] {
+            assert_eq!(rests("none.mp4", None, now), None);
+        }
     }
 
     /// While its window is minimized, a video's clock stands still.

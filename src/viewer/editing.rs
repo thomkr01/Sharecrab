@@ -68,9 +68,9 @@ impl Viewer {
         }
     }
 
-    /// Keeps the playhead and the picture together, and playing on what's kept.
-    pub(super) fn edit_tick(&mut self, window: &mut Window) {
-        let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+    /// Keeps the playhead and the picture together, and playing on what's kept. Gives where that ends.
+    pub(super) fn edit_tick(&mut self, window: &mut Window) -> Option<f64> {
+        let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return None };
         if edit.saving {
             window.request_animation_frame();
         }
@@ -82,10 +82,11 @@ impl Viewer {
         }
         if video.stands_still() || self.scrub.is_some() {
             // (A video that ran out stands at the end of what's kept.)
-            return;
+            return None;
         }
         let t = video.time();
-        if edit.list.stops(t).is_some() {
+        let end = edit.list.stops(t);
+        if end.is_some() {
             edit.follow(t);
         } else if let Some(next) = edit.list.goes_on(t) {
             edit.head = next;
@@ -94,6 +95,7 @@ impl Viewer {
             video.play_pause();
             edit.head = edit.list.kept().last().map_or(0., |p| (p.to - edit.step).max(p.from));
         }
+        end
     }
 
     /// One picture back or forward; with `pictures` larger, more of them.
