@@ -6,6 +6,7 @@
 mod hide;
 mod look;
 mod paint;
+mod pen;
 mod shapes;
 mod steps;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use crate::zoom::{self, Zoomed};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, Window};
 use crate::letters::{lift, text_rect};
 use paint::{render, Screen};
+use pen::Hand;
 use shapes::{corners, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
 use steps::{State, Steps};
 pub(crate) use tools::Tool;
@@ -90,6 +92,8 @@ pub struct Editor {
     step: Numbering,
     drag_start: Option<Pos2>,
     live: Option<Shape>,
+    /// The pointer's way, while the pen draws.
+    hand: Option<Hand>,
     typing: Option<(Pos2, String)>,
     /// How many texts were typed: each has its own text box, with its own caret.
     typed: usize,
@@ -233,6 +237,7 @@ impl Editor {
             step: Numbering::new(),
             drag_start: None,
             live: None,
+            hand: None,
             typing: None,
             typed: 0,
             changed: false,
@@ -1368,6 +1373,7 @@ impl Editor {
             self.guide_lines.clear();
             self.drag_start = Some(a);
             self.live = self.make(a, a);
+            self.hand = self.live.as_ref().filter(|s| s.can().drawn == Drawn::Freely).map(|_| Hand::new(a));
             return;
         }
         let orig = self.shapes.clone();
@@ -1401,11 +1407,15 @@ impl Editor {
         }
         let Some(a) = self.drag_start else { return };
         // (Also when another tool was chosen meanwhile.)
-        let freely = self.live.as_ref().is_some_and(|s| s.can().drawn == Drawn::Freely);
-        if let (true, Some(Shape { place: Place::Way(points), .. })) = (freely, &mut self.live) {
-            if points.last().is_none_or(|l| l.distance(b) > 1.0 / self.look.view.1) {
-                points.push(b);
+        if let Some(mut hand) = self.hand.take() {
+            if mods.shift {
+                // (Its own way: no line holds it.)
+                hand.straight(|from| self.straight(from, b, false, 0.0, &[], 0.0, true));
+            } else {
+                hand.go(b, 1.0 / self.look.view.1);
             }
+            self.live.iter_mut().for_each(|s| s.place = Place::Way(hand.way()));
+            self.hand = Some(hand);
         } else {
             let (a, b) = if self.snaps() { self.line_up(a, b, mods) } else { (a, b) };
             self.live = self.make(a, b);
@@ -1429,6 +1439,7 @@ impl Editor {
 
     fn end_drag(&mut self, p: Pos2) {
         let live = self.live.take();
+        self.hand = None;
         if self.tool == Tool::Select {
             self.end_select_drag(3.0 / self.look.view.1);
         } else if let Some(a) = self.drag_start.take() {
@@ -3029,6 +3040,38 @@ mod tests {
         assert!((h - 320.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
         let (h, g) = pull(p(420.0, 200.0), 100.0, p(420.0, 107.0));
         assert!((h - 7.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
+    }
+
+    /// The pen goes straight while Shift is down, in steps of 45 degrees, and then on as the hand goes.
+    #[test]
+    fn shift_holds_the_pen_straight() {
+        let mut e = white(1000, 800);
+        e.set_tool(Tool::Pen);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        e.place(rect, 1.0);
+        let mut touch = |press, x: f32, y: f32, shift| {
+            let at = e.to_screen(pos2(x, y));
+            e.touch(Touch { press, at, rect, button: MouseButton::Left, clicks: 1, mods: Modifiers { shift, ..Default::default() } });
+        };
+        touch(Press::Down, 100.0, 100.0, false);
+        touch(Press::Drag, 100.0, 200.0, false);
+        touch(Press::Drag, 300.0, 210.0, true);
+        touch(Press::Drag, 400.0, 215.0, true);
+        // (Shift is let go first, and the hand slips a little.)
+        touch(Press::Drag, 400.0, 215.0, false);
+        touch(Press::Drag, 402.0, 217.0, false);
+        touch(Press::Drag, 420.0, 300.0, false);
+        // Held again: straight on from here.
+        touch(Press::Drag, 424.0, 400.0, true);
+        touch(Press::Drag, 424.0, 400.0, false);
+        // And once more, another way.
+        touch(Press::Drag, 500.0, 404.0, true);
+        touch(Press::Drag, 500.0, 404.0, false);
+        touch(Press::Up, 500.0, 404.0, false);
+        let Place::Way(points) = &e.shapes[0].place else { panic!() };
+        let near = |p: Pos2, x: f32, y: f32| p.distance(pos2(x, y)) < 0.1;
+        assert!(near(points[0], 100.0, 100.0) && near(points[1], 100.0, 200.0) && near(points[2], 400.0, 200.0) && near(points[3], 420.0, 300.0) && near(points[4], 420.0, 400.0) && near(points[5], 500.0, 400.0), "{points:?}");
+        assert_eq!((e.shapes.len(), points.len()), (1, 6));
     }
 
     /// Bends: added where the arrow is right-clicked, dragged, removed; one undo step each. The

@@ -60,7 +60,7 @@ impl Tool {
             Tool::Ellipse => row("◯ Circle", "E", "", Draw(Kind::Ellipse)),
             Tool::Arrow => row("➜ Arrow", "A", "", Draw(Kind::Arrow)),
             Tool::Line => row("╱ Line", "L", "", Draw(Kind::Line)),
-            Tool::Pen => signed(pen, row("\u{F8F0} Pen", "P", "Draw freehand.", Draw(Kind::Pen))),
+            Tool::Pen => signed(pen, row("\u{F8F0} Pen", "P", "Draw freehand. Hold Shift for a straight line.", Draw(Kind::Pen))),
             Tool::Highlight => signed(highlight, row("▮ Highlight", "H", "", Draw(Kind::Highlight))),
             Tool::Text => signed(|b, r, c| _ = b.text(r.center(), At::Mid, "T", r.height() * 1.15, c), row("T Text", "T", "", Draw(Kind::Text(String::new())))),
             Tool::Step => signed(step, row("① Step", "I", "", Draw(Kind::Step { series: 0, n: 1 }))),
