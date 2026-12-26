@@ -43,51 +43,55 @@ fn weekly_name(stem: &str, ext: &str) -> String {
 /// dated copy. `keep` = Some(n) removes all but the newest n dated copies of that file.
 pub fn before_save(file: &Path, keep: Option<usize>) {
     if let Ok(bytes) = std::fs::read(file) {
-        self::keep(file, &bytes, keep);
+        let _ = self::keep(file, &bytes, keep, crate::savefile::write_whole);
     }
 }
 
-/// The same with what the file held.
-pub fn keep(file: &Path, bytes: &[u8], keep: Option<usize>) {
+/// The same with what the file held. Whether the last good copy is written.
+/// `write` is one of `savefile`'s, that write a file whole or not at all: on a full drive the copy from before stays.
+pub fn keep(file: &Path, bytes: &[u8], keep: Option<usize>, write: fn(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
     let d = file.with_file_name("Backup");
     let _ = std::fs::create_dir_all(&d);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // (Whole or not at all: on a full drive the copy from before stays.)
-    let copy = |to: &Path| crate::savefile::write_whole(to, bytes);
-    let _ = copy(&d.join(&name));
+    let written = write(&d.join(&name), bytes);
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = file.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let weekly = d.join(weekly_name(&stem, &ext));
     if !weekly.exists() {
-        let _ = copy(&weekly);
+        let _ = write(&weekly, bytes);
     }
     if let Some(n) = keep {
-        let prefix = format!("{stem}-");
-        let mut dated: Vec<PathBuf> = std::fs::read_dir(&d)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .map(|f| {
-                                let f = f.to_string_lossy();
-                                f.starts_with(&prefix) && f.contains("-W") && f.ends_with(&format!(".{ext}"))
-                            })
-                            .unwrap_or(false)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        dated.sort(); // the names sort by date
+        let mut dated = dated(file).unwrap_or_default();
         while dated.len() > n.max(1) {
             let _ = std::fs::remove_file(dated.remove(0));
         }
     }
+    written
+}
+
+/// The dated copies of `file`, the oldest first.
+pub fn dated(file: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let part = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (start, end) = (part(file.file_stem()) + "-", format!(".{}", part(file.extension())));
+    let is_dated = |f: &str| f.starts_with(&start) && f.contains("-W") && f.ends_with(&end);
+    let folder = match std::fs::read_dir(file.with_file_name("Backup")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        folder => folder?,
+    };
+    let all = folder.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>()?;
+    let mut dated: Vec<PathBuf> = all.into_iter().filter(|p| is_dated(&part(p.file_name()))).collect();
+    dated.sort(); // the names sort by date
+    Ok(dated)
+}
+
+/// Where the last good copy of `file` is.
+pub fn of(file: &Path) -> PathBuf {
+    file.with_file_name("Backup").join(file.file_name().unwrap_or_default())
 }
 
 /// The last good copy of `file`, for when it can't be read itself.
 pub fn last_good(file: &Path) -> Option<String> {
-    std::fs::read_to_string(file.with_file_name("Backup").join(file.file_name()?)).ok()
+    std::fs::read_to_string(of(file)).ok()
 }
 
 /// Keeps a copy of a file that couldn't be read, under another name in Backup. An empty one has nothing to keep.

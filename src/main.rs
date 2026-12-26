@@ -492,7 +492,8 @@ fn main() -> Ended {
             if s.replay_hotkey_added {
                 replay::clean_up(&s);
             }
-            tasks::clean_half_saved(&s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None)));
+            let captures = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
+            [captures, folders::data_dir(), safecopy::dir()].iter().for_each(|dir| tasks::clean_half_saved(dir));
         });
     }
     if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {

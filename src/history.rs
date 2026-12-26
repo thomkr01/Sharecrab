@@ -1,12 +1,14 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
+mod copies;
+
 use crate::locks::Mutex;
 use crate::os::files;
 use crate::savefile::{when_free, SHORT_WAIT};
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,7 +222,7 @@ pub fn load() -> Vec<Item> {
     let read = read_lines(&text);
     // A file written before lines were kept small is written again in the small form once. What was removed
     // may not stay: the program can have ended just before it was taken out. Lines that were only replaced can wait.
-    if read.removed || read.old_form || read.replaced > 50 {
+    if !read.removed.is_empty() || read.old_form || read.replaced > 50 {
         tidy_soon();
     }
     read.lines.into_iter().map(|(item, _)| item).collect()
@@ -234,8 +236,12 @@ struct Lines<'a> {
     /// The newest lines of the items that this version can't read, such as those of a kind that only a newer
     /// one has: id, time and line. (A damaged line isn't one.)
     unread: Vec<(u64, u64, &'a str)>,
-    /// A line takes an item out.
-    removed: bool,
+    /// Lines that nobody can read: something damaged the file.
+    damaged: Vec<&'a str>,
+    /// The items that a line takes out, if no later one has them again.
+    removed: HashSet<u64>,
+    /// Those that a line takes out and a later one has again.
+    back: HashSet<u64>,
     /// How many lines a later one stands for.
     replaced: usize,
     /// A line from before they were kept small.
@@ -284,16 +290,24 @@ fn read_lines(text: &str) -> Lines<'_> {
                 if let Ok(any) = serde_json::from_str::<Any>(line) {
                     read.unread.retain(|l| l.0 != any.id);
                     read.unread.push((any.id, any.unix, line));
+                } else if !line.trim().is_empty() {
+                    read.damaged.push(line);
                 }
             }
         }
     }
     let before = read.lines.len();
     last_of_each(&mut read.lines, |(item, _)| item.id, |(item, _)| {
-        read.removed |= removes(&item.path);
-        removes(&item.path)
+        removes(&item.path) && {
+            read.removed.insert(item.id);
+            true
+        }
     });
     read.replaced = before - read.lines.len();
+    if !read.removed.is_empty() {
+        let there = read.lines.iter().map(|(item, _)| item.id).chain(read.unread.iter().map(|l| l.0));
+        read.back.extend(there.filter(|id| read.removed.remove(id)));
+    }
     read
 }
 
@@ -468,6 +482,7 @@ fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]
         f.read_exact(&mut last)?;
     }
     let start = if last == [b'\n'] { "" } else { "\n" };
+    let start = if end == 0 && copies::lost(p, "") { copies::LOST.to_string() + "\n" } else { start.to_string() };
     let written = write(&mut f, format!("{start}{lines}").as_bytes());
     if written.is_err() {
         let _ = f.set_len(end);
@@ -477,7 +492,7 @@ fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]
 
 /// All of a history file new.
 fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
-    put_when_free(p, || crate::savefile::write_whole(p, text.as_bytes()))
+    put_when_free(p, || crate::savefile::write_synced(p, text.as_bytes()))
 }
 
 /// `write` puts a new file in the place of `p`.
@@ -534,9 +549,8 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
 /// Change the history (after deletes and imports, and to keep it compact). The file is read again
 /// first, so lines that another Sharecrab wrote stay: `edit` changes only the lines it's about.
 pub fn change(edit: impl Fn(&mut Vec<Item>) + Send + 'static) {
-    // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
-    crate::safecopy::before_save(&path(), None);
     save(Change::Edit(Box::new(edit)));
+    tidy_soon();
 }
 
 fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<()> {
@@ -547,16 +561,37 @@ fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<(
     // (One that can't be read stays as it is.)
     let old = read(p)?;
     let read = read_lines(&old);
+    if let Err(e) = copies::back_up(p, &old, &read) {
+        crate::applog::line(&format!("Error: the copy of the history in Backup couldn't be written: {e}"));
+    }
+    let mut damaged = copies::damaged(&read);
+    if copies::lost(p, &old) {
+        damaged.push(copies::LOST);
+    }
     let mut items: Vec<Item> = read.lines.into_iter().map(|(item, _)| item).collect();
-    let mut gone: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
+    let mut gone: HashSet<u64> = items.iter().map(|i| i.id).collect();
     edit(&mut items);
     items.iter().for_each(|i| _ = gone.remove(&i.id));
-    let mut lines: Vec<(u64, String)> = items.iter().filter_map(|i| Some((i.unix, serde_json::to_string(i).ok()?))).collect();
-    lines.extend(read.unread.into_iter().filter(|l| !gone.contains(&l.0)).map(|(_, unix, line)| (unix, line.to_string())));
+    let mut lines: Vec<(u64, u64, String)> = items.iter().filter_map(|i| Some((i.id, i.unix, serde_json::to_string(i).ok()?))).collect();
+    lines.extend(read.unread.into_iter().filter(|l| !gone.contains(&l.0)).map(|(id, unix, line)| (id, unix, line.to_string())));
     // Oldest first, as lines are added.
-    lines.sort_by_key(|l| l.0);
-    let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
-    write_all_of(p, &text)
+    lines.sort_by_key(|l| l.1);
+    // (What is still to be done in the copies stays written down.)
+    write_all_of(p, &in_lines(&damaged, lines.iter().map(|l| (l.0, &*l.2)), read.removed.into_iter().chain(read.back).collect()))
+}
+
+/// The text of a history file. `told`: the items that were taken out, or taken out and put back, and whose lines
+/// have to say so.
+fn in_lines<'a>(damaged: &[&str], lines: impl Iterator<Item = (u64, &'a str)>, mut told: HashSet<u64>) -> String {
+    let mut text: String = damaged.iter().flat_map(|l| [*l, "\n"]).collect();
+    for (id, line) in lines {
+        if told.remove(&id) {
+            text += &removal(id);
+        }
+        text.extend([line, "\n"]);
+    }
+    text.extend(told.into_iter().map(removal));
+    text
 }
 
 /// Take items out of the history. One line at the end for each does it, for every version of Sharecrab, however
@@ -592,6 +627,7 @@ fn tidy_soon() {
 /// `tries`: how often it failed since it was asked for.
 fn tidy_again(tries: u32) {
     static ASKED: AtomicBool = AtomicBool::new(false);
+    static WAITS: AtomicBool = AtomicBool::new(false);
     static ONE: Mutex<()> = Mutex::new(());
     if ASKED.swap(true, Ordering::SeqCst) {
         return;
@@ -602,9 +638,11 @@ fn tidy_again(tries: u32) {
         // (No reason to disturb anybody: the change itself is saved, and the next start does this too.)
         if let Err(e) = tidy(&path()) {
             crate::applog::line(&format!("Error: the history couldn't be made tidy: {e}"));
-            if tries < 6 {
+            // (A copy can be in use for long. The pauses grow to 43 minutes.)
+            if !WAITS.swap(true, Ordering::SeqCst) {
                 crate::faults::spawn(crate::faults::Code::Lists, move || {
-                    std::thread::sleep(std::time::Duration::from_secs(5 << tries));
+                    std::thread::sleep(std::time::Duration::from_secs(5 << tries.min(9)));
+                    WAITS.store(false, Ordering::SeqCst);
                     tidy_again(tries + 1);
                 });
             }
@@ -614,6 +652,7 @@ fn tidy_again(tries: u32) {
 
 /// (The window can add a line meanwhile: the file is held only to put the new one in its place.)
 fn tidy(p: &Path) -> std::io::Result<()> {
+    let mut again = false;
     // (What another Sharecrab writes each time is left for the next start.)
     for _ in 0..10 {
         let mut old = read(p)?;
@@ -622,37 +661,43 @@ fn tidy(p: &Path) -> std::io::Result<()> {
             let _turn = turn(p)?;
             old = read(p)?;
         }
-        let Some((text, before)) = tidied(&old) else { return Ok(()) };
-        // The previous history (and a weekly copy) stays in Backup\, as before each rewrite.
-        crate::safecopy::keep(p, before.as_bytes(), None);
+        let read = read_lines(&old);
+        if !again && read.removed.is_empty() && !read.old_form && read.replaced == 0 {
+            return Ok(());
+        }
+        // (When a copy can't be written now, the lines that say what to do there stay until it can.)
+        let copied = copies::renew(p, &old, &read);
+        let text = tidied(&read, copied.is_err());
+        // (Written before its turn: a line that the window adds may not wait for the drive.)
+        let new = if text == old { None } else { Some(crate::savefile::Half::synced(p, text.as_bytes())?) };
         let _turn = turn(p)?;
-        // (Another Sharecrab can have written all of it anew.)
-        let now = read(p)?;
-        let Some(added) = now.strip_prefix(&*old) else { continue };
-        return write_all_of(p, &(text + added.trim_start_matches('\n')));
+        // (Another Sharecrab can have written all of it anew. Then the copy may be older than its own.)
+        let now = self::read(p)?;
+        let Some(added) = now.strip_prefix(&*old).filter(|added| !again || added.is_empty()) else {
+            again = true;
+            continue;
+        };
+        if let Some(new) = new {
+            let added = added.trim_start_matches('\n');
+            if !added.is_empty() {
+                new.add(added.as_bytes())?;
+            }
+            put_when_free(p, || new.place(p))?;
+        }
+        return copied.map_err(|e| std::io::Error::other(format!("a copy in Backup: {e}")));
     }
     Err(files::in_use())
 }
 
-/// The text with one line for each item, oldest first, and the text as it was before items were removed.
-/// None: it's as it should be.
-fn tidied(old: &str) -> Option<(String, String)> {
-    let read = read_lines(old);
-    if !read.removed && !read.old_form && read.replaced == 0 {
-        return None;
-    }
+/// The text with one line for each item, oldest first, and if `told` with those that take items out.
+fn tidied(read: &Lines, told: bool) -> String {
     // (The lines stay as they are, but for those from before they were kept small.)
-    let small = |(item, line)| if read.old_form { serde_json::to_string(&item).map_or(Cow::Borrowed(line), Cow::Owned) } else { Cow::Borrowed(line) };
-    let mut lines: Vec<(u64, Cow<str>)> = read.lines.into_iter().map(|l| (l.0.unix, small(l))).collect();
-    lines.extend(read.unread.into_iter().map(|(_, unix, line)| (unix, Cow::Borrowed(line))));
-    lines.sort_by_key(|l| l.0);
-    let all = |lines: &mut dyn Iterator<Item = &str>| {
-        let mut text = String::with_capacity(old.len());
-        lines.for_each(|l| text.extend([l, "\n"]));
-        text
-    };
-    let removes = |line: &&str| place(line).is_some_and(|p| removes(&p.path));
-    Some((all(&mut lines.iter().map(|l| &*l.1)), all(&mut old.lines().filter(|l| !removes(l)))))
+    let small = |item: &Item, line| if read.old_form { serde_json::to_string(item).map_or(Cow::Borrowed(line), Cow::Owned) } else { Cow::Borrowed(line) };
+    let mut lines: Vec<(u64, u64, Cow<str>)> = read.lines.iter().map(|(item, line)| (item.id, item.unix, small(item, *line))).collect();
+    lines.extend(read.unread.iter().map(|(id, unix, line)| (*id, *unix, Cow::Borrowed(*line))));
+    lines.sort_by_key(|l| l.1);
+    let told = if told { read.removed.union(&read.back).copied().collect() } else { HashSet::new() };
+    in_lines(&copies::damaged(read), lines.iter().map(|l| (l.0, &*l.2)), told)
 }
 
 /// Each of `changed` takes the place of the item with its id, or is added.
@@ -922,16 +967,16 @@ mod tests {
         let newer = r#"{"id":5,"kind":"Sound","path":"b.wav","unix":6,"length":3}"#.to_string() + "\n";
         let before = a_line(1, "one") + &a_line(2, "secret") + &a_line(2, "secret again") + &newer + &a_line(3, "three");
         add_lines(&p, &before, all).unwrap();
-        assert!(tidied(&a_line(1, "one")).is_none(), "nothing to do");
         add_lines(&p, &removal(2), all).unwrap();
         // The program ends here: the next start doesn't list it, and sees that it's still there.
         let text = file();
         let read = read_lines(&text);
-        assert!(read.removed && read.lines.iter().map(|l| l.0.id).eq([1, 3]));
+        assert!(read.removed.contains(&2) && read.lines.iter().map(|l| l.0.id).eq([1, 3]));
         tidy(&p).unwrap();
         assert_eq!(file(), a_line(1, "one") + &a_line(3, "three") + &newer);
-        // The copy from before has all there was.
-        assert_eq!(std::fs::read_to_string(dir.join("Backup").join("history.jsonl")).unwrap(), before);
+        // It isn't in the copies either.
+        let copies = || std::fs::read_dir(dir.join("Backup")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(copies(), [file(), file()]);
         // One that isn't there, one that this version can't read, and the same one captured again.
         add_lines(&p, &(removal(9) + &removal(5) + &removal(1) + &a_line(1, "new")), all).unwrap();
         tidy(&p).unwrap();
@@ -948,7 +993,7 @@ mod tests {
         let text = before + &removal(2) + &removal(4) + &in_order(items.iter().rev());
         let ids = |text: &str| parse(text).iter().map(|i| i.id).collect::<Vec<_>>();
         assert_eq!(ids(&text), [1, 2, 3, 4, 5]);
-        assert_eq!(ids(&tidied(&text).unwrap().0), [1, 2, 3, 4, 5]);
+        assert_eq!(ids(&tidied(&read_lines(&text), false)), [1, 2, 3, 4, 5]);
     }
 
     /// The window goes on adding and removing while the file is made tidy.
@@ -1045,7 +1090,7 @@ mod tests {
         }
     }
 
-    fn a_line(id: u32, name: &str) -> String {
+    pub(super) fn a_line(id: u32, name: &str) -> String {
         format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{name}.png\",\"unix\":1}}\n")
     }
 
@@ -1135,7 +1180,8 @@ mod tests {
         std::fs::write(&p, [&known(r#","stars":[4]"#), old, "{\"id\":9,\"ki", new, last, ""].join("\n")).unwrap();
         assert_eq!(parse(&std::fs::read_to_string(&p).unwrap()).len(), 2);
         change_file(&p, |items| items[0].url = "https://x.test/1".into()).unwrap();
-        let expected = [&known(r#","url":"https://x.test/1","stars":[4]"#), new, last, ""].join("\n");
+        // (What is damaged stays, to be seen as that.)
+        let expected = ["{\"id\":9,\"ki", &known(r#","url":"https://x.test/1","stars":[4]"#), new, last, ""].join("\n");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), expected);
         // An item goes with its newest line, which can't be read here.
         std::fs::write(&p, [last, r#"{"id":3,"kind":"Image","path":"c.png","unix":7,"url":[1]}"#, ""].join("\n")).unwrap();
@@ -1201,6 +1247,10 @@ mod tests {
                 assert_eq!((read.lines.len(), read.unread.len()), (n, 0));
             });
             said("one line at the end", &mut || add_lines(&p, &a_line(1, "one"), |f, b| f.write_all(b)).unwrap());
+            said("one removed, out of the file and its copy", &mut || {
+                add_lines(&p, &removal(1), |f, b| f.write_all(b)).unwrap();
+                tidy(&p).unwrap();
+            });
             said("one removed, all written again", &mut || change_file(&p, |all| all.retain(|i| i.id != 1)).unwrap());
             std::fs::remove_dir_all(dir).unwrap();
         }

@@ -133,7 +133,7 @@ const RULES: &[Rule] = &[
             ("os/windows/files.rs", 2, "what opens a file for the others"),
             ("rescue.rs", 1, "the code of a fault, for the next start"),
             ("safecopy.rs", 1, "a copy under a free name"),
-            ("savefile.rs", 3, "this is the one way itself"),
+            ("savefile.rs", 5, "this is the one way itself"),
             ("sharex_import.rs", 1, "a copy, and half of one is removed"),
             ("squeeze.rs", 1, "under another name first"),
             ("sys/linux/replay.rs", 2, "a working file"),

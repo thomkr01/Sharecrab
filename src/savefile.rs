@@ -2,7 +2,7 @@
 
 use crate::naming::{self, free_path};
 use crate::os::files::Placing;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// How long the window's thread waits for a file; one that nobody waits for can wait longer.
@@ -46,16 +46,47 @@ pub fn put(made: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // (A name of its own: two threads can write the same file. A short one: the file's can be as long as names can be.)
-    let tmp = half_name(path);
-    let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| {
-        let _only = Placing::start(path);
-        std::fs::rename(&tmp, path)
-    });
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    Half::make(path, |tmp| std::fs::write(tmp, bytes))?.place(path)
+}
+
+/// The same, and all of it is on the drive before it takes the place: also a power cut leaves one of the two whole.
+/// (That takes longer.)
+pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    Half::synced(path, bytes)?.place(path)
+}
+
+/// A new file for a place, whole but not there yet. Without `place` it goes again.
+pub struct Half(PathBuf);
+
+impl Half {
+    fn make(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<Half> {
+        stand_in_full(path)?;
+        // (A name of its own: two threads can write the same file. A short one: the file's can be as long as names can be.)
+        let half = Half(half_name(path));
+        write(&half.0).map(|()| half)
     }
-    done
+
+    /// All of it is on the drive.
+    pub fn synced(path: &Path, bytes: &[u8]) -> std::io::Result<Half> {
+        Half::make(path, |tmp| std::fs::File::create(tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())))
+    }
+
+    /// More for its end.
+    pub fn add(&self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&self.0)?;
+        f.write_all(bytes).and_then(|()| f.sync_all())
+    }
+
+    pub fn place(&self, path: &Path) -> std::io::Result<()> {
+        let _only = Placing::start(path);
+        std::fs::rename(&self.0, path)
+    }
+}
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub fn is_full(folder: &Path) -> String {
