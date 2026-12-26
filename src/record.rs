@@ -174,7 +174,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             camera: camera.clone(),
             #[cfg(windows)]
             hdr: s.hdr_mode,
-            gif_dither: s.gif_dither != "none",
+            gif_dither: !s.plain_gifs(),
             exact: exact.clone(),
             highlight: s.record_highlight,
             #[cfg(windows)]

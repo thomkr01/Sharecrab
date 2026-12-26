@@ -118,6 +118,8 @@ pub struct Edit {
     pub parts: Vec<(i64, i64, u32)>,
     /// How loud each sound track is (1 = as it is, which is also what a track not named here gets).
     pub volumes: Vec<f32>,
+    /// For a GIF: only its own colours (`Settings::plain_gifs`).
+    pub plain_colours: bool,
     /// How far it is, and whether it's to stop.
     pub look: Look,
 }

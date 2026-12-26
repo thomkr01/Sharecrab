@@ -183,7 +183,7 @@ pub(super) fn video_trim(job: &Job, out: &mut Outcome) -> Result<(), String> {
 pub(super) fn video_gif(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let Choices { from, to: end, fps, w, .. } = job.with;
     let secs = if end > from { end - from } else { 0.0 };
-    let edit = crate::mf::Edit { look: job.look.clone(), ..Default::default() };
+    let edit = crate::mf::Edit { look: job.look.clone(), plain_colours: job.with.plain_colours, ..Default::default() };
     job.make_one(out, &job.look, |first, to| crate::vidtools::to_gif(first, to, from, secs, fps, w, &edit))
 }
 
@@ -231,6 +231,6 @@ pub(super) fn background(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn video_convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let c = &job.with;
-    let o = crate::convert::Options { format: c.video_format(), quality: c.vquality, width: c.vwidth, start: c.from, end: c.to, fps: c.fps, sound: c.sound, ffmpeg: c.ffmpeg.clone() };
+    let o = crate::convert::Options { format: c.video_format(), quality: c.vquality, width: c.vwidth, start: c.from, end: c.to, fps: c.fps, sound: c.sound, ffmpeg: c.ffmpeg.clone(), plain_colours: c.plain_colours };
     job.make_one(out, &job.look, |first, to| crate::convert::convert(first, to, &o, &job.look))
 }

@@ -129,6 +129,7 @@ impl Viewer {
             crop: edit.list.crop(),
             parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
             volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),
+            plain_colours: crate::settings::Settings::kept_plain_gifs(),
             look: Default::default(),
         };
         edit.saving = true;

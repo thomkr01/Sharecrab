@@ -51,6 +51,8 @@ pub(super) struct Choices {
     pub vwidth: u32,
     pub sound: bool,
     pub ffmpeg: Option<PathBuf>,
+    /// For GIFs, as chosen in Settings.
+    pub plain_colours: bool,
 }
 
 impl Default for Choices {
@@ -83,6 +85,7 @@ impl Default for Choices {
             vwidth: 0,
             sound: true,
             ffmpeg: None,
+            plain_colours: false,
         }
     }
 }
@@ -203,7 +206,8 @@ pub(super) fn part(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Div 
     span(wrap(), &page.with, cx)
 }
 
-pub(super) fn gif(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Div {
+pub(super) fn gif(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div {
+    page.with.plain_colours = s.plain_gifs();
     let c = &page.with;
     span(wrap(), c, cx).child(text("Frames a second")).child(rate(c, 50.0, cx)).child(text("Width (0 = as it is)")).child(whole("width", c.w, 0.0..=4000.0, cx, |c| &mut c.w))
 }
@@ -240,6 +244,7 @@ pub(super) fn model(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div
 pub(super) fn video(page: &mut ToolPage, s: &Settings, wake: &Wake, cx: &Context<App>) -> Vec<Div> {
     use crate::convert::QUALITY;
     let c = &mut page.with;
+    c.plain_colours = s.plain_gifs();
     let f = c.video_format();
     if f == Format::Av1 {
         // (Also when the graphics card makes it: it may refuse this video.)

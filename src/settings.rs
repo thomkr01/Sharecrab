@@ -968,6 +968,16 @@ impl Settings {
         Self::read(&Self::path()).map(|(s, _)| s.editor_format).unwrap_or_default()
     }
 
+    /// GIFs get only their own 255 colours, without a pattern that mixes them.
+    pub fn plain_gifs(&self) -> bool {
+        self.gif_dither == "none"
+    }
+
+    /// The same for the viewer.
+    pub fn kept_plain_gifs() -> bool {
+        Self::read(&Self::path()).is_some_and(|(s, _)| s.plain_gifs())
+    }
+
     /// From the viewer, where no Sharecrab runs that writes the settings it holds.
     pub fn keep_editor_format(name: &str) {
         let mut s = Self::read_aloud(&Self::path()).map(|(s, _)| s).unwrap_or_default();

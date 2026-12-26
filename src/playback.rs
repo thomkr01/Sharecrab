@@ -993,7 +993,7 @@ pub(crate) mod tests {
                 let narrow = size.0 / 4 * 2;
                 for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
                     let to = made(ext);
-                    convert::convert(&file, &to, &convert::Options { format, quality: 3, width: narrow, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
+                    convert::convert(&file, &to, &convert::Options { format, quality: 3, width: narrow, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap();
                     if ext == "gif" {
                         let mut img = image::open(&to).unwrap().into_rgba8();
                         img.pixels_mut().for_each(|p| p.0.swap(0, 2));
@@ -1010,7 +1010,7 @@ pub(crate) mod tests {
                     let (from, to) = (temp("stored"), made("mp4"));
                     std::fs::copy(&file, &from).unwrap();
                     mark(&from, 0);
-                    convert::convert(&from, &to, &convert::Options { format: convert::Format::H265, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
+                    convert::convert(&from, &to, &convert::Options { format: convert::Format::H265, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap();
                     std::fs::remove_file(&from).unwrap();
                     mark(&to, turn);
                     shown("H.265", &to, &View::default(), size, true);
@@ -1069,7 +1069,7 @@ pub(crate) mod tests {
         without_a_card("played", &file);
         for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
             let to = file.with_extension(format!("made.{ext}"));
-            convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
+            convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap();
             if ext == "gif" {
                 let mut img = image::open(&to).unwrap().into_rgba8();
                 img.pixels_mut().for_each(|p| p.0.swap(0, 2));
@@ -1546,7 +1546,7 @@ pub(crate) mod tests {
                 let (from, to, (tell, told)) = (mkv.clone(), temp("behind-made"), std::sync::mpsc::channel());
                 let made = to.clone();
                 std::thread::spawn(move || {
-                    let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None };
+                    let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None, plain_colours: false };
                     let _ = tell.send(if copied { crate::vidtools::trim(&from, &to, 0., 0.) } else { crate::convert::convert(&from, &to, &o, &Default::default()) });
                 });
                 let what = format!("{many} {later} {sound} {more} copied {copied}");
@@ -1582,7 +1582,7 @@ pub(crate) mod tests {
             for copied in [true, false] {
                 let made = temp("begins-made");
                 let start = if copied { 2. } else { 0. };
-                let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None };
+                let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None, plain_colours: false };
                 if copied { crate::vidtools::trim(&mkv, &made, start, 0.) } else { crate::convert::convert(&mkv, &made, &o, &Default::default()) }.unwrap();
                 let (all, begin) = (stored(&made, &[]), later.max((start * 1000.) as i64));
                 let sound = &all[1].packets;

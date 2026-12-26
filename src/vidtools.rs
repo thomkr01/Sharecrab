@@ -162,7 +162,7 @@ pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f6
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
     rec.look = edit.look.clone();
     match format {
-        Format::Gif => rec.finish(to, end, true)?,
+        Format::Gif => rec.finish(to, end, !edit.plain_colours)?,
         Format::WebP => rec.finish_exact(to, end, &Default::default())?,
         _ => rec.finish_apng(to, end)?,
     };
@@ -464,7 +464,7 @@ mod tests {
         for (end, length) in [(0., 2.6), (2.6, 2.2)] {
             for format in [Format::Gif, Format::WebP, Format::Apng] {
                 let to = dir.join(format!("made.{}", format.ext()));
-                crate::convert::convert(&src, &to, &crate::convert::Options { format, quality: 2, width: 0, start: 0.4, end, fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
+                crate::convert::convert(&src, &to, &crate::convert::Options { format, quality: 2, width: 0, start: 0.4, end, fps: 10., sound: false, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap();
                 let file = std::io::BufReader::new(std::fs::File::open(&to).unwrap());
                 let frames = match format {
                     Format::Gif => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
@@ -482,6 +482,40 @@ mod tests {
                 assert!((all - length).abs() < 0.02 && seen[0].0.abs_diff(40) <= 8 && (seen[0].1 - 0.6).abs() < 0.02, "{end} {}: {all} {seen:?}", format.ext());
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A GIF of a video has the fine pattern that mixes colours only when it's wanted, however it's made.
+    #[test]
+    fn a_gif_keeps_to_the_setting() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-plain-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("soft").with_extension(crate::movie::RECORDED);
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 640, 240, 2, 8000, 0).unwrap();
+            // Many soft colours, the same in all rows of a stripe.
+            let picture: Vec<u8> = (0..640 * 240).flat_map(|p| [(p % 640 * 2 / 5) as u8, (p / 640 / 20 * 20) as u8, 255 - (p % 640 / 3) as u8, 255]).collect();
+            for n in 0..3 {
+                wr.write(&picture, n * 10_000_000, 10_000_000).unwrap();
+            }
+            wr.finish().unwrap();
+        }
+        // Pixels unlike the one above.
+        let pattern = |file: &Path| {
+            let img = image::open(file).unwrap().to_rgb8();
+            img.enumerate_pixels().filter(|(x, y, p)| (5..15).contains(&(y % 20)) && img.get_pixel(*x, y - 1) != *p).count()
+        };
+        let made = |plain_colours: bool| {
+            let to = dir.join("made.gif");
+            let ways: [&dyn Fn() -> Result<String, String>; 2] = [
+                &|| to_gif(&src, &to, 0., 1., 10., 0, &mf::Edit { plain_colours, ..Default::default() }),
+                &|| crate::convert::convert(&src, &to, &crate::convert::Options { format: Format::Gif, quality: 2, width: 0, start: 0., end: 1., fps: 10., sound: false, ffmpeg: None, plain_colours }, &Default::default()),
+            ];
+            ways.map(|way| way().map(|_| pattern(&to)).unwrap())
+        };
+        let (mixed, plain) = (made(false), made(true));
+        assert!(mixed.iter().zip(&plain).all(|(mixed, plain)| *mixed > 50 && *mixed > 4 * plain), "{mixed:?} {plain:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

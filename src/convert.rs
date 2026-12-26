@@ -180,6 +180,8 @@ pub struct Options {
     pub fps: f64,
     pub sound: bool,
     pub ffmpeg: Option<PathBuf>,
+    /// For a GIF: only its own colours (`Settings::plain_gifs`).
+    pub plain_colours: bool,
 }
 
 /// Convert `from` into `to`, a new file; says what was made.
@@ -197,7 +199,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         Format::Av1 => with_ffmpeg(from, to, o, look),
         Format::Gif | Format::WebP | Format::Apng => {
             let secs = if o.end > o.start { o.end - o.start } else { 0.0 };
-            let edit = mf::Edit { look: look.clone(), ..Default::default() };
+            let edit = mf::Edit { look: look.clone(), plain_colours: o.plain_colours, ..Default::default() };
             crate::vidtools::to_animation(from, to, o.format, o.start, secs, o.fps.clamp(1.0, 60.0), o.width, &edit).map(|made| made + ", no sound.")
         }
     }
@@ -443,7 +445,7 @@ mod tests {
             // (To the end of the file the white one is there, for as long as it was to stay.)
             for (start, end, many, long) in [(1.0, 2.2, 3, 1.2), (1.0, 1.7, 2, 0.7), (1.0, 0.0, 4, 2.0), (1.0, 9.0, 4, 2.0)] {
                 let to = dir.join(format!("{f:?} {end}.{}", f.ext()));
-                let o = Options { format: f, quality: 1, width: 0, start, end, fps: 10.0, sound: false, ffmpeg: None };
+                let o = Options { format: f, quality: 1, width: 0, start, end, fps: 10.0, sound: false, ffmpeg: None, plain_colours: false };
                 let said = convert(&src, &to, &o, &Default::default()).unwrap();
                 assert!(said.contains(&format!(" {long:.1} s")), "{f:?} to {end}: {said}");
                 let mut light = Vec::new();
@@ -466,7 +468,7 @@ mod tests {
         crate::rec_native::encode_still(&image::RgbaImage::from_pixel(640, 360, image::Rgba([30, 200, 20, 255])), &src, 4.0, 30, 4000).unwrap();
         for format in [Format::USUAL, Format::Vp9] {
             let to = dir.join(format!("made.{}", format.ext()));
-            let o = Options { format, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None };
+            let o = Options { format, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None, plain_colours: false };
             let said = convert(&src, &to, &o, &Default::default()).unwrap();
             let kbps: f64 = said.split(" kbps").next().unwrap().rsplit(' ').next().unwrap().parse().unwrap();
             let real = std::fs::metadata(&to).unwrap().len() as f64 * 8. / 1000. / 4.;
@@ -482,7 +484,7 @@ mod tests {
             wr.finish().unwrap();
         }
         let to = dir.join("sound").with_extension(Format::USUAL.ext());
-        let o = Options { format: Format::USUAL, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None };
+        let o = Options { format: Format::USUAL, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None, plain_colours: false };
         let said = convert(&src, &to, &o, &Default::default()).unwrap();
         assert!(said.contains(" 4.0 s"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -516,7 +518,7 @@ mod tests {
                 continue;
             }
             let to = dir.join(format!("out {:?}.{}", f, f.ext()));
-            let o = Options { format: f, quality: 1, width: 160, start: 0.5, end: 1.5, fps: 10.0, sound: true, ffmpeg: ff.clone() };
+            let o = Options { format: f, quality: 1, width: 160, start: 0.5, end: 1.5, fps: 10.0, sound: true, ffmpeg: ff.clone(), plain_colours: false };
             let said = convert(&src, &to, &o, &Default::default()).unwrap_or_else(|e| panic!("{f:?}: {e}"));
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");

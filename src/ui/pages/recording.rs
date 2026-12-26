@@ -192,6 +192,6 @@ pub(super) fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     });
     div()
         .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))
-        .child(toggle(cx, "gif-dither", "\u{E71E}", "Dithering", "Mixes the colours between a GIF's 256 with a fine pattern.", s.gif_dither != "none", |s, v| s.gif_dither = if v { Settings::default().gif_dither } else { "none".into() }))
+        .child(toggle(cx, "gif-dither", "\u{E71E}", "Dithering", "Mixes the colours between a GIF's 256 with a fine pattern.", !s.plain_gifs(), |s, v| s.gif_dither = if v { Settings::default().gif_dither } else { "none".into() }))
         .child(card("\u{E72C}", "Reset recording options", "The kind of video, frame rates, quality and GIF settings back to how they started.", btn("Reset").click(move |w, cx| reset((), w, cx))))
 }
