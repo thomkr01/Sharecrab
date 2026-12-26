@@ -1,7 +1,7 @@
 //! What a Linux desktop calls things.
 
 /// Where deleted files go.
-pub const BIN: &str = "the trash";
+pub const BIN: &str = "the Trash";
 /// The key with the system's sign.
 pub const SUPER: &str = "Super";
 pub const STARTS: &str = "Start when you sign in";

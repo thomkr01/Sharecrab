@@ -167,6 +167,18 @@ fn what_depends_on_the_desktop_is_named_once() {
     assert!(unused.is_empty(), "nothing is shown by these names: {unused:?}");
 }
 
+/// Windows has a Recycle Bin and Linux desktops have the Trash: texts take the name from `words::BIN`.
+#[test]
+fn the_bin_has_one_name() {
+    let typed = |code: &str| texts_in(code).into_iter().map(|(_, text)| text).filter(|text| {
+        let text = format!(" {} ", text.to_lowercase().replace(['.', ',', '?', ':'], " "));
+        ["recycle bin ", " the bin ", " trash "].iter().any(|name| text.contains(name))
+    }).collect::<Vec<_>>();
+    let found: Vec<_> = every_source().into_iter().filter(|(file, _)| !["words.rs", "sys/parity.rs", "rules/calls.rs"].iter().any(|of| file.ends_with(of))).flat_map(|(file, text)| typed(&text).into_iter().map(move |t| format!("{file}: {t}"))).collect();
+    assert!(found.is_empty(), "use words::BIN in these: {found:?}");
+    assert_eq!(typed(r#"say("It goes to the trash."); say("Not in the Recycle Bin, or the bin?"); say("binary")"#).len(), 2);
+}
+
 #[test]
 fn code_for_one_system_has_a_reason() {
     let shared = |name: &str| !["sys/", "os/", "mf/", "crates/"].iter().any(|of| name.starts_with(of));

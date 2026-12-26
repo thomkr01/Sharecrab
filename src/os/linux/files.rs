@@ -1,6 +1,7 @@
 //! What Sharecrab needs of files beyond the standard library.
 
 use crate::os::Kept;
+use super::words::BIN;
 use std::ffi::CString;
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
 use std::io;
@@ -347,7 +348,7 @@ pub fn recycle(paths: &[&Path], _owner: isize) -> Result<(), Kept> {
     let (mut left, mut why) = (Vec::new(), String::new());
     for path in paths {
         if let Err(e) = sharecrab_linux::trash::put(path) {
-            super::log(&format!("The bin didn't take a file: {e:#}"));
+            super::log(&format!("A file didn't go to {BIN}: {e:#}"));
             left.push(path);
             why = format!("{e:#}");
         }
@@ -361,12 +362,12 @@ pub fn recycle(paths: &[&Path], _owner: isize) -> Result<(), Kept> {
     let sure = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Delete for good?")
-        .set_description(format!("{name} can't go to the bin. Delete {it} for good?"))
+        .set_description(format!("{name} can't go to {BIN}. Delete {it} for good?"))
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
     // (A desktop without a program for questions: nobody saw it.)
     if sure == rfd::MessageDialogResult::Cancel {
-        return Err(Kept { says: format!("{name} can't go to the bin, and this desktop couldn't ask whether to delete {it} for good."), why });
+        return Err(Kept { says: format!("{name} can't go to {BIN}, and this desktop couldn't ask whether to delete {it} for good."), why });
     }
     let mut kept = Ok(());
     if sure == rfd::MessageDialogResult::Yes {
