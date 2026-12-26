@@ -36,7 +36,7 @@ pub fn has_room(from: &Path, to: &Path, part: f64, most: Option<u64>) -> Result<
     // needs more after all still says it when the drive is full: better than to refuse what would fit.)
     let own = (std::fs::metadata(from).map_or(0, |m| m.len()) as f64 * part.clamp(0., 1.)) as u64;
     let bytes = most.map_or(own, |most| most.min(own));
-    [to, from].iter().filter_map(|f| f.parent()).try_for_each(|folder| crate::tasks::has_room(folder, bytes))
+    [to, from].iter().filter_map(|f| f.parent()).try_for_each(|folder| crate::savefile::has_room(folder, bytes))
 }
 
 /// Keep `start`..`end` seconds of a video (0 = to the end).

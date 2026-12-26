@@ -585,13 +585,13 @@ impl Kept {
     /// `Settings`: the version from before may write them another way.)
     pub fn put_back(self, setup: &Path) {
         if let Some(b) = self.release {
-            let _ = crate::tasks::write_whole(&release_file(), &b);
+            let _ = crate::savefile::write_whole(&release_file(), &b);
         }
         let Some(mut s) = self.settings.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|s| s.is_object()) else { return };
         s["update_failed"] = release_of_setup(setup).unwrap_or_else(|| crate::VERSION.into()).into();
         s["update_installed"] = serde_json::Value::Null;
         if let Ok(text) = serde_json::to_vec_pretty(&s) {
-            let _ = crate::tasks::write_whole(&settings_file(), &text);
+            let _ = crate::savefile::write_whole(&settings_file(), &text);
         }
     }
 }

@@ -324,7 +324,7 @@ impl App {
             Ok("not-saved") => {
                 let folder = PathBuf::from(r"D:\Screenshots");
                 let img = crate::testimage::make();
-                app.waiting = Some(Waiting { full: true, says: tasks::is_full(&folder), folder, captures: vec![(img.clone().into(), as_it_is("Region")), (img.into(), as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
+                app.waiting = Some(Waiting { full: true, says: crate::savefile::is_full(&folder), folder, captures: vec![(img.clone().into(), as_it_is("Region")), (img.into(), as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
             }
             Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
             Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),

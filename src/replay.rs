@@ -720,7 +720,7 @@ fn make(clip: Clip, to: &Path, others: &[PathBuf]) -> Result<PathBuf, String> {
     let needed = bytes(&clip.parts) as u64 * 2 + clip.sound.len() as u64;
     let folder = std::iter::once(own)
         .chain(others.iter().map(|o| o.as_path()))
-        .find(|f| crate::tasks::takes(f, needed))
+        .find(|f| crate::savefile::takes(f, needed))
         .ok_or_else(|| format!("{NO_ROOM} {}.", own.display()))?;
     let done = write_in(clip, folder, to.file_stem().unwrap_or_default());
     clean(folder);

@@ -2,7 +2,7 @@
 
 use crate::locks::Mutex;
 use crate::sys::files;
-use crate::tasks::{when_free, SHORT_WAIT};
+use crate::savefile::{when_free, SHORT_WAIT};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -261,7 +261,7 @@ pub fn leave() -> bool {
 fn leave_beside(p: &Path, kept: &[Change]) -> bool {
     let lines: String = kept.iter().filter_map(|c| if let Change::Lines(l) = c { Some(l.as_str()) } else { None }).collect();
     let all = kept.iter().all(|c| matches!(c, Change::Lines(_)));
-    (lines.is_empty() || crate::tasks::write_whole(&p.with_extension("left"), lines.as_bytes()).is_ok()) && all
+    (lines.is_empty() || crate::savefile::write_whole(&p.with_extension("left"), lines.as_bytes()).is_ok()) && all
 }
 
 /// What `leave` left, at a start.
@@ -312,7 +312,7 @@ pub fn append(item: &Item) -> bool {
 /// The items as they are now, all of them or none, on the disk before this returns.
 pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
     let lines = items.iter().map(|i| serde_json::to_string(i).map(|l| l + "\n")).collect::<Result<String, _>>()?;
-    crate::tasks::stand_in_full(p)?;
+    crate::savefile::stand_in_full(p)?;
     let mut kept = kept();
     if p == path() {
         write_kept(p, &mut kept)?;
@@ -345,7 +345,7 @@ fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]
 
 /// All of a history file new.
 fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
-    put_when_free(p, || crate::tasks::write_whole(p, text.as_bytes()))
+    put_when_free(p, || crate::savefile::write_whole(p, text.as_bytes()))
 }
 
 /// `write` puts a new file in the place of `p`.
@@ -636,7 +636,7 @@ mod tests {
             let mut tries = 0;
             put_when_free(&p, || {
                 tries += 1;
-                if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::tasks::write_whole(&p, line(8).as_bytes()) }
+                if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::savefile::write_whole(&p, line(8).as_bytes()) }
             })
             .unwrap();
             assert_eq!((tries, ids()), (2, vec![8]));

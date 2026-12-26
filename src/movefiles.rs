@@ -7,7 +7,8 @@
 use crate::history::Item;
 use crate::locks::Mutex;
 use crate::os::files::{self, one_drive, one_name, rename, taken, used, PER_SECOND};
-use crate::tasks::{when_free, InUse};
+use crate::tasks::InUse;
+use crate::savefile::when_free;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -139,7 +140,7 @@ impl Report {
             Some(Early::Quit) => return None,
             None => String::new(),
             Some(Early::Stopped) => return Some((format!("Stopped. {n} moved, the others stay in the old folder."), false)),
-            Some(Early::Full(f)) => format!("{} {n} moved, the others stay in the old folder.", crate::tasks::is_full(f)),
+            Some(Early::Full(f)) => format!("{} {n} moved, the others stay in the old folder.", crate::savefile::is_full(f)),
             Some(Early::Gone(f)) => format!("The drive of {} is gone. {n} moved, the others follow when Sharecrab starts with the drive there.", f.display()),
             Some(Early::Unwritten(e)) => format!("{n} moved. The others follow at the next start: {e}"),
         };
@@ -235,8 +236,8 @@ pub fn look_over(files: &[PathBuf], to: &Path) -> Found {
     // (On one drive nothing is copied. Files lie in few folders: each is asked about once.)
     let mut near = std::collections::HashMap::new();
     let copied: Vec<u64> = there.iter().filter(|(f, _)| !*near.entry(f.parent()).or_insert_with(|| one_drive(f, to))).map(|(_, size)| *size).collect();
-    let needed = copied.iter().sum::<u64>() + crate::tasks::LEAST_ROOM;
-    let too_little = if copied.is_empty() { None } else { crate::tasks::room(to).filter(|free| *free < needed).map(|free| (needed, free)) };
+    let needed = copied.iter().sum::<u64>() + crate::savefile::LEAST_ROOM;
+    let too_little = if copied.is_empty() { None } else { crate::savefile::room(to).filter(|free| *free < needed).map(|free| (needed, free)) };
     Found { files: there.len(), bytes: there.iter().map(|(_, size)| size).sum(), too_little }
 }
 
@@ -256,7 +257,7 @@ fn write_record(data: &Path, r: &Record) -> io::Result<()> {
 fn write_record_within(wait: Duration, data: &Path, r: &Record) -> io::Result<()> {
     let (file, new) = (record_file(data), data.join("moving.json.tmp"));
     let write = || {
-        crate::tasks::stand_in_full(data)?;
+        crate::savefile::stand_in_full(data)?;
         let mut f = when_free(wait, files::used_or_refused, || std::fs::File::create(&new))?;
         f.write_all(&serde_json::to_vec(r)?)?;
         f.sync_all()?;
@@ -275,7 +276,7 @@ fn read_record(data: &Path) -> Option<Record> {
 pub fn was_told(data: &Path) -> bool {
     let Some(r) = read_record(data) else { return false };
     if !r.told {
-        let _ = write_record_within(crate::tasks::SHORT_WAIT, data, &Record { told: true, ..r });
+        let _ = write_record_within(crate::savefile::SHORT_WAIT, data, &Record { told: true, ..r });
         return false;
     }
     true
@@ -693,7 +694,7 @@ impl Mover {
             Err(e) => return Unread(e),
         };
         let write = |from: &mut std::fs::File| -> Result<(), Copied> {
-            crate::tasks::stand_in_full(part).map_err(Refused)?;
+            crate::savefile::stand_in_full(part).map_err(Refused)?;
             let mut to = files::create_alone(part).map_err(Refused)?;
             let mut piece = vec![0; PIECE];
             loop {

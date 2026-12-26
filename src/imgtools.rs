@@ -94,7 +94,7 @@ pub fn make_beside<T>(src: &Path, what: &str, ext: &str, look: &crate::movie::Lo
     // (A file on another drive can't be renamed to it. It's copied under this name first.)
     let near = src.with_file_name(made.with_extension("tmp").file_name().unwrap_or_default());
     let place = |file: &Path| {
-        let _only = crate::tasks::Placing::start(src);
+        let _only = crate::os::files::Placing::start(src);
         let to = beside(src, what, ext);
         std::fs::rename(file, &to).map(|()| to)
     };
@@ -285,7 +285,7 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
             c.into_inner()
         }
     };
-    crate::tasks::write_whole(path, &bytes).map_err(|e| e.to_string())
+    crate::savefile::write_whole(path, &bytes).map_err(|e| e.to_string())
 }
 
 fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
@@ -601,7 +601,7 @@ pub fn strip(path: &Path) -> Result<PathBuf, String> {
         _ => return Err(format!("only {} files", STRIPPED.join(", "))),
     };
     let out = beside(path, "no metadata", ext);
-    crate::tasks::write_whole(&out, &clean.ok_or("the picture is damaged")?).map_err(|e| e.to_string())?;
+    crate::savefile::write_whole(&out, &clean.ok_or("the picture is damaged")?).map_err(|e| e.to_string())?;
     Ok(out)
 }
 

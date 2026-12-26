@@ -4,7 +4,7 @@
 //! history in one backup file for another PC.
 
 use crate::sys::files;
-use crate::tasks::{read_at_most, when_free, SHORT_WAIT};
+use crate::savefile::{read_at_most, when_free, SHORT_WAIT};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -53,7 +53,7 @@ pub fn before_save(file: &Path, keep: Option<usize>) {
     let _ = std::fs::create_dir_all(&d);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (Whole or not at all: on a full drive the copy from before stays.)
-    let copy = |to: &Path| std::fs::read(file).and_then(|bytes| crate::tasks::write_whole(to, &bytes));
+    let copy = |to: &Path| std::fs::read(file).and_then(|bytes| crate::savefile::write_whole(to, &bytes));
     let _ = copy(&d.join(&name));
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = file.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -130,7 +130,7 @@ fn export_from(settings: &Path, history: Option<&Path>, to: &Path) -> Result<Str
     }
     let made = zip.finish().map_err(|e| e.to_string())?.into_inner();
     // (An older backup of that name stays until this one is whole.)
-    crate::tasks::write_whole(to, &made).map_err(|e| e.to_string())?;
+    crate::savefile::write_whole(to, &made).map_err(|e| e.to_string())?;
     Ok(parts.join(" and "))
 }
 

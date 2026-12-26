@@ -91,7 +91,7 @@ impl App {
                 w.map(|w| (w.folder.clone(), if w.files.is_empty() { w.size } else { 0 }, !w.captures.is_empty()))
             });
             let Ok(Some((folder, size, other))) = asked else { break };
-            let look = move || tasks::takes(&folder, size) || other && tasks::other_folders().iter().any(|f| tasks::takes(f, size));
+            let look = move || crate::savefile::takes(&folder, size) || other && tasks::other_folders().iter().any(|f| crate::savefile::takes(f, size));
             let room = faults::background(cx.background_executor(), Code::Folder, look).await == Some(true);
             if room && this.update(cx, |app, cx| app.save_waiting(cx)).is_err() {
                 break;

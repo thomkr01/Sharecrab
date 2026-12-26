@@ -21,7 +21,7 @@ const LONGER: &[(&str, usize)] = &[
     ("sys/linux/native.rs", 950),
     ("sys/windows/install.rs", 1600),
     ("sys/windows/native.rs", 3000),
-    ("tasks.rs", 1200),
+    ("tasks.rs", 1100),
     ("vidtools.rs", 850),
 ];
 

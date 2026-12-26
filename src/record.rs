@@ -34,7 +34,7 @@ pub struct Recording {
 /// The drive with the temporary files takes no more of a GIF. (Only that file goes there, and it's removed at the end:
 /// it may use more of the drive than what is kept.)
 fn no_room_to_work() -> bool {
-    crate::tasks::room(&crate::sys::files::working_folder()).is_some_and(|free| free < 20 << 20)
+    crate::savefile::room(&crate::sys::files::working_folder()).is_some_and(|free| free < 20 << 20)
 }
 
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
@@ -46,10 +46,10 @@ fn watch_room(target: &Path, stored: Option<Arc<AtomicU64>>) -> Arc<OnceLock<&'s
     faults::spawn(Code::Record, move || {
         let Some(folder) = target.parent() else { return };
         // (As much is kept free in the file as on the drive.)
-        let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::tasks::LEAST_ROOM);
+        let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::savefile::LEAST_ROOM);
         while let Some(full) = seen.upgrade() {
             let later = stored.as_ref().map_or(0, |s| crate::gifrec::needs(s.load(Ordering::Relaxed)));
-            let why = if crate::tasks::room(folder).is_some_and(|free| free < crate::tasks::LEAST_ROOM + later) {
+            let why = if crate::savefile::room(folder).is_some_and(|free| free < crate::savefile::LEAST_ROOM + later) {
                 Some("the drive is almost full")
             } else if stored.is_some() && no_room_to_work() {
                 Some("the drive with the temporary files is almost full")
@@ -113,8 +113,8 @@ pub fn no_start(shared: &Shared, why: String) {
         return;
     }
     let folder = shared.settings().screenshots_root();
-    if crate::tasks::nearly_full(&folder) {
-        let says = format!("{} There's no room for a recording.", crate::tasks::is_full(&folder));
+    if crate::savefile::nearly_full(&folder) {
+        let says = format!("{} There's no room for a recording.", crate::savefile::is_full(&folder));
         shared.send(Event::NotSaved(Box::new(NotSaved { full: true, says, folder, held: Held::Nothing })));
     } else if why == GONE || why == NO_ROOM_TO_WORK {
         shared.send(Event::Failed(why));
@@ -132,7 +132,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         return Err(GONE.into());
     }
     let s = shared.settings();
-    if crate::tasks::nearly_full(&s.screenshots_root()) {
+    if crate::savefile::nearly_full(&s.screenshots_root()) {
         return Err("There's no room for a recording.".into());
     }
     if gif && no_room_to_work() {
@@ -321,8 +321,8 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             shared.send(Event::Status("Making the GIF\u{2026}".into()));
         }
         // A full drive is the reason for whatever went wrong.
-        let folder = rec.target.parent().is_some_and(crate::tasks::nearly_full).then(|| crate::tasks::chosen_folder(&rec.target, &shared.settings()));
-        let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::tasks::is_full(folder)), held }));
+        let folder = rec.target.parent().is_some_and(crate::savefile::nearly_full).then(|| crate::tasks::chosen_folder(&rec.target, &shared.settings()));
+        let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::savefile::is_full(folder)), held }));
         // Nothing that can be played: "Discard" takes away what there is.
         let failed = |why: String, then: &str| match &folder {
             Some(folder) => shared.send(no_room(folder, then, Held::Recording { files: vec![(rec.target.clone(), None)], rest: Box::new(|| {}) })),

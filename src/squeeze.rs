@@ -77,7 +77,7 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
     let placed = made.is_ok() && {
         // Edited, renamed or replaced meanwhile? Then it's left alone: what was redacted may not come
         // back. Nor can that happen between this look and the rename.
-        let _only = crate::tasks::Placing::start(path);
+        let _only = crate::os::files::Placing::start(path);
         let same = std::fs::read(path).is_ok_and(|now| now == png);
         checked();
         same && std::fs::rename(&tmp, path).is_ok()
@@ -125,7 +125,7 @@ mod tests {
         let mut editor = None;
         squeeze_file(&p, || {
             let p = p.clone();
-            editor = Some(std::thread::spawn(move || crate::tasks::write_whole(&p, b"redacted").unwrap()));
+            editor = Some(std::thread::spawn(move || crate::savefile::write_whole(&p, b"redacted").unwrap()));
             std::thread::sleep(Duration::from_millis(300));
         });
         editor.unwrap().join().unwrap();

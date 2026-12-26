@@ -44,14 +44,14 @@ fn all(data: &Path) -> impl Iterator<Item = (PathBuf, Kept)> {
 }
 
 fn write(file: &Path, kept: &Kept) -> std::io::Result<()> {
-    crate::tasks::write_whole(file, &serde_json::to_vec(kept)?)
+    crate::savefile::write_whole(file, &serde_json::to_vec(kept)?)
 }
 
 /// (Only that is written new: a newer Sharecrab can have kept more in it.)
 fn tell(file: &Path) -> std::io::Result<()> {
     let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
     kept["told"] = true.into();
-    crate::tasks::write_whole(file, &serde_json::to_vec(&kept)?)
+    crate::savefile::write_whole(file, &serde_json::to_vec(&kept)?)
 }
 
 pub fn keep(data: &Path, video: &Path, cuts: &State) {

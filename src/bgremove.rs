@@ -15,13 +15,13 @@ pub fn model_dir() -> std::path::PathBuf {
 /// Fetch the small model into Sharecrab's Models folder.
 pub fn download_small() -> Result<std::path::PathBuf, String> {
     let mut r = crate::cloud::get(crate::cloud::agent(), SMALL_MODEL, &[]).map_err(|e| e.to_string())?;
-    let data = crate::tasks::read_at_most(r.body_mut().as_reader(), 64 << 20).map_err(|e| e.to_string())?;
+    let data = crate::savefile::read_at_most(r.body_mut().as_reader(), 64 << 20).map_err(|e| e.to_string())?;
     if data.len() < 1_000_000 {
         return Err("the download was too small to be the model".into());
     }
     std::fs::create_dir_all(model_dir()).map_err(|e| e.to_string())?;
     let to = model_dir().join("u2netp.onnx");
-    crate::tasks::write_whole(&to, &data).map_err(|e| e.to_string())?;
+    crate::savefile::write_whole(&to, &data).map_err(|e| e.to_string())?;
     Ok(to)
 }
 

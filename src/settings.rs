@@ -801,7 +801,7 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
     if !own.join("settings.json").exists() && temp.join("settings.json").is_file() && std::fs::create_dir_all(&own).is_ok() {
         for name in ["history.jsonl", "settings.json"] {
             if !own.join(name).exists() {
-                let _ = std::fs::read(temp.join(name)).and_then(|bytes| crate::tasks::write_whole(&own.join(name), &bytes));
+                let _ = std::fs::read(temp.join(name)).and_then(|bytes| crate::savefile::write_whole(&own.join(name), &bytes));
             }
         }
     }
@@ -963,7 +963,7 @@ impl Settings {
 
     /// What the settings file itself holds.
     fn kept(path: &Path) -> Kept {
-        let bytes = match crate::tasks::when_free(crate::tasks::SHORT_WAIT, crate::sys::files::used, || std::fs::read(path)) {
+        let bytes = match crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::sys::files::used, || std::fs::read(path)) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing,
             Err(e) => return Kept::Closed(e),
@@ -1360,7 +1360,7 @@ impl Settings {
         if matches!(kept, Kept::Whole(..)) {
             crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
         }
-        crate::backup::check(path, crate::tasks::write_whole(path, text.as_bytes()))
+        crate::backup::check(path, crate::savefile::write_whole(path, text.as_bytes()))
     }
 
     pub fn screenshots_root(&self) -> PathBuf {

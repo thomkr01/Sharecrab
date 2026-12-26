@@ -217,7 +217,7 @@ impl App {
                 ask(
                     cx,
                     move || tasks::ask_where(rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]), "txt"),
-                    |app, f, _| match tasks::write_whole(&f, crate::applog::report(&app.shared.settings()).as_bytes()) {
+                    |app, f, _| match crate::savefile::write_whole(&f, crate::applog::report(&app.shared.settings()).as_bytes()) {
                         Ok(()) => tasks::show_in_folder(&f),
                         Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
                     },

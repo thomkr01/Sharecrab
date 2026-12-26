@@ -124,6 +124,7 @@ mod onscreen;
 mod overlays;
 mod rec_native;
 mod replay;
+mod savefile;
 mod record;
 #[cfg(test)]
 mod rules;

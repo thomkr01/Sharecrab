@@ -142,7 +142,7 @@ pub fn remove(s: &Settings, key: &str) -> Result<(), String> {
 
 /// The custom uploader in a file that somebody made.
 pub fn uploader_file(path: &Path) -> Result<Uploader, String> {
-    let bytes = std::fs::File::open(path).and_then(|f| crate::tasks::read_at_most(f, 1 << 20)).map_err(|e| e.to_string())?;
+    let bytes = std::fs::File::open(path).and_then(|f| crate::savefile::read_at_most(f, 1 << 20)).map_err(|e| e.to_string())?;
     import_sxcu(&String::from_utf8(bytes).map_err(|e| e.to_string())?)
 }
 

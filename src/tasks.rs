@@ -5,9 +5,10 @@ use crate::history::{self, Item, Kind};
 use crate::locks::Mutex;
 use crate::textindex::Index;
 use crate::naming::{self, free_path, NameInfo};
+use crate::savefile::{is_full, read_at_most, write_new, write_whole};
 use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
@@ -763,49 +764,6 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
     free_path(path.parent().unwrap_or(Path::new("")), &name, ext)
 }
 
-pub use crate::sys::files::Placing;
-
-/// How long the window's thread waits for a file; one that nobody waits for can wait longer.
-pub const SHORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Do this with a file, again for so long while `busy` says that another program (a virus scanner, a
-/// sync program) has it.
-pub fn when_free<T>(wait: std::time::Duration, busy: fn(&std::io::Error) -> bool, mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    // (Counted, so that a busy PC doesn't take the tries away.)
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
-    for _ in 0..wait.as_millis() / PAUSE.as_millis() {
-        match what() {
-            Err(e) if busy(&e) => std::thread::sleep(PAUSE),
-            done => return done,
-        }
-    }
-    what()
-}
-
-/// All of a file or an answer from elsewhere, or an error when it holds more than `most` bytes.
-pub fn read_at_most(from: impl Read, most: u64) -> std::io::Result<Vec<u8>> {
-    let mut all = Vec::new();
-    from.take(most + 1).read_to_end(&mut all)?;
-    if all.len() as u64 > most {
-        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("it's bigger than {} MB", most >> 20)));
-    }
-    Ok(all)
-}
-
-/// Write a whole file or nothing: what was there stays until the new one is complete.
-pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // (A name of its own: two threads can write the same file. A short one: the file's can be as long as names can be.)
-    let tmp = path.with_file_name(format!("sharecrab-{:x}.tmp", crate::naming::random_u64()));
-    let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| {
-        let _only = Placing::start(path);
-        std::fs::rename(&tmp, path)
-    });
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
-}
-
 /// Why a file couldn't be saved.
 #[derive(Debug)]
 pub struct Trouble {
@@ -849,10 +807,6 @@ pub fn chosen_folder(file: &Path, s: &Settings) -> PathBuf {
     if file.starts_with(&root) { root } else { file.parent().unwrap_or(file).to_path_buf() }
 }
 
-pub fn is_full(folder: &Path) -> String {
-    format!("The drive of {} is full.", folder.display())
-}
-
 /// What the window says about it, and what it keeps until there's room.
 pub struct NotSaved {
     pub full: bool,
@@ -879,72 +833,6 @@ impl NotSaved {
     pub fn new(t: &Trouble, s: &Settings, then: &str, held: Held) -> Box<Self> {
         Box::new(NotSaved { full: t.full(), folder: t.folder(s), says: format!("{} {then}", t.says(s)).trim_end().to_string(), held })
     }
-}
-
-/// What a recording leaves free: closing its file needs some, and a video that isn't closed can't
-/// be played.
-pub const LEAST_ROOM: u64 = 100 << 20;
-
-/// The bytes free for a file in this folder; None when that can't be told.
-pub fn room(folder: &Path) -> Option<u64> {
-    if stand_in_full(folder).is_err() {
-        return Some(0);
-    }
-    // (A folder that isn't made yet: the one it goes in.)
-    crate::sys::files::room(folder.ancestors().find(|f| f.is_dir())?)
-}
-
-/// There's (almost) no room left on this folder's drive.
-pub fn nearly_full(folder: &Path) -> bool {
-    room(folder).is_some_and(|free| free < LEAST_ROOM)
-}
-
-/// Says it when the drive of this folder has less room than a new file of about so many bytes takes.
-pub fn has_room(folder: &Path, bytes: u64) -> Result<(), String> {
-    let free = room(folder).filter(|free| *free < bytes);
-    let size = |bytes: u64| match bytes as f64 / f64::from(1 << 20) {
-        mb if mb >= 1000. => format!("{:.1} GB", mb / 1024.),
-        mb => format!("{:.0} MB", mb.ceil()),
-    };
-    free.map_or(Ok(()), |free| Err(format!("The drive of {} has no room for this: it takes about {}, and {} is free.", folder.display(), size(bytes), size(free))))
-}
-
-/// This folder can take files of so many bytes now (0: a recording). It's tried with a small one.
-pub fn takes(folder: &Path, bytes: u64) -> bool {
-    let needed = if bytes == 0 { LEAST_ROOM } else { bytes + (1 << 20) };
-    if room(folder).is_some_and(|free| free < needed) || std::fs::create_dir_all(folder).is_err() {
-        return false;
-    }
-    let trial = folder.join(format!("sharecrab-{:x}", naming::random_u64()));
-    let fits = write_whole(&trial, b"room?").is_ok();
-    let _ = std::fs::remove_file(trial);
-    fits
-}
-
-/// For trying it out in the test build: a folder with a file "drive is full" in it takes nothing.
-pub fn stand_in_full(folder: &Path) -> std::io::Result<()> {
-    if cfg!(debug_assertions) && folder.ancestors().any(|f| f.join("drive is full").exists()) {
-        return Err(std::io::ErrorKind::StorageFull.into());
-    }
-    Ok(())
-}
-
-/// Write a new file. When another one took the name in the meantime, a number goes after it.
-fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let base = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
-    // (Empty at first: from here on the name is taken.)
-    while let Err(e) = std::fs::File::create_new(&path) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(e);
-        }
-        path = free_path(path.parent().unwrap_or(Path::new("")), &base, &ext);
-    }
-    if let Err(e) = write_whole(&path, bytes) {
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
-    Ok(path)
 }
 
 /// Save a capture. When its folder can't take it (as on a drive that is gone), the first of
@@ -1458,15 +1346,6 @@ pub fn open_url(url: &str) {
 mod tests {
     use super::*;
 
-    /// A file whose name is as long as names can be is saved too.
-    #[test]
-    fn a_long_name_is_written() {
-        let file = std::env::temp_dir().join("あ".repeat(83) + ".png");
-        write_whole(&file, b"picture").unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"picture");
-        std::fs::remove_file(&file).unwrap();
-    }
-
     #[test]
     fn a_file_is_in_use_until_the_last_is_done() {
         let file = std::env::temp_dir().join("Sharecrab-In-Use.png");
@@ -1585,7 +1464,7 @@ mod tests {
         let (path, wrong) = keep(one.clone(), b"one", &[spare.clone()], false).unwrap();
         assert_eq!(path, spare.join("a.png"));
         assert_eq!(wrong.unwrap().says(&s), is_full(&full));
-        assert!(nearly_full(&full.join("2026-12")) && !nearly_full(&spare));
+        assert!(crate::savefile::nearly_full(&full.join("2026-12")) && !crate::savefile::nearly_full(&spare));
         let e = keep(one.clone(), b"one", &[], false).unwrap_err();
         assert!(e.full() && e.folder(&s) == full && !one.exists());
         std::fs::remove_file(full.join("drive is full")).unwrap();

@@ -93,7 +93,7 @@ pub(super) fn save_picture(img: &image::RgbaImage, path: &Path, jpeg_quality: u8
         img.write_to(&mut bytes, format).map_err(std::io::Error::other)?;
         bytes.into_inner()
     };
-    tasks::write_whole(path, &bytes)?;
+    crate::savefile::write_whole(path, &bytes)?;
     Ok(bytes.len() as u64)
 }
 
