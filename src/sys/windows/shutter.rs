@@ -300,7 +300,9 @@ impl Scene {
             (RECT { left, top, right: left + w, bottom: top + h }, false)
         });
         let holds = RECT { left: on.left - border, top: on.top, right: on.right + border, bottom: on.bottom + border };
-        let window = if full { was } else { around(&holds, &was, &work) };
+        // (Beside others, its unseen borders are outside of the screen.)
+        let room = RECT { left: work.left - border, top: work.top, right: work.right + border, bottom: work.bottom + border };
+        let window = if full { was } else { around(&holds, &was, &room) };
         let seen = if full { work } else { RECT { left: window.left + border, top: window.top, right: window.right - border, bottom: window.bottom - border } };
         let middle = ((seen.left + seen.right) as f32 / 2.0, (seen.top + seen.bottom) as f32 / 2.0);
         // (The card shows the C's picture on whole pixels. A small screen has a smaller card.)

@@ -66,6 +66,13 @@ fn windows_of(exe: &Path, title: &str) -> Vec<HWND> {
         .collect()
 }
 
+/// Where the main window is, hidden by now, if Windows put it beside others: up to version 0.5.0, Sharecrab
+/// notes the place that it had before.
+pub fn main_place(exe: &Path) -> Option<Vec<f32>> {
+    let window = windows_of(exe, crate::APP_NAME).into_iter().find(|h| super::place::side_by_side(*h as isize).is_some())?;
+    super::place::place_of(window as isize)
+}
+
 fn find(exe: &Path, tell: &Sender<Shown>) -> Option<()> {
     let hwnd = windows_of(exe, crate::titlebar::UPDATE_TITLE).into_iter().find(|h| unsafe { IsWindowVisible(*h) } != 0)?;
     let at = place(hwnd)?;

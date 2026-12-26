@@ -1239,7 +1239,7 @@ pub(crate) mod setup {
     };
     use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme, Turn};
     use crate::native::as_card;
-    use crate::sys::updatecard::{go, look, UPDATE_CARD};
+    use crate::sys::updatecard::{go, look, main_place, UPDATE_CARD};
     use crate::sys::shutter::{Running, Shutter, Told, Turned};
     use gpui::{
         div, prelude::*, px, App, Context, Window, WindowOptions,
@@ -2003,7 +2003,7 @@ pub(crate) mod setup {
             set_gradients(settings.gradients);
             let preview = shot.is_some();
             let exe = Places::standard().exe();
-            let was = settings.after_update_window;
+            let was = main_place(&exe).or(settings.after_update_window);
             let looked = (!preview).then(|| look(exe));
             let options = WindowOptions {
                 show: false,
