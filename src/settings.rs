@@ -244,6 +244,8 @@ pub struct Settings {
     /// The image editor's colour picker: recent and favourite colours (red, green, blue, opacity).
     pub editor_recent_colors: Vec<[u8; 4]>,
     pub editor_favorite_colors: Vec<[u8; 4]>,
+    /// The colour and sizes that were chosen last in the image editor. None: not chosen yet.
+    pub editor_style: Option<crate::kinds::EditorStyle>,
     pub screenshots_folder: String,
     pub subfolder_pattern: String,
     pub name_pattern: String,
@@ -579,6 +581,7 @@ impl Default for Settings {
             editor_guides: true,
             editor_recent_colors: Vec::new(),
             editor_favorite_colors: Vec::new(),
+            editor_style: None,
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
             name_pattern: "%pn_%ra{10}".into(),

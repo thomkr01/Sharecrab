@@ -6,6 +6,7 @@ use super::{Does, Drawn, End, On};
 use crate::capture;
 use crate::editor::{Editor, Fit, Outcome, Tool};
 use crate::icons::{geo::*, *};
+use crate::settings::Settings;
 use crate::style::*;
 use crate::tasks::Shared;
 use gpui::{canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, CursorStyle, DispatchPhase, Entity, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window};
@@ -36,7 +37,7 @@ pub struct Frozen {
 impl Frozen {
     pub fn new(mut editor: Editor, area: capture::Rect, on: On, shared: Arc<Shared>, tell: async_channel::Sender<()>, cx: &mut Context<Self>) -> Frozen {
         let (w, h) = on.size;
-        editor.set_choices(&shared.settings());
+        editor.begin_with(&shared.settings());
         let editor = cx.new(|_| editor);
         cx.subscribe(&editor, |f, _, out: &Outcome, cx| f.hear(out, cx)).detach();
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
@@ -61,16 +62,20 @@ impl Frozen {
             // (Only the editor's own bar has that.)
             Outcome::Pin(_) => return,
             Outcome::Close => return self.leave(cx),
-            Outcome::Remember => {
-                let choices = self.editor.read(cx).choices();
-                let kept = self.shared.settings.lock().ok().map(|mut s| {
-                    choices(&mut s);
-                    s.clone()
-                });
-                return kept.iter().for_each(|s| s.save());
-            }
+            Outcome::Remember => return self.keep(self.editor.read(cx).choices()),
+            Outcome::Style(style) => return self.keep(|s| s.editor_style = Some(*style)),
         };
         self.end(Some((picture.clone(), does)), false, cx);
+    }
+
+    /// Puts it into the settings.
+    fn keep(&self, change: impl FnOnce(&mut Settings)) {
+        let kept = self.shared.settings.lock().ok().and_then(|mut s| {
+            let before = s.clone();
+            change(&mut s);
+            (*s != before).then(|| s.clone())
+        });
+        kept.iter().for_each(|s| s.save());
     }
 
     fn end(&mut self, with: Option<(image::RgbaImage, Does)>, leaving: bool, cx: &App) {

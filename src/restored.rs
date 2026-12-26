@@ -291,7 +291,7 @@ mod tests {
         ("stays on this computer: a file, a copy, a window or a message", &[
             "save_image", "copy_image", "copy_file", "copy_file_path", "copy_folder_path", "copy_url", "open_folder", "open_editor", "pin_to_screen", "save_as_dialog", "play_sound", "show_qr", "scan_qr",
             "do_ocr", "save_thumbnail", "thumbnail_width", "quick_task_menu", "after_capture_window", "before_upload_window", "after_upload_window", "show_notification", "toast_preview", "internal_viewer",
-            "editor_format", "editor_guides", "editor_recent_colors", "editor_favorite_colors", "ocr_language", "ocr_scale", "ocr_single_line", "ocr_auto_copy", "never_leave_fullscreen", "close_to_tray",
+            "editor_format", "editor_guides", "editor_recent_colors", "editor_favorite_colors", "editor_style", "ocr_language", "ocr_scale", "ocr_single_line", "ocr_auto_copy", "never_leave_fullscreen", "close_to_tray",
             "start_in_tray", "told_about_tray", "at_next_start", "disable_logging",
         ]),
         ("starts nothing before a key is pressed", &["hotkeys", "replay_rows", "replay_buttons"]),

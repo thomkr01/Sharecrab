@@ -97,3 +97,12 @@ crate::every::every! {
         Custom,
     }
 }
+
+/// What the image editor draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditorStyle {
+    /// Red, green, blue, opacity.
+    pub color: [u8; 4],
+    pub line: f32,
+    pub text: f32,
+}

@@ -6,11 +6,17 @@ use super::*;
 
 impl crate::editor::Editor {
     /// The guides switch and the kept colours, from the settings.
-    pub(crate) fn set_choices(&mut self, s: &Settings) {
+    fn set_choices(&mut self, s: &Settings) {
         let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect();
         self.guides = s.editor_guides;
         self.recent_colors = load(&s.editor_recent_colors);
         self.favorite_colors = load(&s.editor_favorite_colors);
+    }
+
+    /// The same for a picture that is opened now: it's drawn on with what was chosen last.
+    pub(crate) fn begin_with(&mut self, s: &Settings) {
+        self.set_choices(s);
+        s.editor_style.into_iter().for_each(|style| self.set_style(style));
     }
 
     /// The settings can change while a picture is open: the model is chosen, or a colour is kept in
@@ -156,7 +162,7 @@ impl App {
     pub(super) fn put_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
         self.drop_editor(cx);
         let s = self.shared.settings();
-        ed.set_choices(&s);
+        ed.begin_with(&s);
         let ed = cx.new(|_| ed);
         cx.subscribe(&ed, |app, ed, out, cx| {
             app.editor_says(&ed, out, cx);
@@ -287,6 +293,10 @@ impl App {
                 let choices = ed.read(cx).choices();
                 self.edit(cx, choices);
             }
+            Outcome::Style(style) => {
+                let style = *style;
+                self.edit(cx, move |s| s.editor_style = Some(style));
+            }
             // Closing with edits that aren't saved: asked first.
             Outcome::Close if ed.read(cx).at_stake() => self.ask_leave(Leave::Close),
             out => {
@@ -344,7 +354,7 @@ impl App {
                 self.add_pin(img.clone(), cx);
                 true
             }
-            Outcome::Remember => true,
+            Outcome::Remember | Outcome::Style(_) => true,
             Outcome::Close => false,
         }
     }

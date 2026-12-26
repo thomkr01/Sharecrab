@@ -20,9 +20,11 @@ use paint::{render, Screen};
 use shapes::{corners, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
 pub(crate) use tools::Tool;
 use tools::{Area, Does};
+use crate::kinds::EditorStyle;
 use crate::imgtools::{adjust, Adjust};
 use image::RgbaImage;
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,6 +51,8 @@ pub enum Outcome {
     Pin(RgbaImage),
     /// The guides switch or the kept colours changed: they go into the settings.
     Remember,
+    /// Another colour or size to draw with: the next picture begins with it.
+    Style(EditorStyle),
     Close,
 }
 
@@ -80,6 +84,8 @@ pub struct Editor {
     tool: Tool,
     /// The look of what's drawn next.
     style: Style,
+    /// Waits until the look isn't changed any more, to keep it.
+    style_rests: Option<gpui::Task<()>>,
     step: Numbering,
     drag_start: Option<Pos2>,
     live: Option<Shape>,
@@ -179,6 +185,13 @@ enum Handle {
     Rotate,
 }
 
+/// The sizes to choose from, in picture pixels: of text, and how wide a line is.
+const TEXT_SIZES: RangeInclusive<f32> = 10.0..=120.0;
+const LINE_WIDTHS: RangeInclusive<f32> = 1.0..=24.0;
+
+/// Not changed for so long, a colour or size is kept.
+const STYLE_RESTS: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// How far above the selection the turning grip sits (screen points).
 const ROTATE_REACH: f32 = 26.0;
 
@@ -216,6 +229,7 @@ impl Editor {
             tex: None,
             tool: Tool::Arrow,
             style: Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0 },
+            style_rests: None,
             step: Numbering::new(),
             drag_start: None,
             live: None,
@@ -252,6 +266,16 @@ impl Editor {
     #[cfg(all(test, target_os = "linux"))]
     pub fn edited(self) -> Editor {
         Editor { changed: true, ..self }
+    }
+
+    /// What was drawn with last.
+    pub fn set_style(&mut self, EditorStyle { color: [r, g, b, a], line, text }: EditorStyle) {
+        let within = |v: f32, sizes: RangeInclusive<f32>| v.clamp(*sizes.start(), *sizes.end());
+        self.style = Style { color: Color32::from_rgba_unmultiplied(r, g, b, a), width: within(line, LINE_WIDTHS), size: within(text, TEXT_SIZES), ..self.style };
+    }
+
+    fn style_now(&self) -> EditorStyle {
+        EditorStyle { color: self.style.color.to_srgba_unmultiplied(), line: self.style.width, text: self.style.size }
     }
 
     /// Edits that aren't saved yet (a text still being typed counts).
@@ -1559,6 +1583,22 @@ impl Editor {
         }
     }
 
+    /// The same for a colour or size to draw with, which is kept for the next picture.
+    fn styles<T: 'static>(cx: &Context<Self>, f: impl Fn(&mut Self, T) + 'static) -> impl Fn(T, &mut Window, &mut App) + 'static {
+        let ed = cx.entity();
+        move |v, _, cx| {
+            ed.update(cx, |e, cx| {
+                f(e, v);
+                // Told once it rests: a slider that is dragged changes it all the time.
+                e.style_rests = Some(cx.spawn(async move |e, cx| {
+                    cx.background_executor().timer(STYLE_RESTS).await;
+                    let _ = e.update(cx, |e, cx| cx.emit(Outcome::Style(e.style_now())));
+                }));
+                cx.notify();
+            })
+        }
+    }
+
     /// For buttons: do this.
     fn act(cx: &Context<Self>, f: impl Fn(&mut Self) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
         let set = Self::set(cx, move |e, ()| f(e));
@@ -1645,7 +1685,7 @@ impl Editor {
     fn color_buttons(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = COLORS.iter().enumerate().map(|(i, &c)| {
             // Round, the one in use ringed.
-            let (on, set) = (self.style.color == c, Self::act(cx, move |e| e.set_color(c)));
+            let (on, set) = (self.style.color == c, Self::styles(cx, move |e, ()| e.set_color(c)));
             div().flex_none().size(px(22.0)).child(pad(
                 ("colour", i),
                 move |b, r, over| {
@@ -1661,7 +1701,7 @@ impl Editor {
                 },
                 move |t, w, cx| {
                     if t.press == Press::Up && t.button == MouseButton::Left && t.rect.contains(t.at) {
-                        set(w, cx);
+                        set((), w, cx);
                     }
                 },
             )).into_any_element()
@@ -1673,7 +1713,7 @@ impl Editor {
             cx.emit(Outcome::Remember);
             cx.notify();
         });
-        let more = crate::colorpick::button("editor-colour", self.style.color, kept, Self::set(cx, Self::set_color), move |r, f, w, cx| keep((r, f), w, cx));
+        let more = crate::colorpick::button("editor-colour", self.style.color, kept, Self::styles(cx, Self::set_color), move |r, f, w, cx| keep((r, f), w, cx));
         colors.chain([more.into_any_element()]).collect()
     }
 
@@ -1682,20 +1722,21 @@ impl Editor {
         let picked: Vec<&Shape> = self.selected.iter().filter_map(|&i| self.shapes.get(i)).collect();
         let has_sel = !picked.is_empty();
         let mut line = Vec::new();
-        let slider = |name: &'static str, v: f32, lo: f64, hi: f64, set: fn(&mut Editor, f32)| {
-            row().flex_none().child(name).child(num(name, v as f64, lo..=hi, Self::set(cx, move |e, v: f64| set(e, v as f32))).step(0.1).bare(100.0))
+        let slider = |name: &'static str, v: f32, sizes: RangeInclusive<f32>, set: fn(&mut Editor, f32)| {
+            let (lo, hi) = (f64::from(*sizes.start()), f64::from(*sizes.end()));
+            row().flex_none().child(name).child(num(name, v as f64, lo..=hi, Self::styles(cx, move |e, v: f64| set(e, v as f32))).step(0.1).bare(100.0))
         };
         // The controls of what's selected, with the first one's value, else of what the tool draws.
         let drawn = self.tool.draws().or(self.typing.is_some().then(|| Kind::Text(String::new()))).filter(|_| !has_sel).map(|k| (k.can(), self.style));
         let shown = |has: fn(&Can) -> bool| picked.iter().map(|s| (s.can(), s.style)).chain(drawn).find(|(can, _)| has(can)).map(|x| x.1);
         if let Some(Style { size, .. }) = shown(|c| c.size.is_some()) {
-            line.push(slider("Size", size, 10.0, 120.0, |e, v| {
+            line.push(slider("Size", size, TEXT_SIZES, |e, v| {
                 e.style.size = v;
                 e.edit_selected(|s| if s.can().size.is_some() { s.style.size = v });
             }).into_any_element());
         }
         if let Some(Style { width, .. }) = shown(|c| c.width) {
-            line.push(slider("Line", width, 1.0, 24.0, |e, v| {
+            line.push(slider("Line", width, LINE_WIDTHS, |e, v| {
                 e.style.width = v;
                 e.edit_selected(|s| if s.can().width { s.style.width = v });
             }).into_any_element());
@@ -2325,6 +2366,27 @@ mod tests {
         e.mark_saved(1);
         let img = e.finish();
         assert!(!e.unsaved() && !e.is_original(&img));
+    }
+
+    /// The next picture is drawn on with the colour and sizes that were chosen last. A file can hold any number.
+    #[test]
+    fn the_last_look_is_kept() {
+        use crate::settings::Settings;
+        let before = white(10, 10).style;
+        let mut s = Settings::parse("{}").unwrap();
+        let mut e = white(10, 10);
+        e.begin_with(&s);
+        assert!(e.style == before, "nothing was chosen yet");
+        (e.style.color, e.style.width, e.style.size) = (Color32::from_rgba_unmultiplied(10, 200, 30, 128), 7.5, 44.0);
+        s.editor_style = Some(e.style_now());
+        let s = Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap();
+        let mut next = white(10, 10);
+        next.begin_with(&s);
+        assert!(next.style == e.style);
+        for (odd, right) in [(-3.0, 1.0), (1e30, 24.0)] {
+            next.set_style(EditorStyle { line: odd, ..e.style_now() });
+            assert_eq!(next.style.width, right);
+        }
     }
 
     /// The adjustments go on from the picture as it is: what was redacted, cut or undone stays so.
