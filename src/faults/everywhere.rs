@@ -24,6 +24,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("mf/windows.rs", 1, "ends a video apart: a stuck driver can hold it"),
     ("os/linux/pc.rs", 1, "the sound of a capture"),
     ("overlays.rs", 2, "waits for a recording's file"),
+    ("picturefiles.rs", 3, "the program that reads a picture: what it sends, its end, and its limit"),
     ("playback.rs", 1, "lets go of memory"),
     ("rec_native.rs", 6, "recordings"),
     ("replay.rs", 1, "the replay"),

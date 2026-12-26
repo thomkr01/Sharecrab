@@ -74,13 +74,13 @@ fn animations_keep_their_times() {
     // (The turned one says it plays four more times.)
     for path in [asset("moving.avif"), asset("moving.jxl"), asset("moving-turned.avif"), endless.0.clone()] {
         let (kind, name) = (kind(&path).unwrap(), path.display().to_string());
-        let frames = kind.frames(&path, usize::MAX).unwrap();
+        let frames = kind.frames(&path, usize::MAX, LIMIT).unwrap();
         assert_eq!(frames[0].buffer().dimensions(), (96, 64), "{name}");
         let times: Vec<_> = frames.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d).collect();
         assert_eq!(times, [200, 500], "{name}");
         shows(frames[0].buffer(), PICTURE, 4, &name);
         shows(frames[1].buffer(), other, 4, &name);
-        assert_eq!(kind.frames(&path, 1).unwrap().len(), 1, "{name}");
+        assert_eq!(kind.frames(&path, 1, LIMIT).unwrap().len(), 1, "{name}");
     }
 }
 

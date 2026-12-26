@@ -1,6 +1,7 @@
 //! The viewer: a window of the running Sharecrab for a picture opened there, else a program of its
 //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
 
+mod ahead;
 mod editing;
 mod files;
 mod look;
@@ -22,7 +23,7 @@ use crate::videoedit::VideoEdit;
 use look::Act;
 use files::{is_gif, is_video, neighbour, plays};
 use gpui::{Context, RenderImage, Window};
-use crate::picturefiles::{picture, still};
+use crate::picturefiles::still;
 use program::launch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,8 +126,8 @@ pub struct Viewer {
     media: Media,
     /// Lets go of the decoder when the video has stood still for a while.
     rests: Option<gpui::Task<()>>,
-    /// A picture is being read. One at a time: stepping fast doesn't pile up work.
-    loading: bool,
+    /// What is read of the chosen picture and those beside it.
+    pictures: ahead::Pictures,
     /// "Delete this file?" is being asked.
     asking: bool,
     /// The last click was on the picture itself.
@@ -151,7 +152,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
         viewer.load(window, cx);
         viewer
     }
@@ -161,8 +162,12 @@ impl Viewer {
         self.end_edit();
         self.scrub = None;
         window.set_window_title(&title(&path));
+        let there = path.is_file();
+        if !there || plays(&path) {
+            self.no_picture(window, cx);
+        }
         // It takes this window's place, and closes it once it's there.
-        if self.here && path.is_file() && plays(&path) {
+        if self.here && there && plays(&path) {
             let full = window.is_fullscreen();
             let place = if full { self.place } else { place_now(window) };
             if let Ok(mut other) = launch(&path, Some((crate::sys::window::hwnd_of(window), place, full))) {
@@ -184,7 +189,7 @@ impl Viewer {
             }
             return;
         }
-        let media = if !path.is_file() {
+        let media = if !there {
             Media::Note("This file was moved or deleted".into())
         } else if plays(&path) {
             let video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
@@ -194,26 +199,8 @@ impl Viewer {
             }
             Media::Video(video)
         } else {
-            if !self.loading {
-                self.loading = true;
-                let job = faults::background(cx.background_executor(), Code::Action, {
-                    let (path, here, room) = (path.clone(), self.here, self.room.clone());
-                    move || picture(&path, here).map(|p| Fitted::new(p, &room))
-                });
-                cx.spawn_in(window, async move |this, cx| {
-                    let loaded = job.await.unwrap_or_else(|| Err(faults::says(Code::Action)));
-                    let _ = this.update_in(cx, |view, window, cx| {
-                        (view.loading, view.fitting) = (false, false);
-                        if view.path == path {
-                            view.show(loaded.map(Media::Picture).unwrap_or_else(Media::Note));
-                            cx.notify();
-                        } else if !plays(&view.path) {
-                            // Another picture was chosen meanwhile.
-                            view.load(window, cx);
-                        }
-                    });
-                })
-                .detach();
+            if self.choose(window, cx) {
+                return;
             }
             // What was shown stays until the next picture is there; a video stops.
             match &self.media {
@@ -273,6 +260,7 @@ impl Viewer {
         }
         if let Some(path) = neighbour(&self.path, forward) {
             self.path = path;
+            self.pictures.back = !forward;
             self.load(window, cx);
         }
     }
@@ -528,11 +516,11 @@ impl Viewer {
             "escape" if window.is_fullscreen() => self.full_screen(window),
             "f11" | "f" if plain => self.full_screen(window),
             // While the next picture is read, another one is still shown: neither key then.
-            "delete" if plain && !self.loading && self.path.is_file() => {
+            "delete" if plain && !self.pictures.waits && self.path.is_file() => {
                 self.asking = true;
                 cx.notify();
             }
-            "c" if k.modifiers.control && !e.is_held && !self.loading && !is_video(&self.path) && !matches!(self.media, Media::Note(_)) => self.copy(window, cx),
+            "c" if k.modifiers.control && !e.is_held && !self.pictures.waits && !is_video(&self.path) && !matches!(self.media, Media::Note(_)) => self.copy(window, cx),
             // While the time line is held: how the video goes on when it's let go.
             "space" if plain && self.scrub.is_some() => self.scrub.iter_mut().for_each(Scrub::pause_or_play),
             key => {

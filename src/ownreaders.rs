@@ -38,12 +38,12 @@ fn kind_of(start: &[u8]) -> Option<Kind> {
 }
 
 impl Kind {
-    /// The pictures in a file, `most` at most: one, or those of an animation.
-    pub fn frames(self, path: &Path, most: usize) -> Result<Vec<Frame>, String> {
-        let mut to = Frames { frames: Vec::new(), left: LIMIT, most };
+    /// The pictures in a file, `most` at most: one, or those of an animation. They have no more bytes than `limit`.
+    pub fn frames(self, path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
+        let mut to = Frames { frames: Vec::new(), left: limit, most };
         match self {
             Kind::Photo => {
-                let (img, colours) = crate::photos::read(path, LIMIT)?;
+                let (img, colours) = crate::photos::read(path, limit)?;
                 let light = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
                 to.frames.push(Frame::new(if light { colours::from_light(img) } else { colours::on_screen(img, colours.as_ref()) }));
             }

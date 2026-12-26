@@ -4043,7 +4043,8 @@ mod tests {
         assert!(!pic.levels.is_empty() && pic.levels.iter().all(|l| l.size(0).height.0 as u32 <= MOST_DRAWN));
         let file = std::env::temp_dir().join(format!("sharecrab-high-{}.png", std::process::id()));
         high.save(&file).unwrap();
-        let read = crate::picturefiles::picture(&file, false);
+        let (_stop, reading) = crate::picturefiles::reading();
+        let read = reading.picture(&file, false);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(pixels_of(&read.unwrap(), 0), (3, MOST_DRAWN));
     }

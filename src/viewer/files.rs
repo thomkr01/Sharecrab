@@ -47,12 +47,17 @@ fn folder_files(path: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The next (or previous) file in the folder; after the last comes the first.
-pub(super) fn neighbour(path: &Path, forward: bool) -> Option<PathBuf> {
+/// The next file in the folder and the one before; after the last comes the first.
+pub(super) fn beside(path: &Path) -> Option<[PathBuf; 2]> {
     let files = folder_files(path);
     let at = files.iter().position(|p| p.file_name() == path.file_name())?;
-    let to = if forward { at + 1 } else { at + files.len() - 1 } % files.len();
-    (to != at).then(|| files[to].clone())
+    let n = files.len();
+    (n > 1).then(|| [at + 1, at + n - 1].map(|to| files[to % n].clone()))
+}
+
+/// The next (or previous) file in the folder.
+pub(super) fn neighbour(path: &Path, forward: bool) -> Option<PathBuf> {
+    beside(path).map(|[next, before]| if forward { next } else { before })
 }
 
 #[cfg(test)]
@@ -74,6 +79,10 @@ mod tests {
         assert_eq!(step("shot 10.png", true).as_deref(), Some("clip.mp4"));
         assert_eq!(step("clip.mp4", false).as_deref(), Some("shot 10.png"));
         assert_eq!(step("gone.png", true).as_deref(), Some("shot 2.JPG"), "deleted while it was shown");
+        std::fs::remove_file(dir.join("shot 2.JPG")).unwrap();
+        assert_eq!(beside(&dir.join("clip.mp4")), Some([dir.join("shot 10.png"), dir.join("shot 10.png")]), "the other one on both sides");
+        std::fs::remove_file(dir.join("shot 10.png")).unwrap();
+        assert_eq!(beside(&dir.join("clip.mp4")), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

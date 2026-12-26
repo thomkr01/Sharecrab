@@ -5,10 +5,25 @@ use crate::imgtools::read;
 use gpui::RenderImage;
 use image::{AnimationDecoder, Frame};
 use moxcms::ColorProfile;
+use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long the other program may take for a small file. (The largest pictures take some seconds, and a drive
+/// that sleeps has to start first.)
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// For this one: a large file can come over a slow line, at half a megabyte a second.
+fn longest(path: &Path) -> Duration {
+    LONGEST + Duration::from_secs(std::fs::metadata(path).map_or(0, |m| m.len() >> 19))
+}
+
+/// The most that is read before somebody asks for it, unpacked: two pictures as large as a 4K screen.
+pub const AHEAD: u64 = 64 << 20;
 
 /// Another program reads each picture for this one.
 static BY_ANOTHER: AtomicBool = AtomicBool::new(false);
@@ -17,9 +32,78 @@ pub fn read_by_another() {
     BY_ANOTHER.store(true, Relaxed);
 }
 
-fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize) -> Result<Vec<Frame>, String> {
+/// What is wanted of a picture file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    /// As the window draws them.
+    Drawn,
+    /// The same, when it's no larger than `AHEAD`.
+    Ahead,
+    /// Only the first picture, as it is in the file.
+    Still,
+    /// The same with no side longer than this. Its place says how large it is in the file.
+    Small(u32),
+}
+
+impl Want {
+    /// For the other program, after the file's name.
+    fn args(self) -> Vec<OsString> {
+        match self {
+            Want::Drawn => vec![],
+            Want::Ahead => vec!["--ahead".into()],
+            Want::Still => vec!["--still".into()],
+            Want::Small(side) => vec!["--small".into(), side.to_string().into()],
+        }
+    }
+
+    fn from_args(mut args: impl Iterator<Item = OsString>) -> Want {
+        match args.next().as_deref().and_then(|a| a.to_str()) {
+            Some("--ahead") => Want::Ahead,
+            Some("--still") => Want::Still,
+            Some("--small") => args.next().and_then(|side| side.to_str()?.parse().ok()).map_or(Want::Still, Want::Small),
+            _ => Want::Drawn,
+        }
+    }
+
+    /// The most bytes that its pictures may have.
+    fn most(self) -> u64 {
+        if self == Want::Ahead { AHEAD } else { LIMIT * 4 }
+    }
+
+    fn read(self, path: &Path) -> Result<Vec<Frame>, String> {
+        match self {
+            Want::Drawn => frames_to_draw(path, LIMIT),
+            Want::Ahead => {
+                // (Before it's unpacked. The other readers and animations have the limit themselves.)
+                let size = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_dimensions().ok());
+                let bytes = size.map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 4);
+                if bytes.max(std::fs::metadata(path).map_or(0, |m| m.len())) > AHEAD {
+                    return Err("Too large to be read ahead".into());
+                }
+                frames_to_draw(path, AHEAD)
+            }
+            Want::Still => decode(path, 1, LIMIT),
+            Want::Small(side) => {
+                let full = decode(path, 1, LIMIT)?.swap_remove(0).into_buffer();
+                let (w, h) = full.dimensions();
+                Ok(vec![Frame::from_parts(shrunk(full, side), w, h, image::Delay::from_numer_denom_ms(0, 1))])
+            }
+        }
+    }
+}
+
+/// A picture with no side longer than `side`, never larger than it is.
+pub fn shrunk(full: image::RgbaImage, side: u32) -> image::RgbaImage {
+    if full.width() <= side && full.height() <= side {
+        return full;
+    }
+    // (One core for each: more of them are made at once.)
+    crate::shrink::within_on(1, &full, side, image::imageops::FilterType::Lanczos3)
+}
+
+fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
     let mut result = Vec::new();
-    let mut left = LIMIT;
+    let mut left = limit;
     for frame in input.take(most) {
         let frame = frame.map_err(|e| e.to_string())?;
         left = left
@@ -34,15 +118,15 @@ fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize) 
     Ok(result)
 }
 
-/// A picture file's frames, `most` at most.
-fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
+/// A picture file's frames, `most` at most. More bytes than `limit` in the frames of an animation are an error.
+fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
     let file = || {
         std::fs::File::open(path)
             .map(BufReader::new)
             .map_err(|e| e.to_string())
     };
     if let Some(kind) = crate::ownreaders::kind(path) {
-        return kind.frames(path, most);
+        return kind.frames(path, most, limit);
     }
     match crate::plaintext::extension(path).as_str() {
         "svg" => {
@@ -65,14 +149,14 @@ fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
             let mut d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
             if d.has_animation() {
                 let colours = profile(&mut d);
-                return frames(d.into_frames(), colours, most);
+                return frames(d.into_frames(), colours, most, limit);
             }
         }
         "png" | "apng" => {
             let mut d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
             if d.is_apng().unwrap_or(false) {
                 let colours = profile(&mut d);
-                return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most);
+                return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most, limit);
             }
         }
         _ => {}
@@ -82,14 +166,27 @@ fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
 
 /// A picture file as one picture (an animation's first frame).
 pub fn still(path: &Path) -> Result<image::RgbaImage, String> {
-    let mut frames = if BY_ANOTHER.load(Relaxed) { decoded_by_other(path, true)? } else { decode(path, 1)? };
-    Ok(frames.swap_remove(0).into_buffer())
+    Ok(first(path, Want::Still)?.into_buffer())
+}
+
+/// The same with no side longer than `side`, and how large it is in the file.
+pub fn small(path: &Path, side: u32) -> Result<(image::RgbaImage, (u32, u32)), String> {
+    let frame = first(path, Want::Small(side))?;
+    let size = (frame.left(), frame.top());
+    Ok((frame.into_buffer(), size))
+}
+
+fn first(path: &Path, want: Want) -> Result<Frame, String> {
+    // (To the end: nobody stops this one.)
+    let (_stop, reading) = reading();
+    let mut frames = if BY_ANOTHER.load(Relaxed) { reading.by_other(path, want)? } else { want.read(path)? };
+    Ok(frames.swap_remove(0))
 }
 
 /// As the window draws them: blue, green, red, and no larger than the graphics card can.
-fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
+fn frames_to_draw(path: &Path, limit: u64) -> Result<Vec<Frame>, String> {
     const MOST: u32 = crate::icons::MOST_DRAWN;
-    let mut data = decode(path, usize::MAX)?;
+    let mut data = decode(path, usize::MAX, limit)?;
     for frame in &mut data {
         let (w, h) = frame.buffer().dimensions();
         if w.max(h) > MOST {
@@ -97,25 +194,119 @@ fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
             let small = crate::shrink::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
             *frame = Frame::from_parts(small, 0, 0, frame.delay());
         }
-        for p in frame.buffer_mut().pixels_mut() {
-            p.0.swap(0, 2);
-        }
+        let row = frame.buffer().width() as usize * 4;
+        crate::cores::rows(frame.buffer_mut(), row, |_, to| to.chunks_exact_mut(4).for_each(|p| p.swap(0, 2)));
     }
     Ok(data)
 }
 
-/// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
-/// that stops it doesn't stop the hotkeys or a recording.
-pub fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
-    let data = if here { decoded_by_other(path, false)? } else { frames_to_draw(path)? };
-    Ok(crate::icons::frames_to_show(data))
+/// Ends a reading in another program when it's dropped: nobody waits for that picture any more.
+pub struct Stop(Sender<Said>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Said::Stop);
+    }
+}
+
+enum Said {
+    Read(Result<Vec<Frame>, String>),
+    Stop,
+}
+
+/// A picture for a window. It's read on the thread that calls one of these.
+pub struct Reading {
+    tell: Sender<Said>,
+    told: Receiver<Said>,
+}
+
+pub fn reading() -> (Stop, Reading) {
+    let (tell, told) = channel();
+    (Stop(tell.clone()), Reading { tell, told })
+}
+
+impl Reading {
+    /// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
+    /// that stops it doesn't stop the hotkeys or a recording.
+    pub fn picture(self, path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
+        let data = if here { self.by_other(path, Want::Drawn)? } else { frames_to_draw(path, LIMIT)? };
+        Ok(crate::icons::frames_to_show(data))
+    }
+
+    /// One that nobody asked for yet: always by another program, and none that is larger than `AHEAD`.
+    pub fn ahead(self, path: &Path) -> Result<Arc<RenderImage>, String> {
+        self.by_other(path, Want::Ahead).map(crate::icons::frames_to_show)
+    }
+
+    fn by_other(self, path: &Path, want: Want) -> Result<Vec<Frame>, String> {
+        let exe = crate::os::files::own_program().map_err(|e| e.to_string())?;
+        self.by(std::process::Command::new(exe).arg("--decode").arg(path).args(want.args()), want.most(), longest(path))
+    }
+
+    /// The pictures that this program sends, when it's done in time and nobody stops it.
+    fn by(self, other: &mut std::process::Command, most: u64, longest: Duration) -> Result<Vec<Frame>, String> {
+        use std::process::Stdio;
+        const STOPPED: &str = "Nobody waits for this picture any more";
+        if let Ok(Said::Stop) = self.told.try_recv() {
+            return Err(STOPPED.into());
+        }
+        let mut other = other.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let (from, tell) = (other.stdout.take(), self.tell);
+        std::thread::spawn(move || {
+            let _ = tell.send(Said::Read(from.ok_or("No output".into()).and_then(|from| received(from, most))));
+        });
+        let read = match self.told.recv_timeout(longest) {
+            Ok(Said::Read(read)) => read,
+            Ok(Said::Stop) => Err(STOPPED.into()),
+            Err(RecvTimeoutError::Timeout) => Err("This picture takes too long to read".into()),
+            Err(RecvTimeoutError::Disconnected) => Err(DAMAGED.into()),
+        };
+        if read.is_err() {
+            let _ = other.kill();
+            // (One that waits for a drive that is gone ends only when the drive answers.)
+            std::thread::spawn(move || other.wait());
+            return read;
+        }
+        // (All was sent: it's at its end.)
+        let ended = other.wait().is_ok_and(|s| s.success());
+        read.and_then(|f| if ended && !f.is_empty() { Ok(f) } else { Err(DAMAGED.into()) })
+    }
+}
+
+const DAMAGED: &str = "This picture is damaged or too large";
+
+/// What `decode_for_other` sends.
+fn received(mut from: impl std::io::Read, most: u64) -> Result<Vec<Frame>, String> {
+    use std::io::Read;
+    let (mut frames, mut left) = (Vec::new(), most);
+    let mut head = [0u8; 24];
+    while from.read_exact(&mut head).is_ok() {
+        let n = |i: usize| u32::from_le_bytes([head[i * 4], head[i * 4 + 1], head[i * 4 + 2], head[i * 4 + 3]]);
+        let size = if n(0) == 0 { n(1) as u64 } else { (n(0) as u64 * n(1) as u64).saturating_mul(4) };
+        left = left.checked_sub(size).ok_or(DAMAGED)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(size as usize).map_err(|_| "Not enough memory for this picture")?;
+        (&mut from).take(size).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if n(0) == 0 {
+            return Err(String::from_utf8_lossy(&data).into_owned());
+        }
+        let pixels = image::RgbaImage::from_raw(n(0), n(1), data).ok_or(DAMAGED)?;
+        frames.push(Frame::from_parts(pixels, n(2), n(3), image::Delay::from_numer_denom_ms(n(4), n(5).max(1))));
+    }
+    Ok(frames)
 }
 
 /// `--decode`: the picture goes to the program that asked. For each frame six numbers (width,
 /// height, place, how long it shows as a fraction), then its pixels. No width: what went wrong.
-/// `still`: only the first frame, not turned into what the window draws.
-pub fn decode_for_other(path: &Path, still: bool) -> std::io::Result<()> {
+/// `args`: what is wanted (`Want::args`).
+pub fn decode_for_other(path: &Path, args: impl Iterator<Item = OsString>) -> std::io::Result<()> {
     use std::io::Write;
+    // (Also when Sharecrab ended meanwhile.)
+    let longest = longest(path);
+    std::thread::spawn(move || {
+        std::thread::sleep(longest);
+        std::process::exit(1);
+    });
     let mut out = std::io::stdout().lock();
     let mut head = |n: [u32; 6], data: &[u8]| {
         out.write_all(&n.map(u32::to_le_bytes).concat())?;
@@ -123,7 +314,7 @@ pub fn decode_for_other(path: &Path, still: bool) -> std::io::Result<()> {
         data.chunks(1 << 20).try_for_each(|d| out.write_all(d))?;
         out.flush()
     };
-    match if still { decode(path, 1) } else { frames_to_draw(path) } {
+    match Want::from_args(args).read(path) {
         Ok(frames) => frames.iter().try_for_each(|f| {
             let (n, d) = f.delay().numer_denom_ms();
             head([f.buffer().width(), f.buffer().height(), f.left(), f.top(), n, d], f.buffer())
@@ -132,33 +323,76 @@ pub fn decode_for_other(path: &Path, still: bool) -> std::io::Result<()> {
     }
 }
 
-fn decoded_by_other(path: &Path, still: bool) -> Result<Vec<Frame>, String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    const DAMAGED: &str = "This picture is damaged or too large";
-    let exe = crate::os::files::own_program().map_err(|e| e.to_string())?;
-    let mut other = Command::new(exe).arg("--decode").arg(path).args(still.then_some("--still")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-    let mut from = other.stdout.take().ok_or("No output")?;
-    let mut read = || -> Result<Vec<Frame>, String> {
-        let (mut frames, mut left) = (Vec::new(), LIMIT * 4);
-        let mut head = [0u8; 24];
-        while from.read_exact(&mut head).is_ok() {
-            let n = |i: usize| u32::from_le_bytes([head[i * 4], head[i * 4 + 1], head[i * 4 + 2], head[i * 4 + 3]]);
-            let size = if n(0) == 0 { n(1) as u64 } else { n(0) as u64 * n(1) as u64 * 4 };
-            left = left.checked_sub(size).ok_or(DAMAGED)?;
-            let mut data = Vec::new();
-            data.try_reserve_exact(size as usize).map_err(|_| "Not enough memory for this picture")?;
-            (&mut from).take(size).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if n(0) == 0 {
-                return Err(String::from_utf8_lossy(&data).into_owned());
-            }
-            let pixels = image::RgbaImage::from_raw(n(0), n(1), data).ok_or(DAMAGED)?;
-            frames.push(Frame::from_parts(pixels, n(2), n(3), image::Delay::from_numer_denom_ms(n(4), n(5).max(1))));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn what_is_wanted_arrives() {
+        for want in [Want::Drawn, Want::Ahead, Want::Still, Want::Small(840)] {
+            assert_eq!(Want::from_args(want.args().into_iter()), want);
         }
-        Ok(frames)
-    };
-    let frames = read();
-    drop(from);
-    let ended = other.wait().is_ok_and(|s| s.success());
-    frames.and_then(|f| if ended && !f.is_empty() { Ok(f) } else { Err(DAMAGED.into()) })
+    }
+
+    /// The very picture that is made of the whole one here, and how large that is.
+    #[test]
+    fn a_small_one_is_as_it_was() {
+        let file = std::env::temp_dir().join(format!("sharecrab-small-{}.png", crate::naming::random_u64()));
+        let full = image::RgbaImage::from_fn(1300, 700, |x, y| image::Rgba([(x * 7 ^ y) as u8, (y * 3) as u8, (x / 5) as u8, 255 - (x % 90) as u8]));
+        full.save(&file).unwrap();
+        let (small, size) = small(&file, 420).unwrap();
+        assert!(small == crate::shrink::within(&full, 420, image::imageops::FilterType::Lanczos3) && size == (1300, 700));
+        assert!(super::small(&file, 1920).unwrap() == (full, (1300, 700)));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// Before its pixels are unpacked.
+    #[test]
+    fn a_large_one_is_not_read_ahead() {
+        let file = std::env::temp_dir().join(format!("sharecrab-ahead-{}.png", crate::naming::random_u64()));
+        image::RgbaImage::new(4096, 4096).save(&file).unwrap();
+        assert_eq!(Want::Ahead.read(&file).unwrap().len(), 1);
+        image::RgbaImage::new(4096, 4097).save(&file).unwrap();
+        assert!(Want::Ahead.read(&file).is_err_and(|e| e.contains("ahead")) && Want::Drawn.read(&file).is_ok());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// Two numbers that name more than was allowed, and one picture that breaks off.
+    #[test]
+    fn no_more_is_taken_than_allowed() {
+        let sent = |w: u32, h: u32, bytes: usize| [[w, h, 0, 0, 0, 1].map(u32::to_le_bytes).concat(), vec![9; bytes]].concat();
+        assert_eq!(received(&sent(4, 4, 64)[..], 64).unwrap().len(), 1);
+        assert_eq!(received(&sent(4, 4, 64)[..], 63).err().unwrap(), DAMAGED);
+        assert_eq!(received(&sent(u32::MAX, u32::MAX, 64)[..], LIMIT).err().unwrap(), DAMAGED);
+        assert_eq!(received(&sent(4, 4, 63)[..], 64).err().unwrap(), DAMAGED);
+    }
+
+    /// A program that never answers. (This one, at a test that isn't run otherwise.)
+    fn silent() -> std::process::Command {
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+        other.args(["--exact", "picturefiles::tests::says_nothing", "--ignored", "--nocapture"]);
+        other
+    }
+
+    #[test]
+    #[ignore = "the program that the test below starts"]
+    fn says_nothing() {
+        let (_tell, told) = channel::<()>();
+        let _ = told.recv_timeout(LONGEST);
+    }
+
+    /// It's given up on when its time is over, and at once when nobody waits for it any more.
+    #[test]
+    fn a_reader_that_hangs_is_ended() {
+        let started = Instant::now();
+        let (_stop, waits) = reading();
+        let said = waits.by(&mut silent(), u64::MAX, Duration::from_millis(300)).err().unwrap();
+        assert!(said.contains("too long"), "{said}");
+        let (stop, waits) = reading();
+        let waiting = std::thread::spawn(move || waits.by(&mut silent(), u64::MAX, LONGEST));
+        drop(stop);
+        assert!(waiting.join().unwrap().err().unwrap().contains("Nobody waits"));
+        assert!(started.elapsed() < LONGEST / 2);
+    }
 }

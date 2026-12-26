@@ -86,20 +86,13 @@ fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
             return Ok(i.to_rgba8());
         }
     }
-    let (full, facts) = if video {
-        let (picture, facts) = videothumb::read(path.as_ref()).ok_or("This video can't be read")?;
-        (picture, Some(facts))
-    } else {
-        let picture = crate::imgtools::open(std::path::Path::new(path))?;
-        let facts = own.then(|| Facts { seconds: 0.0, width: picture.width(), height: picture.height() });
-        (picture, facts)
-    };
     // Never bigger than the picture itself; shrunk with a good filter.
-    let t = if full.width() <= side && full.height() <= side {
-        full
+    let (t, facts) = if video {
+        let (picture, facts) = videothumb::read(path.as_ref()).ok_or("This video can't be read")?;
+        (crate::picturefiles::shrunk(picture, side), Some(facts))
     } else {
-        // (One core for each: more of them are made at once.)
-        crate::shrink::within_on(1, &full, side, image::imageops::FilterType::Lanczos3)
+        let (picture, (width, height)) = crate::picturefiles::small(path.as_ref(), side)?;
+        (picture, own.then_some(Facts { seconds: 0.0, width, height }))
     };
     if let Some(c) = cached {
         if store(&c, &t).is_ok() {
