@@ -7,6 +7,8 @@
 //! (leaving out the edges, where scroll bars are) and count as the same when most of their parts
 //! with something in them are equal; the offset is the one most rows agree on.
 
+mod floating;
+
 use image::RgbaImage;
 
 const PARTS: usize = 16;
@@ -436,6 +438,13 @@ pub struct Stitch {
     missed: Option<(RgbaImage, bool)>,
     /// The page at rest: a larger picture, with what is before and after the area, and the position.
     rest: Option<(RgbaImage, i32)>,
+    /// Where the pictures were that the long one got rows from, as far as what stays in the view can still be
+    /// there too often.
+    placed: Vec<i32>,
+    /// What stays in the view while the page moves.
+    floating: Vec<floating::Thing>,
+    /// After short steps: an earlier picture and its position.
+    earlier: Option<(RgbaImage, i32)>,
     pub above: u32,
     pub below: u32,
     pub upward: bool,
@@ -463,6 +472,11 @@ pub fn turned(img: &RgbaImage) -> RgbaImage {
     RgbaImage::from_raw(h as u32, w as u32, out).unwrap_or_default()
 }
 
+/// The same colour, up to the little a page changes while it moves.
+fn like(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 24)
+}
+
 impl Stitch {
     pub fn new(first: RgbaImage) -> Stitch {
         let hashes = rows(&first);
@@ -474,6 +488,9 @@ impl Stitch {
             position: 0,
             missed: None,
             rest: None,
+            placed: vec![0],
+            floating: Vec::new(),
+            earlier: None,
             above: 0,
             below: 0,
             upward: false,
@@ -613,6 +630,7 @@ impl Stitch {
         self.upward = dy < 0;
         let stride = next.width() as usize * 4;
         let raw = next.as_raw();
+        let was = (self.above, self.below);
         if self.position < -(self.above as i32) {
             let extra = (-self.position) as u32 - self.above;
             self.above += extra;
@@ -627,10 +645,130 @@ impl Stitch {
             self.body
                 .extend(&raw[raw.len() - (bottom + extra as usize) * stride..]);
         }
+        self.watch(&next, (top, next.height() as usize - bottom), dy);
+        if was != (self.above, self.below) {
+            let rows = (top, next.height() as usize - bottom);
+            let row = |r: i32| (r - self.position).clamp(rows.0 as i32, rows.1 as i32) as usize;
+            let had = row(top as i32 - was.0 as i32)..row(rows.1 as i32 + was.1 as i32);
+            self.keep_one(&next, rows, had);
+            let (at, high) = (self.position, next.height());
+            self.placed.retain(|p| p.abs_diff(at) < high);
+            self.placed.push(at);
+        }
         self.period = period(&hashes);
         self.hashes = hashes;
         self.last = next;
         self.shots += 1;
+    }
+
+    /// Looks for what stays in the view, once the page moved far enough to tell.
+    fn watch(&mut self, next: &RgbaImage, rows: (usize, usize), dy: i32) {
+        use floating::{find, FAR};
+        if dy.abs() >= FAR {
+            self.floating = find(&self.last, next, rows, dy);
+            self.earlier = None;
+            return;
+        }
+        let (earlier, at) = self.earlier.get_or_insert_with(|| (self.last.clone(), self.position - dy));
+        let dy = self.position - *at;
+        if dy.abs() >= FAR {
+            self.floating = find(earlier, next, rows, dy);
+            self.earlier = None;
+        }
+    }
+
+    /// What stays in the view is in the long picture where the newest picture has it, and only there: at its
+    /// earlier places, that picture shows the page. `had` are the rows of the view that were in the long picture
+    /// before this one came.
+    fn keep_one(&mut self, next: &RgbaImage, (lo, hi): (usize, usize), had: std::ops::Range<usize>) {
+        use floating::{Thing, AROUND};
+        // (New rows come in at one end only. What is near the other one is never there twice.)
+        let near = |one: &&Thing| if self.upward { one.tight.y.0 + one.tight.y.1 < lo + hi } else { one.tight.y.0 + one.tight.y.1 > lo + hi };
+        let near: Vec<Thing> = self.floating.iter().filter(near).cloned().collect();
+        let mut clean = true;
+        for one in &near {
+            // (More of them above one another are a list, which stays as it was.)
+            if near.iter().filter(|other| other.tight.in_line(&one.tight)).count() > 1 || !one.still_there(&self.last, next) {
+                clean = false;
+                continue;
+            }
+            // For each row of the view, the rows of the thing that were joined there.
+            let mut its_rows = vec![Vec::new(); next.height() as usize];
+            for before in &self.placed {
+                let up = self.position - before;
+                let whole = up != 0 && one.area.y.0 as i32 - up >= (lo + AROUND) as i32 && one.area.y.1 as i32 - up <= hi as i32;
+                clean &= up == 0 || whole;
+                if whole {
+                    one.area.y().for_each(|y| its_rows[(y as i32 - up) as usize].push(y));
+                }
+            }
+            let page = |x: usize, y: usize| !one.area.x().contains(&x) || its_rows[y].is_empty() && !one.area.y().contains(&y);
+            if !self.is_there(next, had.clone(), page) || !self.take_away(next, one, &its_rows) {
+                clean = false;
+                continue;
+            }
+            for y in one.area.y() {
+                self.write_row(next, y, one.area.x());
+            }
+        }
+        if clean && !near.is_empty() {
+            self.placed.clear();
+        }
+    }
+
+    /// The long picture shows the same page as the newest one in the same rows. Only what moved counts, and only
+    /// where the page isn't even: a wrong place would look the same everywhere else.
+    fn is_there(&self, next: &RgbaImage, had: std::ops::Range<usize>, page: impl Fn(usize, usize) -> bool) -> bool {
+        const ENOUGH: usize = 60;
+        let (mut same, mut all) = (0, 0);
+        for y in had.step_by(2) {
+            for x in 1..next.width() as usize {
+                let p = floating::pixel(next, x, y);
+                if !like(p, floating::pixel(next, x - 1, y)) && p != floating::pixel(&self.last, x, y) && page(x, y) {
+                    all += 1;
+                    same += usize::from(like(self.joined(x, y), p));
+                }
+            }
+        }
+        all >= ENOUGH && same * 20 >= all * 19
+    }
+
+    /// Puts the page where `one` was joined before, if what isn't the page there looks like it.
+    fn take_away(&mut self, next: &RgbaImage, one: &floating::Thing, its_rows: &[Vec<usize>]) -> bool {
+        let (mut its, mut all) = (0, 0);
+        for (y, rows) in its_rows.iter().enumerate().filter(|(y, rows)| !rows.is_empty() && !one.area.y().contains(y)) {
+            for x in one.area.x() {
+                let has = self.joined(x, y);
+                if !like(has, floating::pixel(next, x, y)) {
+                    all += 1;
+                    its += usize::from(rows.iter().any(|row| one.has(x, *row) && like(has, floating::pixel(next, x, *row))));
+                }
+            }
+        }
+        if its * 10 < all * 9 {
+            return false;
+        }
+        for y in (0..its_rows.len()).filter(|y| !its_rows[*y].is_empty()) {
+            self.write_row(next, y, one.area.x());
+        }
+        true
+    }
+
+    /// Where the long picture has a pixel of the newest one's view.
+    fn index(&self, x: usize, y: usize) -> usize {
+        (((self.above as i32 + self.position) as usize + y) * self.last.width() as usize + x) * 4
+    }
+
+    fn joined(&self, x: usize, y: usize) -> [u8; 4] {
+        let at = self.index(x, y);
+        std::array::from_fn(|c| self.body[at + c])
+    }
+
+    fn write_row(&mut self, next: &RgbaImage, y: usize, x: std::ops::Range<usize>) {
+        let first = y * next.width() as usize;
+        let from = &next.as_raw()[(first + x.start) * 4..(first + x.end) * 4];
+        let there = self.index(x.start, y);
+        self.body.range_mut(there..there + from.len()).zip(from).for_each(|(to, v)| *to = *v);
     }
 
     pub fn finish(self) -> RgbaImage {
@@ -710,6 +848,109 @@ mod tests {
         assert_eq!(page_rows(&screen(100, 0), &screen(150, 200)), Some((60, 360)));
         assert_eq!(page_rows(&screen(150, 0), &screen(100, 200)), Some((60, 360)));
         assert_eq!(page_rows(&screen(100, 0), &screen(100, 0)), None);
+    }
+
+    /// A page with text of its own on each line, 600 wide.
+    fn text_page(high: u32) -> RgbaImage {
+        RgbaImage::from_fn(600, high, |x, y| {
+            let line = y / 22;
+            let ink = y % 22 < 12 && x > 30 && x < 300 + hash([line as i32, 1, 2]) % 280 && hash([(x / 3) as i32, (y / 3) as i32, 5]) % 3 == 0;
+            if ink { image::Rgba([30, 30, 40, 255]) } else { image::Rgba([250, 250, 252, 255]) }
+        })
+    }
+
+    /// Such a page with something that stays in the view, scrolled by these steps: it's in the long picture once,
+    /// where the last picture that made that longer has it, and the rest is the page.
+    fn once_in(name: &str, steps: &[i32], stays: impl Fn(u32, u32) -> Option<image::Rgba<u8>>) {
+        const HEADER: u32 = 50;
+        let page = text_page(9000);
+        let blue = image::Rgba([20, 60, 120, 255]);
+        let shot = |at: i32| RgbaImage::from_fn(600, 700, |x, y| if y < HEADER { blue } else { stays(x, y).unwrap_or_else(|| *page.get_pixel(x, at as u32 + y)) });
+        let (mut at, mut top, mut end, mut newest) = (3000, 3000, 3000, 3000);
+        let mut s = Stitch::new(shot(at));
+        for step in steps {
+            at += step;
+            assert_eq!(s.add(shot(at)), Some(step.unsigned_abs()), "{name}, {steps:?}");
+            if at < top || at > end {
+                (top, end, newest) = (top.min(at), end.max(at), at);
+            }
+        }
+        let out = s.finish();
+        assert_eq!(out.height(), (end - top) as u32 + 700);
+        let right = |x: u32, y: u32| if y < HEADER { blue } else { (y + top as u32).checked_sub(newest as u32).filter(|y| *y < 700).and_then(|y| stays(x, y)).unwrap_or_else(|| *page.get_pixel(x, top as u32 + y)) };
+        let wrong: Vec<u32> = out.enumerate_pixels().filter(|(x, y, p)| **p != right(*x, *y)).map(|(_, y, _)| y).collect();
+        assert!(wrong.is_empty(), "{name}, {steps:?}: {} pixels wrong, rows {:?} to {:?}", wrong.len(), wrong.iter().min(), wrong.iter().max());
+    }
+
+    /// A box with a sign in it, at this place.
+    fn sign((x0, y0): (u32, u32), (w, h): (u32, u32), colour: [u8; 4]) -> impl Fn(u32, u32) -> Option<image::Rgba<u8>> {
+        move |x, y| {
+            let (x, y) = (x.checked_sub(x0).filter(|x| *x < w)?, y.checked_sub(y0).filter(|y| *y < h)?);
+            let edge = x.min(w - 1 - x).min(y).min(h - 1 - y) < 2;
+            Some(image::Rgba(if edge || x.abs_diff(w / 2) < 3 && y > h / 4 && y < h * 3 / 4 { [200, 40, 60, 255] } else { colour }))
+        }
+    }
+
+    #[test]
+    fn a_button_that_stays_is_there_once() {
+        let round = |x: u32, y: u32| ((x as f32 - 539.5).hypot(y as f32 - 639.5) < 28.0).then_some(image::Rgba([200, 40, 60, 255]));
+        for steps in [vec![120; 12], vec![360; 8], vec![100, 7, 300, 33, 33, 210, 5, 5, 250], vec![200, 200, -150, -90, 300, 300], vec![17; 40]] {
+            once_in("round", &steps, round);
+        }
+        // Whatever a step is: shorter than the button, just as long, or longer.
+        let red = [200, 40, 60, 255];
+        for step in (10..=200).step_by(5).chain([33, 47, 51, 56, 101, 300, 430]) {
+            let steps = vec![step; (400 / step as usize).max(5)];
+            once_in("round", &steps, round);
+            once_in("square", &steps, sign((530, 630), (50, 50), red));
+            once_in("light pill", &steps, sign((400, 620), (150, 50), [255, 255, 255, 255]));
+            once_in("bar", &steps, sign((0, 600), (600, 100), [240, 244, 200, 255]));
+        }
+        // Upwards it's the same at the top.
+        for step in [40, 55, 120] {
+            once_in("upwards", &vec![-step; 12], sign((530, 90), (50, 50), red));
+        }
+        // Without one all of it is the page.
+        once_in("nothing", &[120; 12], |_, _| None);
+    }
+
+    /// A picture that was joined at a wrong place changes nothing but its own new rows, also on a page with little on it.
+    #[test]
+    fn a_wrong_place_spoils_nothing() {
+        let page = RgbaImage::from_fn(1000, 4000, |x, y| {
+            let line = y / 90;
+            let ink = y % 90 < 9 && x > 40 && x < 300 + hash([line as i32, 4, 4]) % 640 && hash([(x / 2) as i32, (y / 2) as i32, 8]) % 3 == 0;
+            if ink { image::Rgba([30, 30, 40, 255]) } else { image::Rgba([250, 250, 252, 255]) }
+        });
+        for (button, by) in [((924..980, 720..776), [0, -22, -5, 3, 22]), ((580..980, 720..780), [0, -44, -9, 6, 30])] {
+            let (across, down) = &button;
+            let shot = |at: u32| RgbaImage::from_fn(1000, 800, |x, y| if across.contains(&x) && down.contains(&y) { image::Rgba([200, 40, 60, 255]) } else { *page.get_pixel(x, at + y) });
+            for wrong in by {
+                let mut s = Stitch::new(shot(0));
+                (1..=6).for_each(|n| s.place(shot(n * 120), s.hashes.clone(), (0, 0), 120));
+                assert!(!s.floating.is_empty());
+                let (was, high) = (s.body.clone(), s.height() as usize);
+                let next = shot(780);
+                s.place(next, s.hashes.clone(), (0, 0), 60 + wrong);
+                // (At the right place, the button before it goes.)
+                assert_eq!(s.body.range(..high * 4000).eq(&was), wrong != 0, "{across:?} {wrong}");
+            }
+        }
+    }
+
+    /// A list at the side that stays is no button: it is where it was.
+    #[test]
+    fn a_list_at_the_side_is_left_alone() {
+        let page = text_page(4000);
+        let list = |y: u32| (40..560).contains(&y) && y % 40 < 14;
+        let shot = |at: u32| RgbaImage::from_fn(600, 700, |x, y| if x > 500 { if list(y) && x % 5 < 3 { image::Rgba([0, 90, 0, 255]) } else { image::Rgba([255; 4]) } } else { *page.get_pixel(x, at + y) });
+        let mut s = Stitch::new(shot(0));
+        for n in 1..=9 {
+            assert_eq!(s.add(shot(n * 110)), Some(110));
+        }
+        let out = s.finish();
+        assert!((0..700).all(|y| out.get_pixel(502, y) == shot(0).get_pixel(502, y)));
+        assert!((0..out.height()).all(|y| (0..500).step_by(7).all(|x| out.get_pixel(x, y) == page.get_pixel(x, y))));
     }
 
     /// A wide page scrolled right and back past the start with Shift: joined exactly.
