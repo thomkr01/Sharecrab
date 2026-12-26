@@ -18,9 +18,9 @@ if KIND not in ("h264", "webm"):
     sys.exit(__doc__)
 APP = "sharecrab"
 # (The setup is the Windows download: it doesn't build on Linux.)
-PARTS = ["sharecrab-swap", *(["sharecrab-setup"] if SYSTEM == "windows" else ["sharecrab-linux", "sharecrab-picker"])]
+PARTS = ["sharecrab-cores", "sharecrab-swap", *(["sharecrab-setup"] if SYSTEM == "windows" else ["sharecrab-linux", "sharecrab-picker"])]
 # The folders in crates/ and where their tests run. A new folder has to be added here.
-FOLDERS = {"libdeflater", "picker", "setup", "swap", "system"}
+FOLDERS = {"cores", "libdeflater", "picker", "setup", "swap", "system"}
 # On Windows these use shared things (the video system, the clipboard) or measure time: one at a time.
 ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows::"]
 # What Clippy finds that is a fault, and not a question of style. The last ones are locks that are held too

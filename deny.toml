@@ -49,6 +49,7 @@ allow = [
 exceptions = [
     # Sharecrab itself.
     { crate = "sharecrab", allow = ["GPL-3.0-only"] },
+    { crate = "sharecrab-cores", allow = ["GPL-3.0-only"] },
     { crate = "sharecrab-linux", allow = ["GPL-3.0-only"] },
     { crate = "sharecrab-picker", allow = ["GPL-3.0-only"] },
     { crate = "sharecrab-setup", allow = ["GPL-3.0-only"] },

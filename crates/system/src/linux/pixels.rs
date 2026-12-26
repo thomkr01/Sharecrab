@@ -46,43 +46,49 @@ pub fn picture(
     if row == 0 || stride < row {
         return None;
     }
-    let mut pixels = Vec::with_capacity(width as usize * 4 * height as usize);
-    for line in memory.chunks(stride).take(height as usize) {
-        let line = line.get(..row)?;
-        // Each branch is a loop of its own, because one for all is slow.
-        match order {
-            Order::BLUE_FIRST => {
-                pixels.extend(
-                    line.as_chunks()
-                        .0
-                        .iter()
-                        .flat_map(|&[b, g, r, _]| [r, g, b, 255]),
-                );
+    let last = stride.checked_mul((height as usize).saturating_sub(1))?;
+    if height > 0 && memory.len() < last.checked_add(row)? {
+        return None;
+    }
+    let mut picture = RgbaImage::new(width, height);
+    let across = width as usize * 4;
+    sharecrab_cores::rows(&mut picture, across, |first, part| {
+        let lines = memory.chunks(stride).skip(first);
+        for (into, line) in part.chunks_exact_mut(across).zip(lines) {
+            red_first(&line[..row], order, into);
+        }
+    });
+    Some(picture)
+}
+
+/// One row, with red first and nothing see-through.
+fn red_first(line: &[u8], order: Order, into: &mut [u8]) {
+    // Each branch is a loop of its own, because one for all is slow.
+    match order {
+        Order::BLUE_FIRST => sharecrab_cores::copy_swapped(line, into),
+        Order::RED_FIRST => {
+            let into = into.as_chunks_mut().0;
+            for (into, &[r, g, b, _]) in into.iter_mut().zip(line.as_chunks().0) {
+                *into = [r, g, b, 255];
             }
-            Order::RED_FIRST => {
-                pixels.extend(
-                    line.as_chunks()
-                        .0
-                        .iter()
-                        .flat_map(|&[r, g, b, _]| [r, g, b, 255]),
-                );
-            }
-            _ => pixels.extend(line.chunks_exact(order.bytes).flat_map(|pixel| {
+        }
+        _ => {
+            let into = into.as_chunks_mut().0;
+            for (into, pixel) in into.iter_mut().zip(line.chunks_exact(order.bytes)) {
                 let mut number = [0; 4];
                 number[..order.bytes].copy_from_slice(pixel);
                 let number = u32::from_le_bytes(number);
                 let most = (1 << order.bits) - 1;
                 let colour = |at| (((number >> at & most) * 255 + most / 2) / most) as u8;
-                [
+                *into = [
                     colour(order.red),
                     colour(order.green),
                     colour(order.blue),
                     255,
-                ]
-            })),
+                ];
+            }
         }
     }
-    RgbaImage::from_raw(width, height, pixels)
 }
 
 /// One row, with blue first, as video wants it. The fourth byte means nothing.
@@ -96,14 +102,9 @@ pub fn blue_first(line: &[u8], order: Order, into: &mut [u8]) {
             }
         }
         _ => {
-            let row = (into.len() / 4) as u32;
-            let read = picture(line, line.len(), (row, 1), order);
-            let into = into.as_chunks_mut().0;
-            for (into, &[r, g, b, x]) in into
-                .iter_mut()
-                .zip(read.iter().flat_map(|row| row.as_raw().as_chunks().0))
-            {
-                *into = [b, g, r, x];
+            red_first(line, order, into);
+            for pixel in into.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
             }
         }
     }
@@ -139,6 +140,19 @@ mod tests {
         assert!(read(&memory[..10], 8, Order::BLUE_FIRST).is_none());
         assert!(read(&memory[..4], 8, Order::BLUE_FIRST).is_none());
         assert!(read(&memory, 0, Order::BLUE_FIRST).is_none());
+    }
+
+    /// One large enough for several cores, with a gap after each row.
+    #[test]
+    fn every_row_of_a_large_picture_is_in_its_place() {
+        let (width, height, stride) = (301, 499, 301 * 4 + 20);
+        let number = |i: usize| (i * 31 % 251) as u8;
+        let memory: Vec<u8> = (0..stride * height).map(number).collect();
+        let image = picture(&memory, stride, (width as u32, height as u32), Order::BLUE_FIRST);
+        for (x, y, pixel) in image.unwrap().enumerate_pixels() {
+            let at = y as usize * stride + x as usize * 4;
+            assert_eq!(pixel.0, [number(at + 2), number(at + 1), number(at), 255], "{x} {y}");
+        }
     }
 
     #[test]

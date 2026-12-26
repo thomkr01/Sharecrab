@@ -5,6 +5,10 @@ use std::{fs::File, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
+use rustix::{
+    fs::{MemfdFlags, memfd_create},
+    net::{AddressFamily, getsockname},
+};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -164,22 +168,21 @@ impl Changing for Eye {
 impl Shared {
     /// Fails for a server on another computer.
     pub fn new(connection: &RustConnection, size: u32) -> Result<Self> {
+        // Our own memory is handed over, and not the server's: when a stand-in for the server loses the
+        // file on the way, that is an error, while an answer without its file ends the program.
+        let family = getsockname(connection.stream())?.address_family();
+        ensure!(family == AddressFamily::UNIX, "the server is far away");
         let version = connection.shm_query_version()?.reply()?;
         ensure!(
             (version.major_version, version.minor_version) >= (1, 2),
             "the server is too old"
         );
-        let segment = connection.generate_id()?;
-        let file = connection
-            .shm_create_segment(segment, size, false)?
-            .reply()?
-            .shm_fd;
+        let file = File::from(memfd_create("sharecrab-x11", MemfdFlags::CLOEXEC)?);
+        file.set_len(size.into())?;
         // SAFETY: only the server writes here, while we wait for its answer.
-        let memory = unsafe { MmapMut::map_mut(&File::from(file))? };
-        ensure!(
-            memory.len() >= size as usize,
-            "the server shares too little"
-        );
+        let memory = unsafe { MmapMut::map_mut(&file)? };
+        let segment = connection.generate_id()?;
+        connection.shm_attach_fd(segment, file, false)?.check()?;
         Ok(Self { segment, memory })
     }
 }

@@ -13,5 +13,6 @@ gpui = { version = "=0.3.0", default-features = false, features = ["wayland"] }
 image = { version = "0.25.10", default-features = false }
 log = "0.4"
 raw-window-handle = "0.6"
+sharecrab-cores = { path = "../cores" }
 sharecrab-linux = { path = "../system" }
 uuid = { version = "1", features = ["v5"] }

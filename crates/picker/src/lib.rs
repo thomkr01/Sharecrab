@@ -301,9 +301,7 @@ async fn ask(
 fn frame(image: RgbaImage) -> Result<Arc<RenderImage>> {
     let (width, height) = image.dimensions();
     let mut pixels = image.into_raw();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
+    sharecrab_cores::swap_red_blue(&mut pixels);
     let frame = ImageFrame::from_bgra(width, height, pixels, Duration::ZERO)?;
     Ok(Arc::new(RenderImage::from_frames([frame])))
 }

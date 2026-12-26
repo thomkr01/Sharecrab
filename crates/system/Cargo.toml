@@ -35,6 +35,7 @@ dirs = "7"
 open = "5"
 sha2 = "0.11"
 signal-hook = "0.4"
+sharecrab-cores = { path = "../cores" }
 sharecrab-swap = { path = "../swap" }
 flate2 = "1"
 libc = "0.2"

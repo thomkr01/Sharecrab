@@ -15,7 +15,6 @@ mod colours;
 mod clock;
 mod convert;
 mod colorpick;
-mod cores;
 #[cfg(windows)]
 mod compare;
 mod cutlist;
@@ -24,6 +23,7 @@ mod editor;
 mod encode;
 mod every;
 use editor::photo_edit;
+use sharecrab_cores as cores;
 /// The parts that each system has its own of.
 use sys::{autostart, dragout, install, native, opener, toast};
 use os::locks;

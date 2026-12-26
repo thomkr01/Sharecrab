@@ -117,7 +117,7 @@ impl Plane {
             .into_iter()
             .map(|p| {
                 let mut px = p.image.into_raw();
-                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                crate::cores::swap_red_blue(&mut px);
                 px
             })
             .collect();

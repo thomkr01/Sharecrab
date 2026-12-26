@@ -107,17 +107,13 @@ pub fn grab_monitor(target: Rect) -> Option<RgbaImage> {
     // A game on an HDR screen: its full-range picture, turned into normal colours.
     if let Some((part, mut px)) = crate::rec_native::hdr_parts(target, crate::gpu::HdrMode::Auto, true).pop() {
         if part == target {
-            for p in px.chunks_exact_mut(4) {
-                p.swap(0, 2);
-                p[3] = 255;
-            }
+            crate::cores::swap_red_blue(&mut px);
+            px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
             return RgbaImage::from_raw(target.w as u32, target.h as u32, px);
         }
     }
     let mut px = read_screen(target, target, true)?;
-    for p in px.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
+    crate::cores::swap_red_blue(&mut px);
     RgbaImage::from_raw(target.w as u32, target.h as u32, px)
 }
 
@@ -294,17 +290,17 @@ pub fn read_screen(target: Rect, part: Rect, needed: bool) -> Option<Vec<u8>> {
         ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
         let (row, pitch) = (w as usize * 4, mapped.RowPitch as usize);
         let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (h as usize - 1) + row);
-        let mut out = Vec::with_capacity(row * h as usize);
-        for line in src.chunks(pitch) {
-            out.extend_from_slice(&line[..row]);
-        }
+        let mut out = vec![0; row * h as usize];
+        crate::cores::rows(&mut out, row, |first, lines| {
+            for (to, line) in lines.chunks_exact_mut(row).zip(src.chunks(pitch).skip(first)) {
+                to.copy_from_slice(&line[..row]);
+                to.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+            }
+        });
         ctx.Unmap(&staging, 0);
         // The copy's memory goes now, not with the next screenshot.
         drop(staging);
         ctx.Flush();
-        for p in out.chunks_exact_mut(4) {
-            p[3] = 255;
-        }
         if !turned {
             return Some(out);
         }

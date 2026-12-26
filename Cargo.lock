@@ -4871,6 +4871,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "sharecrab-cores",
  "sharecrab-linux",
  "sharecrab-picker",
  "sharecrab-swap",
@@ -4889,6 +4890,10 @@ dependencies = [
  "zip",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "sharecrab-cores"
+version = "0.1.0"
 
 [[package]]
 name = "sharecrab-linux"
@@ -4917,6 +4922,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sharecrab-cores",
  "sharecrab-swap",
  "signal-hook",
  "tar",
@@ -4939,6 +4945,7 @@ dependencies = [
  "image",
  "log",
  "raw-window-handle",
+ "sharecrab-cores",
  "sharecrab-linux",
  "uuid",
 ]

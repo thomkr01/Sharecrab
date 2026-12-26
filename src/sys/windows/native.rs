@@ -1631,8 +1631,12 @@ pub fn film(shared: &Arc<Shared>, settings: &crate::settings::Settings, gif: boo
 
 /// An area of the frozen screen, picked by the person. None: called off, or the screen can't be read.
 pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
-    let (screen, full) = whole_screen(shared)?;
-    let windows = if pick == Pick::Area { Vec::new() } else { capture::visible_windows(&[HOST_HWND.load(Ordering::SeqCst)]) };
+    // (Both at once: nothing else is needed before the picker shows.)
+    let (frozen, windows) = std::thread::scope(|s| {
+        let windows = s.spawn(|| if pick == Pick::Area { Vec::new() } else { capture::visible_windows(&[HOST_HWND.load(Ordering::SeqCst)]) });
+        (whole_screen(shared), windows.join().unwrap_or_default())
+    });
+    let (screen, full) = frozen?;
     SCROLL_OK.with(|c| c.set(pick.scrolls()));
     DRAWS.with(|d| d.set(pick.draws()));
     let taken = |r: Rect| image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image();
@@ -2437,7 +2441,9 @@ thread_local! {
     static REGION: RefCell<Option<Region>> = const { RefCell::new(None) };
 }
 
-unsafe fn dib_from(dc: HDC, w: i32, h: i32, f: impl FnOnce(&mut [u8])) -> (HDC, HBITMAP, HGDIOBJ) {
+type Dib = (HDC, HBITMAP, HGDIOBJ);
+
+unsafe fn dib_from(dc: HDC, w: i32, h: i32, f: impl FnOnce(&mut [u8])) -> Dib {
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = w;
@@ -2453,6 +2459,20 @@ unsafe fn dib_from(dc: HDC, w: i32, h: i32, f: impl FnOnce(&mut [u8])) -> (HDC, 
     let mem = CreateCompatibleDC(dc);
     let old = SelectObject(mem, bmp as _);
     (mem, bmp, old)
+}
+
+/// The frozen picture as the picker shows it: in the picked area, and around it.
+unsafe fn bright_and_dim(dc: HDC, img: &RgbaImage) -> (Dib, Dib) {
+    let (w, h, row) = (img.width() as i32, img.height() as i32, img.width() as usize * 4);
+    let bright = dib_from(dc, w, h, |to| crate::cores::rows(to, row, |first, to| crate::cores::copy_swapped(&img.as_raw()[first * row..], to)));
+    let dim = dib_from(dc, w, h, |to| {
+        crate::cores::rows(to, row, |first, to| {
+            for (to, &[r, g, b, _]) in to.as_chunks_mut::<4>().0.iter_mut().zip(img.as_raw()[first * row..].as_chunks::<4>().0) {
+                *to = [dim_value(b), dim_value(g), dim_value(r), 255];
+            }
+        })
+    });
+    (bright, dim)
 }
 
 /// Full-screen picker over a frozen picture of the screen. `then` gets its window, that still covers the
@@ -2477,23 +2497,7 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
 
     let (w, h) = (origin.w, origin.h);
     let screen_dc = GetDC(null_mut());
-    let src = img.as_raw();
-    let (bright, b1, o1) = dib_from(screen_dc, w, h, |dst| {
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = 255;
-        }
-    });
-    let (dim, b2, o2) = dib_from(screen_dc, w, h, |dst| {
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            d[0] = dim_value(s[2]);
-            d[1] = dim_value(s[1]);
-            d[2] = dim_value(s[0]);
-            d[3] = 255;
-        }
-    });
+    let ((bright, b1, o1), (dim, b2, o2)) = bright_and_dim(screen_dc, img);
     let (back, b3, o3) = dib_from(screen_dc, w, h, |_| {});
     ReleaseDC(null_mut(), screen_dc);
 
@@ -3026,17 +3030,7 @@ pub fn measure_picker() -> Option<PickerFacts> {
         // Every pixel its own colour, on a 200-grey middle (so the dimming can be read).
         let img = RgbaImage::from_fn(w as u32, h as u32, |x, y| image::Rgba([((x * 7 + y) % 200) as u8 + 20, ((y * 5 + x / 3) % 200) as u8 + 20, 200, 255]));
         let screen = GetDC(null_mut());
-        let src = img.as_raw();
-        let (bright, b1, o1) = dib_from(screen, w, h, |dst| {
-            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                (d[0], d[1], d[2], d[3]) = (s[2], s[1], s[0], 255);
-            }
-        });
-        let (dim_dc, b2, o2) = dib_from(screen, w, h, |dst| {
-            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                (d[0], d[1], d[2], d[3]) = (dim_value(s[2]), dim_value(s[1]), dim_value(s[0]), 255);
-            }
-        });
+        let ((bright, b1, o1), (dim_dc, b2, o2)) = bright_and_dim(screen, &img);
         let mut back_bits: *mut u8 = null_mut();
         let (back, b3, o3) = dib_from(screen, w, h, |px| back_bits = px.as_mut_ptr());
         ReleaseDC(null_mut(), screen);

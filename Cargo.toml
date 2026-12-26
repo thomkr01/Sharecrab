@@ -58,6 +58,8 @@ symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp
 rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "07d804e6d7c547fd308693f1391e1bdb5abd27e9" }
 # A new program in the place of the old one, for updates.
 sharecrab-swap = { path = "crates/swap" }
+# Work on the rows of a picture, on all cores.
+sharecrab-cores = { path = "crates/cores" }
 
 # Reads AVIF pictures, and with `heic` below iPhone photos (HEIC) where the system can't. The newest version isn't
 # taken by itself.

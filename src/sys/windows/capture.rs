@@ -83,14 +83,6 @@ pub fn grab_moving(r: Rect) -> Option<RgbaImage> {
     picture(r, false, true)
 }
 
-fn picture(r: Rect, with_cursor: bool, moving: bool) -> Option<RgbaImage> {
-    let mut px = grab_raw(r, with_cursor, moving)?;
-    for p in px.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
-    RgbaImage::from_raw(r.w as u32, r.h as u32, px)
-}
-
 /// The screen as Windows copied it: made into a picture only when one is wanted.
 pub struct ScreenCopy {
     area: Rect,
@@ -109,12 +101,15 @@ impl ScreenCopy {
             return None;
         }
         let all = unsafe { std::slice::from_raw_parts(self.bits, (a.w * a.h * 4) as usize) };
-        let mut px = Vec::with_capacity((r.w * r.h * 4) as usize);
-        for y in r.y - a.y..r.y - a.y + r.h {
-            let row = &all[((y * a.w + r.x - a.x) * 4) as usize..][..(r.w * 4) as usize];
-            px.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]));
-        }
-        RgbaImage::from_raw(r.w as u32, r.h as u32, px)
+        let (across, row) = (a.w as usize * 4, r.w as usize * 4);
+        let from = (r.y - a.y) as usize * across + (r.x - a.x) as usize * 4;
+        let mut out = RgbaImage::new(r.w as u32, r.h as u32);
+        crate::cores::rows(&mut out, row, |first, lines| {
+            for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
+                crate::cores::copy_swapped(&all[from + y * across..][..row], line);
+            }
+        });
+        Some(out)
     }
 }
 
@@ -192,82 +187,78 @@ fn drawn_over(r: Rect, until_covered: bool) -> bool {
     f.found
 }
 
-/// Top-down rows of blue, green, red, 255. Screens are read through the graphics driver, which
-/// sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
-fn grab_raw(r: Rect, with_cursor: bool, moving: bool) -> Option<Vec<u8>> {
+/// Screens are read through the graphics driver, which sees exactly what's shown; GDI's copy is there
+/// for a screen the driver can't read.
+fn picture(r: Rect, with_cursor: bool, moving: bool) -> Option<RgbaImage> {
     // (Also a last area that was on a screen that is gone now.)
     if r.w <= 0 || r.h <= 0 || !monitor_list().iter().any(|(m, _)| m.intersect(&r).is_some()) {
         return None;
     }
-    unsafe {
-        let screen = GetDC(null_mut());
-        if screen.is_null() {
-            return None;
+    // Screens showing HDR are read through the graphics card and turned into normal colours.
+    let mut parts = crate::rec_native::hdr_parts(r, crate::gpu::HdrMode::Auto, false);
+    let mut all_read = true;
+    for (mon, _) in monitor_list() {
+        let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
+        // A window drawn straight on the graphics card (apps made with GPUI or DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
+        let needed = moving || gpu_drawn_window_over(part);
+        // GDI is as quick for a small part, and a driver that's ready for most of a screen.
+        let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
+        let px = if needed || quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };
+        match px {
+            Some(px) => parts.push((part, px)),
+            None => all_read = false,
         }
-        let mem = CreateCompatibleDC(screen);
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = r.w;
-        bmi.bmiHeader.biHeight = -r.h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB as _;
-        let mut bits: *mut c_void = null_mut();
-        let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if dib.is_null() || bits.is_null() {
-            DeleteDC(mem);
-            ReleaseDC(null_mut(), screen);
-            return None;
-        }
-        let old = SelectObject(mem, dib as _);
-        // Screens showing HDR are read through the graphics card and turned into normal colours.
-        let mut parts = crate::rec_native::hdr_parts(r, crate::gpu::HdrMode::Auto, false);
-        let mut all_read = true;
-        for (mon, _) in monitor_list() {
-            let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
-            // A window drawn straight on the graphics card (apps made with GPUI or DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
-            let needed = moving || gpu_drawn_window_over(part);
-            // GDI is as quick for a small part, and a driver that's ready for most of a screen.
-            let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
-            let px = if needed || quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };
-            match px {
-                Some(px) => parts.push((part, px)),
-                None => all_read = false,
-            }
-        }
-        // (Windows refuses while the screen is locked or asks for an administrator: that would be black.)
-        if !all_read && BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER) == 0 {
-            SelectObject(mem, old);
-            DeleteObject(dib as _);
-            DeleteDC(mem);
-            ReleaseDC(null_mut(), screen);
-            return None;
-        }
-        GdiFlush();
-        for (part, px) in parts {
-            let all = std::slice::from_raw_parts_mut(bits as *mut u8, (r.w * r.h * 4) as usize);
-            let (row, n) = (r.w as usize * 4, part.w as usize * 4);
-            for y in 0..part.h as usize {
-                let at = ((part.y - r.y) as usize + y) * row + (part.x - r.x) as usize * 4;
-                all[at..at + n].copy_from_slice(&px[y * n..][..n]);
-            }
-        }
-        if with_cursor {
-            draw_cursor(mem, r.x, r.y);
-        }
-        GdiFlush();
-        let len = (r.w * r.h * 4) as usize;
-        let src = std::slice::from_raw_parts(bits as *const u8, len);
-        let mut out = src.to_vec();
-        for p in out.chunks_exact_mut(4) {
-            p[3] = 255;
-        }
-        SelectObject(mem, old);
-        DeleteObject(dib as _);
-        DeleteDC(mem);
-        ReleaseDC(null_mut(), screen);
-        Some(out)
     }
+    if all_read && !with_cursor {
+        return laid_out(r, parts);
+    }
+    let mut g = GdiGrabber::new(r.w, r.h)?;
+    // (Windows refuses while the screen is locked or asks for an administrator: that would be black.)
+    if !all_read && unsafe { BitBlt(g.mem, 0, 0, r.w, r.h, g.screen, r.x, r.y, RASTER) } == 0 {
+        return None;
+    }
+    let row = r.w as usize * 4;
+    let shown = g.compose(r.x, r.y, with_cursor, |all| {
+        crate::cores::rows(all, row, |first, lines| {
+            for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
+                each_part_of_row(r, y, &parts, |at, px| line[at..][..px.len()].copy_from_slice(px));
+            }
+        })
+    });
+    let mut out = RgbaImage::new(r.w as u32, r.h as u32);
+    crate::cores::rows(&mut out, row, |first, to| crate::cores::copy_swapped(&shown[first * row..], to));
+    Some(out)
+}
+
+/// What each part (rows of blue, green, red) has in row `y` of `r`, and from which byte of the row on.
+fn each_part_of_row(r: Rect, y: usize, parts: &[(Rect, Vec<u8>)], mut each: impl FnMut(usize, &[u8])) {
+    for (part, px) in parts {
+        if let Some(down) = y.checked_sub((part.y - r.y) as usize).filter(|down| *down < part.h as usize) {
+            let n = part.w as usize * 4;
+            each((part.x - r.x) as usize * 4, &px[down * n..][..n]);
+        }
+    }
+}
+
+/// The picture of `r` from the parts that the screens show. Beside them it is black.
+fn laid_out(r: Rect, mut parts: Vec<(Rect, Vec<u8>)>) -> Option<RgbaImage> {
+    let row = r.w as usize * 4;
+    let px = if parts.len() == 1 && parts[0].0 == r {
+        // (In its own memory: new memory takes longer than the work.)
+        let mut px = parts.pop()?.1;
+        crate::cores::rows(&mut px, row, |_, part| part.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]));
+        px
+    } else {
+        let mut px = vec![0; row * r.h as usize];
+        crate::cores::rows(&mut px, row, |first, lines| {
+            for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
+                line.as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
+                each_part_of_row(r, y, &parts, |at, px| crate::cores::copy_swapped(px, &mut line[at..][..px.len()]));
+            }
+        });
+        px
+    };
+    RgbaImage::from_raw(r.w as u32, r.h as u32, px)
 }
 
 /// Copies the same screen area again and again into one buffer that's made once (for
@@ -865,6 +856,29 @@ pub fn monitors() -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two screens of unlike height, with a gap between them, and an area on one screen alone.
+    #[test]
+    fn screens_are_put_together() {
+        // (Large enough for several cores, and no two rows alike.)
+        let number = |x: i32, y: i32| [(x % 251) as u8, (y % 241) as u8, (x / 251 + y / 241) as u8];
+        let part = |x, y, w, h| {
+            let px = (y..y + h).flat_map(|y| (x..x + w).flat_map(move |x| [number(x, y)[2], number(x, y)[1], number(x, y)[0], 9])).collect();
+            (Rect { x, y, w, h }, px)
+        };
+        let screens = [Rect { x: 10, y: 20, w: 300, h: 500 }, Rect { x: 350, y: 120, w: 200, h: 310 }];
+        let all = Rect { x: 10, y: 20, w: 540, h: 500 };
+        let both = laid_out(all, screens.iter().map(|s| part(s.x, s.y, s.w, s.h)).collect()).unwrap();
+        for (x, y, px) in both.enumerate_pixels() {
+            let (x, y) = (all.x + x as i32, all.y + y as i32);
+            let shown = screens.iter().any(|s| (s.x..s.x + s.w).contains(&x) && (s.y..s.y + s.h).contains(&y));
+            let [r, g, b] = if shown { number(x, y) } else { [0; 3] };
+            assert_eq!(px.0, [r, g, b, 255], "{x} {y}");
+        }
+        let one = part(7, 8, 400, 300);
+        let alone = laid_out(one.0, vec![one]).unwrap();
+        assert!(alone.enumerate_pixels().all(|(x, y, px)| px.0[..3] == number(7 + x as i32, 8 + y as i32) && px.0[3] == 255));
+    }
 
     /// Which windows region selection can snap to.
     #[test]

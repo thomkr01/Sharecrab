@@ -88,6 +88,19 @@ pub fn each<T: Sync, A: Send>(at_once: usize, all: &[T], work: impl Fn(&T) -> A 
     jobs(at_once, all.len(), || (), |_, n| work(&all[n]))
 }
 
+/// Red and blue change places in each pixel of four bytes, in the picture's own memory. Screens and
+/// windows have blue first, pictures red.
+pub fn swap_red_blue(pixels: &mut [u8]) {
+    rows(pixels, 4, |_, part| part.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2)));
+}
+
+/// Copies pixels of four bytes, with red and blue in each other's place. None stays see-through.
+pub fn copy_swapped(from: &[u8], to: &mut [u8]) {
+    for (to, &[a, b, c, _]) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+        *to = [c, b, a, 255];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +158,20 @@ mod tests {
             });
             assert_eq!(answers, all.iter().map(|n| n * 2).collect::<Vec<_>>());
             assert!(most.into_inner() <= at_once.max(1), "{count}, {at_once} at once");
+        }
+    }
+
+    /// The same bytes as one pixel after the other, whatever the size.
+    #[test]
+    fn red_and_blue_change_places() {
+        for pixels in [0, 1, 2, 5, 16_384, 16_385, 700_001] {
+            let before: Vec<u8> = (0..pixels * 4).map(|i| (i * 31 % 251) as u8).collect();
+            let right = |alpha: fn(u8) -> u8| before.chunks(4).flat_map(|p| [p[2], p[1], p[0], alpha(p[3])]).collect::<Vec<_>>();
+            let mut to = before.clone();
+            swap_red_blue(&mut to);
+            assert!(to == right(|a| a), "{pixels} pixels in place");
+            copy_swapped(&before, &mut to);
+            assert!(to == right(|_| 255), "{pixels} pixels copied");
         }
     }
 }

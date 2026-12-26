@@ -18,6 +18,7 @@ use x11rb::{
         ErrorKind, Event,
         randr::ConnectionExt as _,
         res::{ClientIdMask, ClientIdSpec, ConnectionExt as _},
+        shm::ConnectionExt as _,
         xfixes::{ConnectionExt as _, GetCursorImageReply},
         xkb::{self, ConnectionExt as _},
         xproto::{
@@ -179,10 +180,16 @@ pub fn add_pointer(connection: &RustConnection, image: &mut RgbaImage, place: Pl
 }
 
 fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<RgbaImage> {
-    let (mut picture, _) = read(connection, root.root, place)?;
-    picture.pixels_mut().for_each(|pixel| pixel[3] = 255);
+    let (mut picture, clear) = read(connection, root.root, place)?;
+    if clear {
+        picture.pixels_mut().for_each(|pixel| pixel[3] = 255);
+    }
     Ok(picture)
 }
+
+/// From so many bytes on, the server writes a picture into memory that it shares with us. For a smaller
+/// one, making that memory takes longer than sending the picture.
+const LARGE: u32 = 1 << 20;
 
 /// A part of a window or of a kept picture, and whether its fourth byte says how see-through it is.
 pub fn read(connection: &RustConnection, from: u32, place: Place) -> Result<(RgbaImage, bool)> {
@@ -198,33 +205,63 @@ pub fn read(connection: &RustConnection, from: u32, place: Place) -> Result<(Rgb
         width.try_into()?,
         height.try_into()?,
     );
-    let image = connection
-        .get_image(ImageFormat::Z_PIXMAP, from, x, y, across, down, u32::MAX)?
-        .reply()?;
+    let format = ImageFormat::Z_PIXMAP;
+    let row = width.checked_mul(4).context("the X11 picture is too wide")?;
+    let size = row.checked_mul(height);
+    let size = size.context("the X11 picture is too large")?;
+    let through_memory = || -> Result<_> {
+        let shared = film::x11::Shared::new(connection, size)?;
+        let (mask, to) = (u32::MAX, shared.segment);
+        let image = connection
+            .shm_get_image(from, x, y, across, down, mask, format.into(), to, 0)?
+            .reply()?;
+        connection.shm_detach(to)?;
+        Ok((image.depth, shared.memory))
+    };
+    let shared = (size >= LARGE).then(through_memory).and_then(|read| {
+        read.inspect_err(|error| log::info!("no memory shared with X11: {error:#}"))
+            .ok()
+    });
+    let sent;
+    let (depth, data) = match &shared {
+        Some((depth, memory)) => (*depth, &memory[..]),
+        None => {
+            sent = connection
+                .get_image(format, from, x, y, across, down, u32::MAX)?
+                .reply()?;
+            (sent.depth, &sent.data[..])
+        }
+    };
     let setup = connection.setup();
     let bits = setup
         .pixmap_formats
         .iter()
-        .find(|format| format.depth == image.depth);
+        .find(|format| format.depth == depth);
     let usual = bits.is_some_and(|format| format.bits_per_pixel == 32)
-        && matches!(image.depth, 24 | 32)
+        && matches!(depth, 24 | 32)
         && setup.image_byte_order == ImageOrder::LSB_FIRST;
     if !usual {
         bail!(
-            "this X11 screen has {} bits of colour, 24 are needed",
-            image.depth
+            "this X11 screen has {depth} bits of colour, 24 are needed"
         );
     }
-    let mut data = image.data;
-    let clear = image.depth == 32;
-    for pixel in data.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        if !clear {
-            pixel[3] = 255;
+    let data = data.get(..size as usize);
+    let data = data.context("the X11 picture is too short")?;
+    let clear = depth == 32;
+    let mut picture = RgbaImage::new(width, height);
+    let row = row as usize;
+    sharecrab_cores::rows(&mut picture, row, |first, into| {
+        let from = &data[first * row..][..into.len()];
+        if clear {
+            let into = into.as_chunks_mut().0.iter_mut();
+            for (into, &[b, g, r, a]) in into.zip(from.as_chunks().0) {
+                *into = [r, g, b, a];
+            }
+        } else {
+            sharecrab_cores::copy_swapped(from, into);
         }
-    }
-    let picture = RgbaImage::from_raw(width, height, data);
-    Ok((picture.context("the X11 picture is too short")?, clear))
+    });
+    Ok((picture, clear))
 }
 
 /// `CTRL+SHIFT+4` as modifiers and the name of the key.
@@ -787,6 +824,41 @@ mod tests {
         ] {
             assert!(symbol(name).is_some(), "{name}");
         }
+    }
+
+    /// A picture in shared memory is the one that the server sends.
+    /// Run it on a server of its own: `xvfb-run cargo test -p sharecrab-linux -- --ignored shared`.
+    #[test]
+    #[ignore = "it draws on the X11 desktop"]
+    fn a_shared_picture_is_the_one_that_is_sent() {
+        let (connection, root) = connect().unwrap();
+        let (width, height) = (640, 480);
+        assert!(width * height * 4 >= LARGE);
+        let kept = connection.generate_id().unwrap();
+        let (across, down) = (width as u16, height as u16);
+        connection
+            .create_pixmap(root.root_depth, kept, root.root, across, down)
+            .unwrap();
+        let pen = connection.generate_id().unwrap();
+        connection.create_gc(pen, kept, &Default::default()).unwrap();
+        let drawn: Vec<u8> = (0..width * 4 * 40).map(|i| (i * 31 % 251) as u8).collect();
+        for y in (0..height as i16).step_by(40) {
+            let from = y as usize;
+            let part = [&drawn[from..], &drawn[..from]].concat();
+            let format = ImageFormat::Z_PIXMAP;
+            connection
+                .put_image(format, kept, pen, across, 40, 0, y, 0, root.root_depth, &part)
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        let part = |y, height| {
+            let place = Place { x: 0, y, width, height };
+            read(&connection, kept, place).unwrap().0.into_raw()
+        };
+        film::x11::Shared::new(&connection, LARGE).unwrap();
+        let sent: Vec<u8> = (0..4).flat_map(|n| part(n * 120, 120)).collect();
+        assert!(part(0, height) == sent);
     }
 
     /// Run it on a server of its own: `xvfb-run cargo test -p sharecrab-linux -- --ignored layout`.
