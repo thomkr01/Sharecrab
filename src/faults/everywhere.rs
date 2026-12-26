@@ -101,6 +101,15 @@ fn every_code_is_used() {
     assert!(without.is_empty(), "{without:?}");
 }
 
+/// A file that a window deletes says that it's still there when the job breaks off, also on the thread of its own where
+/// the system deletes it.
+#[test]
+fn every_delete_has_its_code() {
+    let sources = crate::sys::parity::every_source();
+    let jobs: Vec<_> = sources.iter().filter(|(name, _)| !name.starts_with("faults")).flat_map(|(name, text)| text.lines().filter(|line| ["viewer::recycle(", "files::recycle("].iter().any(|way| line.contains(way))).map(move |line| (name, line.trim()))).collect();
+    assert!(jobs.len() > 1 && jobs.iter().all(|(_, line)| line.contains("Code::Delete,")), "{jobs:?}");
+}
+
 /// A lock that a broken-off task leaves locked for ever stops everything after it.
 #[test]
 fn every_lock_opens_again() {
