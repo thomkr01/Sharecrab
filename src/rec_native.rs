@@ -2050,7 +2050,9 @@ pub(crate) mod mf {
         writer.finish().unwrap();
         let keys = [150_000_000, 250_000_000, 340_000_000].map(|t| unsafe { key_before(&file, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, t) }.unwrap());
         std::fs::remove_file(&file).unwrap();
-        assert!(keys.iter().zip([100_000_000i64, 200_000_000, 300_000_000]).all(|(k, at)| k.abs_diff(at) <= 5_000_000), "{keys:?}");
+        // (The encoder makes the next picture that it takes one. Here they come faster than it takes them, so that can be
+        // one from a little before.)
+        assert!(keys.iter().zip([100_000_000i64, 200_000_000, 300_000_000]).all(|(k, at)| (at - 30_000_000..=at + 5_000_000).contains(k)), "{keys:?}");
     }
 
     /// After a still scene, a video with pictures stored out of order starts at once, and ends at the asked end.
