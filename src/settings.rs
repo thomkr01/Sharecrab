@@ -487,6 +487,9 @@ pub struct Settings {
     pub after_update_window: Option<Vec<f32>>,
     /// The page that was open then.
     pub after_update_page: Option<String>,
+    /// Sharecrab was installed over settings that were there: its next window opens through the shutter. (On
+    /// Windows the setup shows it.)
+    pub shutter_next: bool,
     /// owner/name of the GitHub repository releases come from (empty: the one it was built from).
     pub update_repo: String,
     /// The local log (Documents\\Sharecrab\\Logs) switched off.
@@ -713,6 +716,7 @@ impl Default for Settings {
             at_next_start: Vec::new(),
             after_update_window: None,
             after_update_page: None,
+            shutter_next: false,
             update_repo: String::new(),
             disable_logging: false,
             told_about_tray: false,

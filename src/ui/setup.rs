@@ -9,6 +9,16 @@ fn good_moment(item: &Item) -> bool {
     crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::os::pc::on_battery())
 }
 
+/// The window is on the screen (or is to stay hidden), and its loop has run for a second then: the setup of an update may delete the version from before.
+#[cfg(windows)]
+fn answers(cx: &Cx) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOOP_PROVEN).await;
+        crate::updates::only_setup(crate::updates::ANSWERS);
+    })
+    .detach();
+}
+
 impl App {
     /// The main window is made: put it in its place and start.
     #[cfg(windows)]
@@ -19,17 +29,17 @@ impl App {
             // (What it shows is drawn once it's opened.)
             cx.notify();
         }
-        if let Opens::At(_, Some(page)) = &opens {
+        if let Opens::At(_, Some(page)) | Opens::Under(_, Some(page)) = &opens {
             self.open_named(page);
         }
-        let shutter = if let Opens::Under(shutter) = &opens { Some(*shutter) } else { None };
+        let shutter = if let Opens::Under(shutter, _) = &opens { Some(*shutter) } else { None };
         outside(cx, move || {
             window::center_sized(hwnd, (w, h));
             match opens {
                 Opens::Hidden => {}
                 _ if aside => show_aside(hwnd),
                 Opens::Centered => raise_window(hwnd),
-                Opens::Under(_) => {}
+                Opens::Under(..) => {}
                 Opens::At(p, _) => {
                     crate::native::put_back(hwnd, &p);
                     raise_window(hwnd);
@@ -42,21 +52,19 @@ impl App {
         });
         if let Some(shutter) = shutter {
             cx.spawn_in(window, async move |_, cx| {
-                while !shutter.may_show() {
+                let since = std::time::Instant::now();
+                while !shutter.may_show(since) {
                     cx.background_executor().timer(Duration::from_millis(5)).await;
                 }
                 shutter.show(hwnd);
                 // The second call comes only when its first picture is drawn.
                 cx.on_next_frame(move |window, _| window.on_next_frame(move |_, _| shutter.drawn(hwnd)));
+                let _ = cx.update(|_, cx| answers(cx));
             })
             .detach();
+        } else {
+            answers(cx);
         }
-        // Its loop has run for a second by then: the setup of an update may delete the version from before.
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(LOOP_PROVEN).await;
-            crate::updates::only_setup(crate::updates::ANSWERS);
-        })
-        .detach();
         self.begin(false, cx);
         if self.shot.is_some() {
             self.take_picture(window, cx);

@@ -5,6 +5,8 @@ pub use crate::replay::most_megabytes as replay_megabytes;
 pub use super::rulerbar::{ruler_open, toggle_ruler};
 pub use super::screens::{highlighter_on, monitor_test as test_monitor, toggle_toolbar, toolbar_open, toolbar_place};
 pub use super::alone::{alone, signal_existing_instance};
+pub use super::place::{place_of, placed, put_back};
+use super::place::{at_most_free, center_over, free_of};
 use crate::actions::{self, do_action, fixed_region, Draws, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::action::{Does, Filmed};
@@ -789,10 +791,11 @@ pub unsafe fn center_window(hwnd: HWND) {
 pub unsafe fn center_window_sized(hwnd: HWND, size: (f32, f32)) {
     // There first: it then has that screen's scale.
     center_window(hwnd);
-    center_at_scale(hwnd, size, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96));
+    size_at_scale(hwnd, size, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96));
+    center_window(hwnd);
 }
 
-unsafe fn center_at_scale(hwnd: HWND, (w, h): (f32, f32), dpi: u32) {
+unsafe fn size_at_scale(hwnd: HWND, (w, h): (f32, f32), dpi: u32) {
     let k = dpi as f32 / 96.0;
     let (mut all, mut inside): (RECT, RECT) = std::mem::zeroed();
     GetWindowRect(hwnd, &mut all);
@@ -800,24 +803,6 @@ unsafe fn center_at_scale(hwnd: HWND, (w, h): (f32, f32), dpi: u32) {
     let frame = (all.right - all.left - inside.right, all.bottom - all.top - inside.bottom);
     let (w, h) = at_most_free(&all, ((w * k).round() as i32 + frame.0, (h * k).round() as i32 + frame.1));
     SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    center_window(hwnd);
-}
-
-/// This size, or what the taskbar leaves free of the screen that has most of `at`.
-unsafe fn at_most_free(at: &RECT, (w, h): (i32, i32)) -> (i32, i32) {
-    free_of(at).map_or((w, h), |free| (w.min(free.0), h.min(free.1)))
-}
-
-/// What the taskbar leaves free of the screen that has most of `at`: width, height.
-unsafe fn free_of(at: &RECT) -> Option<(i32, i32)> {
-    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
-    let mut screen: MONITORINFO = std::mem::zeroed();
-    screen.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromRect(at, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
-        return None;
-    }
-    let free = screen.rcWork;
-    Some((free.right - free.left, free.bottom - free.top))
 }
 
 /// The scale (96 is 100 %) that a card is drawn at, which has `size` at 100 %: that of its screen, or a
@@ -836,8 +821,8 @@ pub fn scale_in(dpi: u32, (w, h): (f32, f32), free: (i32, i32)) -> u32 {
 }
 
 /// The window as a bare card: no title bar or frame, round corners, `size` inside (at 100 %), in the
-/// middle of the screen.
-pub fn as_card(hwnd: isize, size: (f32, f32)) {
+/// middle of the screen, or of the window that had the place `over` (`place_of`).
+pub fn as_card(hwnd: isize, size: (f32, f32), over: Option<&[f32]>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, WM_DPICHANGED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME};
     let h = hwnd as HWND;
     unsafe {
@@ -849,13 +834,16 @@ pub fn as_card(hwnd: isize, size: (f32, f32)) {
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 33, &round as *const u32 as _, 4);
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 34, &no_border as *const u32 as _, 4);
         // There first: it then has that screen's scale.
-        center_window(h);
+        let over = over.and_then(placed);
+        let middle = || over.as_ref().map_or_else(|| center_window(h), |at| center_over(h, at));
+        middle();
         let dpi = card_scale(hwnd, size);
         // Everything on the card is drawn at that scale, as on a screen that has it.
         let mut at: RECT = std::mem::zeroed();
         GetWindowRect(h, &mut at);
         SendMessageW(h, WM_DPICHANGED, (dpi | dpi << 16) as usize, &raw const at as isize);
-        center_at_scale(h, size, dpi);
+        size_at_scale(h, size, dpi);
+        middle();
     }
 }
 
@@ -876,7 +864,7 @@ pub fn drag_card(hwnd: isize, size: (f32, f32), cx: &gpui::App) {
             let mut inside: RECT = unsafe { std::mem::zeroed() };
             let there = unsafe { GetClientRect(hwnd as HWND, &mut inside) } != 0;
             if there && inside.right != (size.0 * card_scale(hwnd, size) as f32 / 96.0).round() as i32 {
-                as_card(hwnd, size);
+                as_card(hwnd, size, None);
             }
         })
         .detach();
@@ -888,39 +876,6 @@ fn drag_window(hwnd: isize) {
     unsafe {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         PostMessageW(hwnd as HWND, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-    }
-}
-
-/// Where a window is: x, y, width, height in the screen's pixels, 1 when maximised, and 1 to say
-/// they are pixels (versions before wrote five numbers, in points).
-pub fn place_of(hwnd: isize) -> Option<Vec<f32>> {
-    unsafe {
-        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
-        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        if GetWindowPlacement(hwnd as _, &mut p) == 0 {
-            return None;
-        }
-        let r = p.rcNormalPosition;
-        let full = p.showCmd == SW_SHOWMAXIMIZED as u32;
-        Some(vec![r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, f32::from(full), 1.0])
-    }
-}
-
-/// Put a window back where `place_of` found it, and show it.
-pub fn put_back(hwnd: isize, at: &[f32]) {
-    unsafe {
-        let k = if at.len() > 5 { 1.0 } else { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _).max(96) as f32 / 96.0 };
-        let v = |i: usize| (at[i] * k).round() as i32;
-        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
-        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        let mut place = RECT { left: v(0), top: v(1), right: v(0) + v(2), bottom: v(1) + v(3) };
-        let (w, h) = at_most_free(&place, (v(2), v(3)));
-        (place.right, place.bottom) = (place.left + w, place.top + h);
-        p.rcNormalPosition = place;
-        p.showCmd = if at[4] > 0.5 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
-        // Twice: going to a screen with another scale changes its size on the way.
-        SetWindowPlacement(hwnd as _, &p);
-        SetWindowPlacement(hwnd as _, &p);
     }
 }
 

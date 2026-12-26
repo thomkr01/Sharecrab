@@ -754,7 +754,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
     let view = wordmark_view().0;
     let mark_w = width * MARK_WIDE;
     let mark_h = mark_w * view[3] / view[2];
-    let mark_top = mark_top.unwrap_or(if title.is_some() { height * 0.11 } else { (height * 0.78 - mark_h) / 2.0 });
+    let mark_top = mark_top.unwrap_or(if title.is_some() { titled_top(height) } else { (height * 0.78 - mark_h) / 2.0 });
     let mark_px = ((mark_w * scale).round().max(1.0) as u32, (mark_h * scale).round().max(1.0) as u32);
     let theme = theme();
     let state = window.use_keyed_state(key, cx, |_, cx| {
@@ -874,6 +874,11 @@ fn banner_paths(fills: &[&str]) -> String {
             BANNER[at..].find("/>").map(|end| BANNER[at..at + end + 2].to_string())
         })
         .collect()
+}
+
+/// Where the wordmark's top is in a banner that says what's going on.
+pub fn titled_top(height: f32) -> f32 {
+    height * 0.11
 }
 
 /// The room the wordmark's picture leaves around its letters, as a part of the letters' height.

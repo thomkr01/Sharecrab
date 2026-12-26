@@ -45,42 +45,62 @@ pub trait Place {
     fn settle(&self) -> Result<(), String>;
 }
 
+/// What shows an update while it runs. It must answer at once: the update waits for it. (`()` shows nothing.)
+pub trait Shows {
+    /// The new version starts now, with these arguments too.
+    fn starts(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// It started, as this process.
+    fn started(&mut self, _process: u32) {}
+    /// It's there.
+    fn up(&mut self) {}
+    /// It doesn't work: the one from before comes back.
+    fn failed(&mut self) {}
+}
+
+impl Shows for () {}
+
 /// Close the installed Sharecrab, put the program from the setup `from` in its place and start it with
-/// `args`. If it doesn't come up, the old one is put back and started. `up`: the new one is there.
-pub fn update(p: &impl Place, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
+/// `args`. If it doesn't come up, the old one is put back and started.
+pub fn update(p: &impl Place, from: &Path, args: &[&str], mut shows: impl Shows) -> Updated {
     let exe = p.exe();
     if let Err(e) = p.prepare() {
         return Updated::Not(e);
     }
-    let start = || Command::new(exe).arg("--after-update").args(args).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
+    let start = |more: Vec<String>| Command::new(exe).arg("--after-update").args(args).args(more).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
     if let Err(e) = p.close() {
         // (Closed already, when only a viewer stays open. Else the one that runs stays.)
-        let _ = start();
+        let _ = start(Vec::new());
         return Updated::Not(e);
     }
     let kept = crate::updates::Kept::now();
     let swap = Swap::new(exe);
     let runs = p.put_in().and_then(|()| {
         crate::updates::note_installed(from);
-        let mut new = start().map_err(|e| format!("The new Sharecrab didn't start: {e}"))?;
+        // (With arguments, it opens no window: there is nothing to show.)
+        let more = if args.is_empty() { shows.starts() } else { Vec::new() };
+        let mut new = start(more).map_err(|e| format!("The new Sharecrab didn't start: {e}"))?;
+        shows.started(new.id());
         comes_up(&mut new, p).inspect_err(|_| {
             let _ = new.kill();
             let _ = new.wait();
         })?;
-        up();
+        shows.up();
         stays_up(&mut new).inspect_err(|_| {
             let _ = new.kill();
             let _ = new.wait();
         })
     });
     if let Err(e) = runs {
+        shows.failed();
         kept.put_back(from);
         match if swap.unfinished() { swap.put_back() } else { Ok(()) } {
             Ok(()) => drop(swap.finish()),
             // (It stays beside the new one.)
             Err(e) => crate::applog::line(&format!("Error: the Sharecrab from before couldn't be put back: {e}")),
         }
-        let _ = start();
+        let _ = start(Vec::new());
         return Updated::PutBack(e);
     }
     if let Err(e) = p.settle() {

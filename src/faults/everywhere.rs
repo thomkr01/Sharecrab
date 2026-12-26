@@ -68,7 +68,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
 /// have a reason of their own.
 const FOR_A_WINDOW: &[(&str, usize, &str)] = &[
     ("sys/linux/install.rs", 1, "the question before removing, a program of its own"),
-    ("sys/windows/install.rs", 4, "the setup, a program of its own"),
+    ("sys/windows/install.rs", 6, "the setup, a program of its own, and its shutter, which catches what breaks off"),
 ];
 
 const THREADS: [&str; 3] = ["thread::spawn(", "thread::Builder::new()", "working::spawn("];

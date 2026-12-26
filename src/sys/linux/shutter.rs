@@ -1,6 +1,6 @@
-//! The shutter in the app's own window, at its first start: the C turns on the setup's card, closes over it
-//! and opens on the app. (There is no setup here, and no desktop lets a program place one window over
-//! another.)
+//! The shutter in the app's own window, when it opens first after an installation or an update: the C turns
+//! on the setup's card, closes over it and opens on the app. (There is no setup here, and no desktop lets a
+//! program place one window over another.)
 
 use crate::icons::Turning;
 use crate::shutter::{bytes, is_over, loads, pose, Pose, Start, CLOSES, RESTS};
@@ -48,9 +48,33 @@ const HALF: f32 = 60.0;
 /// When it opens.
 const OPENED: f32 = CLOSES + RESTS;
 
-/// Sharecrab is new here: the shutter opens with its first window.
-pub fn wanted() {
-    WANTED.store(crate::sys::pc::moves(), Ordering::Relaxed);
+/// Sharecrab starts: its next window opens through the shutter when Sharecrab is new here, was installed
+/// over another, or was updated. `opens`: with a window (an update in the tray never shows the shutter).
+pub fn first_start(opens: bool, after_update: bool) {
+    let new = !crate::settings::data_dir().exists();
+    let mut s = crate::settings::Settings::load();
+    // (Not when the version from before is back.)
+    let updated = after_update && s.update_installed.is_some();
+    let installed = std::mem::take(&mut s.shutter_next);
+    if installed {
+        s.save();
+    }
+    if comes(opens, new || updated, installed) {
+        WANTED.store(crate::sys::pc::moves(), Ordering::Relaxed);
+    }
+}
+
+/// (Installed while it didn't run, it may start in the tray: the shutter then waits for its first window.)
+fn comes(opens: bool, new_or_updated: bool, installed: bool) -> bool {
+    installed || opens && new_or_updated
+}
+
+#[test]
+fn an_update_in_the_tray_never_shows_the_shutter() {
+    assert!(comes(true, true, false), "new, or updated by hand");
+    assert!(comes(true, false, true) && comes(false, false, true), "installed over another");
+    assert!(!comes(false, true, false), "updated in the tray");
+    assert!(!comes(true, false, false), "any other start");
 }
 
 /// The main window was made: the shutter is over it from its first picture on, if it's wanted.

@@ -1,9 +1,10 @@
-//! The shutter from the setup's card to the app, on a first install: a see-through window of the setup that
-//! lies over both. The C that turns on the card closes over it, the installed Sharecrab opens under it, and the
+//! The shutter from the setup's card to the app, after an installation or an update: a see-through window of the
+//! setup that lies over both. The C that turns on the card closes over it, Sharecrab opens under it, and the
 //! shutter opens on that. One program draws all of it, so nothing has to fit together on the screen.
 
 use crate::icons::{Turn, Turning};
 use crate::install;
+use crate::os::once::Held;
 use crate::shutter::{bytes, is_over, loads, pose, Pose, Start, CLOSES};
 use std::path::Path;
 use std::process::{Child, Command};
@@ -20,7 +21,7 @@ use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCo
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
@@ -28,17 +29,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// How long the closed shutter waits for Sharecrab. Then it opens on the card.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long Sharecrab keeps its window back at most: a graphics driver can hang.
+const KEPT_BACK: Duration = Duration::from_secs(5);
 /// How round Windows 11 makes a window's corners, at 100 %.
 const CORNER: f32 = 8.0;
 
 /// The argument that has Sharecrab open under the setup's shutter. After it comes where.
 const UNDER: &str = "--under-setup";
 
-/// Where the window opens under the shutter of this setup (its process): left, top, width, height.
+/// Where the window opens under the shutter of this setup (its process): left, top, width, height, and
+/// whether it fills its screen (the place is then the one it goes back to).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
     setup: u32,
     at: [i32; 4],
+    full: bool,
 }
 
 impl Under {
@@ -46,12 +51,12 @@ impl Under {
         let given = args.iter().skip_while(|a| *a != UNDER).nth(1)?;
         let mut numbers = given.split(',').map(str::parse::<i64>);
         let mut next = || numbers.next()?.ok();
-        Some(Under { setup: next()?.try_into().ok()?, at: [next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?] })
+        Some(Under { setup: next()?.try_into().ok()?, at: [next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?], full: next()? == 1 })
     }
 
     fn argument(&self) -> String {
         let [x, y, w, h] = self.at;
-        format!("{},{x},{y},{w},{h}", self.setup)
+        format!("{},{x},{y},{w},{h},{}", self.setup, i32::from(self.full))
     }
 
     /// Held by Sharecrab once its window is drawn.
@@ -59,7 +64,7 @@ impl Under {
         format!("SharecrabUnder{}", self.setup)
     }
 
-    /// Held by the setup, for as long as it runs; and once the shutter is closed.
+    /// Held by the setup until the shutter is gone; and from when it's closed.
     fn plays(&self) -> String {
         format!("SharecrabShutter{}", self.setup)
     }
@@ -69,9 +74,9 @@ impl Under {
     }
 
     /// The window is larger than the card, so it would be seen before the shutter is closed.
-    /// (A setup that is gone hides nothing any more.)
-    pub fn may_show(&self) -> bool {
-        crate::updates::held(&self.closed()) || !self.goes_on()
+    /// (A shutter that is gone hides nothing any more.) `since`: when it was asked first.
+    pub fn may_show(&self, since: Instant) -> bool {
+        crate::updates::held(&self.closed()) || !self.goes_on() || since.elapsed() > KEPT_BACK
     }
 
     fn goes_on(&self) -> bool {
@@ -81,10 +86,29 @@ impl Under {
     /// The window comes up behind the shutter, at once and without the keyboard: the setup hands that over.
     pub fn show(&self, hwnd: isize) {
         let [x, y, w, h] = self.at;
+        let other = self.other_in_use();
         without_opening(hwnd, true);
+        if self.full {
+            crate::native::put_back(hwnd, &[x as f32, y as f32, w as f32, h as f32, 1.0, 1.0]);
+        }
         // Twice: going to a screen with another scale changes its size on the way.
-        for _ in 0..2 {
-            unsafe { SetWindowPos(hwnd as _, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+        for _ in 0..if self.full { 0 } else { 2 } {
+            unsafe { SetWindowPos(hwnd as _, other.unwrap_or(HWND_TOP), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+        }
+        // (It came too late for the shutter: nobody hands it the keyboard.)
+        if other.is_none() && !self.goes_on() {
+            super::window::raise_window(hwnd);
+        }
+    }
+
+    /// Another program that is in use by now: the window comes behind it.
+    fn other_in_use(&self) -> Option<HWND> {
+        unsafe {
+            let (front, mut of) = (GetForegroundWindow(), 0);
+            GetWindowThreadProcessId(front, &mut of);
+            // (Behind a window that stays on top, it would stay on top too.)
+            let on_top = GetWindowLongPtrW(front, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            (![0, self.setup, std::process::id()].contains(&of)).then_some(if on_top { HWND_TOP } else { front })
         }
     }
 
@@ -95,7 +119,7 @@ impl Under {
     }
 }
 
-/// Whether this Sharecrab is still behind the shutter of its setup.
+/// Whether this Sharecrab is still behind the shutter of the setup.
 pub fn behind() -> bool {
     Under::from_arguments(&std::env::args().collect::<Vec<_>>()).is_some_and(|under| under.goes_on())
 }
@@ -148,25 +172,76 @@ pub struct Turned {
     pub turn: Turn,
 }
 
-/// Plays the shutter over the setup's card, and starts the installed program `exe` under it. `room`: the
-/// size inside Sharecrab's window. It takes as long as the shutter: not for a thread that draws. False:
-/// Sharecrab isn't there, the card goes on.
-pub fn play(card: isize, c: Turned, room: (f32, f32), exe: &Path) -> bool {
-    // (Something else is in use by now: nothing may come up over it.)
-    if unsafe { GetForegroundWindow() } != card as HWND {
-        return false;
+/// A shutter that is about to play over a card. While it's there, a Sharecrab that starts with its arguments
+/// keeps its window back until the shutter is closed.
+pub struct Shutter {
+    scene: Scene,
+    under: Under,
+    // (The last to go: whatever is given up here must not show itself before.)
+    _plays: Held,
+}
+
+impl Shutter {
+    /// None: it isn't shown here. `room`: the size inside Sharecrab's window. `was`: where that window was
+    /// before an update (`native::place_of`).
+    pub fn over(card: isize, c: Turned, room: (f32, f32), was: Option<&[f32]>) -> Option<Shutter> {
+        // (Something else is in use by now: nothing may come up over it.)
+        if !crate::sys::pc::moves() || unsafe { GetForegroundWindow() } != card as HWND {
+            return None;
+        }
+        let (scene, full) = unsafe { Scene::new(card as HWND, c, room, was) }?;
+        let (w, h) = size(&scene.window);
+        let under = Under { setup: std::process::id(), at: [scene.window.left, scene.window.top, w, h], full };
+        Some(Shutter { scene, _plays: Held::new(&under.plays()), under })
     }
-    let scene = unsafe { Scene::new(card as HWND, c, room) };
-    let played = scene.ok_or_else(|| E_FAIL.into()).and_then(|scene| scene.play(exe));
-    played.unwrap_or_else(|e| {
-        crate::applog::line(&format!("Error: the shutter couldn't be shown: {e}"));
-        false
-    })
+
+    /// What Sharecrab is started with.
+    pub fn arguments(&self) -> [String; 2] {
+        [UNDER.into(), self.under.argument()]
+    }
+
+    /// Plays it over the card, and opens it on the Sharecrab that `app` tells of. It takes as long as the
+    /// shutter: not for a thread that draws. False: Sharecrab isn't there, the card goes on.
+    pub fn play(self, app: Receiver<Told>) -> bool {
+        // (An update goes on without it, whatever happens here.)
+        let played = crate::faults::caught(crate::faults::Code::Background, || self.scene.play(&self.under, app));
+        played.unwrap_or(Ok(false)).unwrap_or_else(|e| {
+            crate::applog::line(&format!("Error: the shutter couldn't be shown: {e}"));
+            false
+        })
+    }
+
+    /// The same, and starts the installed program `exe` for it.
+    pub fn play_and_start(self, exe: &Path) -> bool {
+        let (tell, told) = channel();
+        let mut start = Command::new(exe);
+        start.current_dir(exe.parent().unwrap_or(exe)).args(self.arguments());
+        // Windows can take a second to start a new program (it is scanned first).
+        std::thread::spawn(move || {
+            let started = start.spawn().inspect_err(|e| crate::applog::line(&format!("Error: Sharecrab couldn't be started: {e}")));
+            tell.send(started.map_or(Told::Gone, |child| Told::Runs(Running::Ours(child))))
+        });
+        self.play(told)
+    }
+}
+
+/// Where a window of this place and size goes so that all of the card lies in it: moved as little as possible,
+/// and not larger than `room`. (It may lie partly outside of that, as it was left there.)
+fn around(card: &RECT, was: &RECT, room: &RECT) -> RECT {
+    let along = |was: (i32, i32), card: (i32, i32), room: (i32, i32)| {
+        let long = (was.1 - was.0).min(room.1 - room.0).max(card.1 - card.0);
+        let from = was.0.max(card.1 - long).min(card.0);
+        (from, from + long)
+    };
+    let (left, right) = along((was.left, was.right), (card.left, card.right), (room.left, room.right));
+    let (top, bottom) = along((was.top, was.bottom), (card.top, card.bottom), (room.top, room.bottom));
+    RECT { left, top, right, bottom }
 }
 
 /// The card, and where the app's window comes.
 struct Scene {
-    card: HWND,
+    /// (A number, so that another thread can play it.)
+    card: isize,
     start: Start,
     turn: Turn,
     /// All of the window with its unseen borders, and what is seen of it.
@@ -189,13 +264,15 @@ fn size(r: &RECT) -> (i32, i32) {
 }
 
 impl Scene {
-    unsafe fn new(card: HWND, c: Turned, room: (f32, f32)) -> Option<Scene> {
+    /// With whether the app's window fills the screen.
+    unsafe fn new(card: HWND, c: Turned, room: (f32, f32), was: Option<&[f32]>) -> Option<(Scene, bool)> {
         let dpi = GetDpiForWindow(card).max(96);
         let k = dpi as f32 / 96.0;
         let mut on: RECT = std::mem::zeroed();
         let mut screen: MONITORINFO = std::mem::zeroed();
         screen.cbSize = size_of::<MONITORINFO>() as u32;
-        if GetWindowRect(card, &mut on) == 0 || GetMonitorInfoW(MonitorFromWindow(card, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
+        let on_screen = MonitorFromWindow(card, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(card, &mut on) == 0 || GetMonitorInfoW(on_screen, &mut screen) == 0 {
             return None;
         }
         let mut all = RECT { left: 0, top: 0, right: (room.0 * k).round() as i32, bottom: (room.1 * k).round() as i32 };
@@ -205,15 +282,17 @@ impl Scene {
         // Sharecrab draws its title bar inside the window: above it is only Windows' thin line.
         let line = line_of(card);
         all.top = -line.unwrap_or(0);
-        // Around the card, and no larger than what the taskbar leaves free of the screen.
-        let ((w, h), work) = (size(&all), screen.rcWork);
-        let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
-        let place = |middle: i32, long: i32, from: i32, to: i32| (middle - long / 2).min(to - long).max(from);
-        let (x, y) = (place((on.left + on.right) / 2, w, work.left, work.right), place((on.top + on.bottom) / 2, h, work.top, work.bottom));
-        let window = RECT { left: x, top: y, right: x + w, bottom: y + h };
         // (Of its borders at the sides and below, only that line is seen.)
         let border = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - line.unwrap_or(1);
-        let seen = RECT { left: x + border, top: y, right: x + w - border, bottom: y + h - border };
+        let ((w, h), (x, y), work) = (size(&all), ((on.left + on.right) / 2, (on.top + on.bottom) / 2), screen.rcWork);
+        // Where it was, if that is on the card's screen. Else in the middle over the card, and on the screen.
+        let (was, full) = was.and_then(crate::native::placed).filter(|(was, _)| MonitorFromRect(was, MONITOR_DEFAULTTONULL) == on_screen).unwrap_or_else(|| {
+            let (left, top) = ((x - w / 2).min(work.right - w).max(work.left), (y - h / 2).min(work.bottom - h).max(work.top));
+            (RECT { left, top, right: left + w, bottom: top + h }, false)
+        });
+        let holds = RECT { left: on.left - border, top: on.top, right: on.right + border, bottom: on.bottom + border };
+        let window = if full { was } else { around(&holds, &was, &work) };
+        let seen = if full { work } else { RECT { left: window.left + border, top: window.top, right: window.right - border, bottom: window.bottom - border } };
         let middle = ((seen.left + seen.right) as f32 / 2.0, (seen.top + seen.bottom) as f32 / 2.0);
         // (The card shows the C's picture on whole pixels. A small screen has a smaller card.)
         let side = (c.half * 2.0 * c.scale).round();
@@ -225,11 +304,12 @@ impl Scene {
             alone: false,
             card: [on.left as f32 - middle.0, on.top as f32 - middle.1, on.right as f32 - middle.0, on.bottom as f32 - middle.1],
         };
-        let corner = if crate::sys::pc::windows_build() < 22000 { 0.0 } else { CORNER * k };
-        Some(Scene { card, start, turn: c.turn, window, seen, corner })
+        let corner = if full || crate::sys::pc::windows_build() < 22000 { 0.0 } else { CORNER * k };
+        Some((Scene { card: card as isize, start, turn: c.turn, window, seen, corner }, full))
     }
 
-    fn play(mut self, exe: &Path) -> Result<bool> {
+    fn play(mut self, under: &Under, app: Receiver<Told>) -> Result<bool> {
+        let mut app = Starting { told: app, running: None, gone: false };
         let mut cover = Cover::new(&self.seen)?;
         let mut turning = Turning::new();
         SKIPPED.store(false, Ordering::Relaxed);
@@ -244,22 +324,23 @@ impl Scene {
         let began = Instant::now();
         self.start.frame = (self.start.frame + (began - self.turn.then).as_secs_f32() * 60.0).floor();
         first(&self.start)?;
+        if self.left(&cover, &app) {
+            return Ok(false);
+        }
         cover.show();
-        let (w, h) = size(&self.window);
-        let under = Under { setup: std::process::id(), at: [self.window.left, self.window.top, w, h] };
-        crate::updates::only_setup(&under.plays());
-        let mut app = Starting::new(exe, &under);
         let mut there = None;
-        let shown = self.show(began, &mut cover, &mut turning, &under, &mut app, &mut there);
+        let shown = self.show(began, &mut cover, &mut turning, under, &mut app, &mut there);
         // Whatever went wrong on the way: a Sharecrab that is there goes on, any other is given up.
         if there.is_some() {
+            // (Also when it came while the shutter opened on the card.)
+            unsafe { ShowWindowAsync(self.card as HWND, SW_HIDE) };
             app.stays();
         } else {
             drop(app);
         }
         // (Only the program in use may hand that on.)
         if unsafe { GetForegroundWindow() } == cover.hwnd {
-            unsafe { SetForegroundWindow(there.map_or(self.card, |window| window as HWND)) };
+            unsafe { SetForegroundWindow(there.unwrap_or(self.card) as HWND) };
         }
         match shown {
             Err(e) if there.is_none() => Err(e),
@@ -292,12 +373,12 @@ impl Scene {
                 if let Some(window) = *there {
                     unsafe {
                         // (Brought to the front meanwhile, it would leave the keyboard to any other program.)
-                        if GetForegroundWindow() == self.card {
+                        if GetForegroundWindow() == self.card as HWND {
                             SetForegroundWindow(cover.hwnd);
                         }
-                        ShowWindowAsync(self.card, SW_HIDE);
+                        ShowWindowAsync(self.card as HWND, SW_HIDE);
                     }
-                    if let Some(r) = crate::capture::window_rect_raw(window as HWND) {
+                    if let Some(r) = crate::capture::window_rect(window as HWND) {
                         cover.fit(&RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h })?;
                     }
                     opens = Some(t);
@@ -322,65 +403,67 @@ impl Scene {
         let mut of = 0;
         unsafe { GetWindowThreadProcessId(front, &mut of) };
         // (No process: a window that is just closing, or none at all.)
-        of != 0 && front != cover.hwnd && front != self.card && app.pid() != Some(of)
+        of != 0 && front != cover.hwnd && front != self.card as HWND && app.pid() != Some(of)
     }
 }
 
-/// Sharecrab on its way. Windows can take a second to start a new program (it is scanned first), so a
-/// thread of its own waits for that.
-struct Starting {
-    told: Receiver<std::io::Result<Running>>,
-    running: Option<Running>,
+/// What the shutter is told about the Sharecrab that it opens on.
+pub enum Told {
+    Runs(Running),
     /// It ended, or didn't start at all.
-    gone: bool,
+    Gone,
 }
 
-/// It ends with this, unless `Starting::stays` was called: it must not come up over the card later.
-struct Running(Option<Child>);
+/// Sharecrab's process.
+pub enum Running {
+    /// It ends with this, unless `Starting::stays` was called: it must not come up over the card later.
+    Ours(Child),
+    /// An update watches this one, and ends it if it doesn't work.
+    Watched(u32),
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
+        if let Running::Ours(child) = self {
             let _ = child.kill();
         }
     }
 }
 
-impl Starting {
-    fn new(exe: &Path, under: &Under) -> Starting {
-        let (tell, told) = channel();
-        let mut start = Command::new(exe);
-        start.current_dir(exe.parent().unwrap_or(exe)).args([UNDER, &under.argument()]);
-        std::thread::spawn(move || tell.send(start.spawn().map(|child| Running(Some(child)))));
-        Starting { told, running: None, gone: false }
-    }
+/// Sharecrab on its way.
+struct Starting {
+    told: Receiver<Told>,
+    running: Option<Running>,
+    gone: bool,
+}
 
+impl Starting {
     fn hear(&mut self) {
-        match self.told.try_recv() {
-            Ok(Ok(running)) => self.running = Some(running),
-            Ok(Err(e)) => {
-                crate::applog::line(&format!("Error: Sharecrab couldn't be started: {e}"));
-                self.gone = true;
+        while let Ok(told) = self.told.try_recv() {
+            match told {
+                Told::Runs(running) => self.running = Some(running),
+                Told::Gone => self.gone = true,
             }
-            Err(_) => {}
         }
     }
 
     fn ended(&mut self) -> bool {
-        let child = self.running.as_mut().and_then(|r| r.0.as_mut());
-        self.gone |= child.is_some_and(|child| child.try_wait().is_ok_and(|ended| ended.is_some()));
+        if let Some(Running::Ours(child)) = &mut self.running {
+            self.gone |= child.try_wait().is_ok_and(|ended| ended.is_some());
+        }
         self.gone
     }
 
     fn pid(&self) -> Option<u32> {
-        self.running.as_ref()?.0.as_ref().map(Child::id)
+        Some(match self.running.as_ref()? {
+            Running::Ours(child) => child.id(),
+            Running::Watched(pid) => *pid,
+        })
     }
 
     /// It goes on without the setup.
     fn stays(mut self) {
-        if let Some(running) = &mut self.running {
-            running.0 = None;
-        }
+        std::mem::forget(self.running.take());
     }
 }
 
@@ -457,6 +540,11 @@ struct Cover {
 impl Cover {
     fn new(at: &RECT) -> Result<Cover> {
         let brush = Brush::new()?;
+        // (Without a graphics card, the processor would take too long for each picture.)
+        let card = unsafe { brush.device.cast::<IDXGIDevice>()?.GetAdapter()?.cast::<IDXGIAdapter1>()?.GetDesc1()? };
+        if card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            return Err(windows::core::Error::new(E_FAIL, "there is no graphics card"));
+        }
         let (w, h) = size(at);
         let size = (w.max(1) as u32, h.max(1) as u32);
         unsafe {
@@ -583,21 +671,42 @@ pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::
 
 #[test]
 fn where_it_opens_comes_through_the_arguments() {
-    let under = Under { setup: 4_000_000_000, at: [-1200, 30, 1196, 799] };
+    let under = Under { setup: 4_000_000_000, at: [-1200, 30, 1196, 799], full: true };
     let args = |last: &str| ["sharecrab", UNDER, last].map(String::from);
     assert_eq!(Under::from_arguments(&args(&under.argument())), Some(under));
-    assert_eq!(Under::from_arguments(&args("7,1,2,3")), None);
+    assert_eq!(Under::from_arguments(&args("7,1,2,3,4")), None);
     assert_eq!(Under::from_arguments(&args("")[..2]), None);
 }
 
 #[test]
 fn sharecrab_shows_its_window_once_the_shutter_is_closed_or_gone() {
-    let under = Under { setup: std::process::id(), at: [0; 4] };
-    assert!(under.may_show() && !under.goes_on(), "no setup hides it");
-    crate::updates::only_setup(&under.plays());
-    assert!(!under.may_show(), "it would be seen around the card");
+    let under = Under { setup: std::process::id(), at: [0; 4], full: false };
+    let now = Instant::now();
+    assert!(under.may_show(now) && !under.goes_on(), "no setup hides it");
+    let plays = Held::new(&under.plays());
+    assert!(!under.may_show(now), "it would be seen around the card");
+    assert!(now.checked_sub(KEPT_BACK * 2).is_none_or(|long_ago| under.may_show(long_ago)), "the shutter hangs");
+    drop(plays);
+    assert!(under.may_show(now), "the shutter was given up");
+    let _plays = Held::new(&under.plays());
     crate::updates::only_setup(&under.closed());
-    assert!(under.may_show() && under.goes_on(), "it opens now");
+    assert!(under.may_show(now) && under.goes_on(), "it opens now");
+}
+
+#[test]
+fn the_window_holds_the_card_and_moves_no_more_than_it_must() {
+    let rect = |left, top, w, h| RECT { left, top, right: left + w, bottom: top + h };
+    let (card, work) = (rect(700, 395, 520, 250), rect(0, 0, 1920, 1040));
+    let goes = |was| {
+        let r = around(&card, &was, &work);
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    };
+    assert_eq!(goes(rect(300, 200, 1200, 800)), (300, 200, 1200, 800), "the card is in it");
+    assert_eq!(goes(rect(0, 0, 900, 600)), (320, 45, 900, 600), "too far left and up");
+    assert_eq!(goes(rect(1000, 500, 900, 500)), (700, 395, 900, 500), "too far right and down");
+    assert_eq!(goes(rect(100, 100, 3000, 2000)), (100, 100, 1920, 1040), "larger than the screen");
+    assert_eq!(goes(rect(-400, 300, 1700, 900)), (-400, 300, 1700, 900), "partly off the screen");
+    assert_eq!(goes(rect(800, 450, 300, 200)), (700, 395, 520, 250), "smaller than the card");
 }
 
 #[test]

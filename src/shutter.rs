@@ -1,9 +1,10 @@
 //! The shutter between the setup and the app: the C that turns on the setup's card goes on turning, gets
-//! its sixth blade, closes over the window and opens on the app. Only where Sharecrab is new.
+//! its sixth blade, closes over the window and opens on the app: after an installation, over another Sharecrab too, and after
+//! an update with "Install now".
 //!
 //! - here: how it moves, and what the shaders are told (shutter.hlsl and shutter.wgsl draw all of it).
 //! - `sys::shutter`: on Windows a window of the setup over the card and the app, which covers both while
-//!   the app starts; on Linux, where there is no card, a layer in the app's own window at its first start.
+//!   the app starts; on Linux, where there is no card, a layer in the app's own window.
 //!
 //! The logo is a true iris with one blade missing: each blade turns around its place at the rim, and one
 //! angle moves them all. The loading animation (icons.rs) is the same iris, so the shutter can begin at any

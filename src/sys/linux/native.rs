@@ -852,7 +852,7 @@ pub fn take_center_next() -> bool {
 pub fn place_of(_: isize) -> Option<Vec<f32>> {
     window::main_place()
 }
-pub fn as_card(hwnd: isize, size: (f32, f32)) {
+pub fn as_card(hwnd: isize, size: (f32, f32), _: Option<&[f32]>) {
     window::resize(hwnd, size);
 }
 

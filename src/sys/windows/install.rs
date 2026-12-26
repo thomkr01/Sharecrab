@@ -297,6 +297,11 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
     open_windows(vec![pid]).into_iter().find(|w| w.1 == MAIN).map(|w| w.0)
 }
 
+/// The main window of a Sharecrab from this program file is on the screen.
+fn is_open(exe: &Path) -> bool {
+    open_windows(copies_of(exe)).iter().any(|w| w.1 == MAIN)
+}
+
 /// What you may still be working in, as a title: "The editor is still running".
 fn in_use(exe: &Path) -> Option<String> {
     let of = copies_of(exe);
@@ -656,9 +661,9 @@ impl takeover::Place for Taking<'_> {
 }
 
 /// The setup `from` takes the installed Sharecrab's place (see `takeover::update`).
-pub fn update(p: &Places, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
+pub fn update(p: &Places, from: &Path, args: &[&str], shows: impl takeover::Shows) -> Updated {
     let _turn = turn(p);
-    takeover::update(&Taking { p, exe: p.exe(), from }, from, args, up)
+    takeover::update(&Taking { p, exe: p.exe(), from }, from, args, shows)
 }
 
 /// An update that was stopped after its swap is brought to its end.
@@ -1230,13 +1235,18 @@ pub(crate) mod setup {
         associations,
         install::{self, Mode, Options, Places, Updated},
         settings::Settings,
+        takeover::Shows,
     };
-    use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme};
+    use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme, Turn};
+    use crate::sys::shutter::{Running, Shutter, Told, Turned};
     use gpui::{
         div, prelude::*, px, App, Context, Window, WindowOptions,
     };
+    use std::cell::Cell;
     use std::path::PathBuf;
-    use std::time::Instant;
+    use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     enum Stage {
         Ask,
@@ -1308,6 +1318,11 @@ pub(crate) mod setup {
         }
     }
 
+    /// The size inside Sharecrab's window.
+    fn app_room() -> (f32, f32) {
+        crate::titlebar::with_bar(crate::titlebar::ROOM, true)
+    }
+
     /// The card's size: the uninstall card has less in it.
     fn card_size(installing: bool) -> (f32, f32) {
         (520.0, if installing { 500.0 } else { 450.0 })
@@ -1337,10 +1352,8 @@ pub(crate) mod setup {
         restore: Option<String>,
         /// It closes what is open before it removes anything.
         closing: bool,
-        /// Sharecrab wasn't here before, and left no settings either: the shutter leads to it.
-        new: bool,
         /// How far the C on the card is, for the shutter.
-        turn: std::rc::Rc<std::cell::Cell<crate::icons::Turn>>,
+        turn: Rc<Cell<Turn>>,
         /// The scale the card is drawn at, for the shutter.
         scale: f32,
         /// When the work began and when its end was shown.
@@ -1351,6 +1364,10 @@ pub(crate) mod setup {
         swap: Option<(Instant, (String, String))>,
         /// The preview of the whole way, from when it began.
         flow: Option<Instant>,
+    }
+
+    fn not_turned() -> Rc<Cell<Turn>> {
+        Rc::new(Cell::new(Turn { at: 0.0, then: Instant::now() }))
     }
 
     impl Setup {
@@ -1386,8 +1403,7 @@ pub(crate) mod setup {
                     _ => Stage::Ask,
                 },
                 closing: false,
-                new: false,
-                turn: std::rc::Rc::new(std::cell::Cell::new(crate::icons::Turn { at: 0.0, then: Instant::now() })),
+                turn: not_turned(),
                 scale: 1.0,
                 began: None,
                 done_at: None,
@@ -1422,9 +1438,7 @@ pub(crate) mod setup {
                 self.remove_data,
                 self.viewer,
             );
-            // (Asked before the work, which saves settings.)
-            self.new = installing && self.had.is_none() && !Settings::path().exists() && crate::sys::pc::moves();
-            if self.new {
+            if installing {
                 cx.background_spawn(async { crate::sys::shutter::prepare() }).detach();
             }
             let work = cx.background_spawn(async move {
@@ -1462,7 +1476,7 @@ pub(crate) mod setup {
 
         /// The card has nothing more to say than where Sharecrab is.
         fn has_shutter(&self, result: &Result<Vec<String>, String>) -> bool {
-            self.new && result.as_ref().is_ok_and(|lines| lines.len() == 1)
+            self.installing && result.as_ref().is_ok_and(|lines| lines.len() == 1)
         }
 
         /// The shutter goes from the turning C to Sharecrab. False: Sharecrab didn't come up.
@@ -1479,9 +1493,8 @@ pub(crate) mod setup {
             let Ok((turn, scale)) = this.update(cx, |view, _| (view.turn.get(), view.scale)) else { return false };
             let (w, h) = card_size(true);
             let (at, half) = crate::icons::banner_c(w, centred_top(w, h, work_height(w, h)));
-            let c = crate::sys::shutter::Turned { scale, at, half, turn };
-            use crate::titlebar::with_bar;
-            cx.background_executor().spawn(async move { crate::sys::shutter::play(hwnd, c, with_bar(crate::titlebar::ROOM, true), &exe) }).await
+            let Some(shutter) = Shutter::over(hwnd, Turned { scale, at, half, turn }, app_room(), None) else { return false };
+            cx.background_executor().spawn(async move { shutter.play_and_start(&exe) }).await
         }
 
         fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -1818,7 +1831,7 @@ pub(crate) mod setup {
                 let err = match made.await {
                     Ok(made) => {
                         if let Ok(hwnd) = made.update(cx, |_, window, _| crate::sys::window::hwnd_of(window)) {
-                            show_card(hwnd, card, preview);
+                            show_card(hwnd, card, None, preview);
                         }
                         return;
                     }
@@ -1841,10 +1854,11 @@ pub(crate) mod setup {
         });
     }
 
-    /// Show a window that was opened hidden as a card. `aside`: what is in use stays so (for a picture of it).
-    fn show_card(hwnd: isize, size: (f32, f32), aside: bool) {
+    /// Show a window that was opened hidden as a card, `over` the place of another. `aside`: what is in use
+    /// stays so (for a picture of it).
+    fn show_card(hwnd: isize, size: (f32, f32), over: Option<&[f32]>, aside: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW, SW_SHOWNOACTIVATE};
-        crate::native::as_card(hwnd, size);
+        crate::native::as_card(hwnd, size, over);
         unsafe { ShowWindow(hwnd as _, if aside { SW_SHOWNOACTIVATE } else { SW_SHOW }) };
     }
 
@@ -1854,25 +1868,87 @@ pub(crate) mod setup {
     /// How long the card says why nothing was installed.
     const FAILED_HOLD: std::time::Duration = std::time::Duration::from_secs(6);
 
-    /// The update. It calls what it's given when the new Sharecrab is there.
-    type Work = Box<dyn FnOnce(Box<dyn FnOnce()>) -> Updated + Send>;
+    /// How long the update waits at most for the card to say whether the shutter comes.
+    const ASKED: Duration = Duration::from_secs(1);
+
+    /// The update. It tells the card how far it is.
+    type Work = Box<dyn FnOnce(ToCard) -> Updated + Send>;
+
+    /// From the update, on its own thread, to its card.
+    pub struct ToCard {
+        /// The new Sharecrab starts now: the card answers with what else to start it with.
+        starts: async_channel::Sender<mpsc::SyncSender<Vec<String>>>,
+        app: mpsc::Sender<Told>,
+        up: async_channel::Sender<()>,
+    }
+
+    impl Shows for ToCard {
+        fn starts(&mut self) -> Vec<String> {
+            let (answer, answered) = mpsc::sync_channel(0);
+            let _ = self.starts.try_send(answer);
+            answered.recv_timeout(ASKED).unwrap_or_default()
+        }
+
+        fn started(&mut self, process: u32) {
+            let _ = self.app.send(Told::Runs(Running::Watched(process)));
+        }
+
+        fn up(&mut self) {
+            let _ = self.up.try_send(());
+        }
+
+        fn failed(&mut self) {
+            let _ = self.app.send(Told::Gone);
+        }
+    }
 
     /// The card while a downloaded update installs, after "Install now".
     struct UpdateCard {
         version: String,
+        /// Where Sharecrab's window was.
+        was: Option<Vec<f32>>,
         /// Why nothing was installed.
         failed: Option<String>,
+        /// How far the C on the card is, and the scale the card is drawn at, for the shutter.
+        turn: Rc<Cell<Turn>>,
+        scale: f32,
     }
 
     impl UpdateCard {
+        /// The shutter over this card, to where Sharecrab's window was.
+        fn shutter(&self, hwnd: isize) -> Option<Shutter> {
+            let (at, half) = crate::icons::banner_c(UPDATE_CARD.0, crate::icons::titled_top(UPDATE_CARD.1));
+            let c = Turned { scale: self.scale, at, half, turn: self.turn.get() };
+            Shutter::over(hwnd, c, app_room(), self.was.as_deref())
+        }
+
         /// The card is on the screen (over the one Sharecrab showed): the update may close that copy now.
         fn start(&mut self, work: Work, hwnd: isize, cx: &mut Context<Self>) {
-            // The new Sharecrab's window takes the card's place at once; what's left to do is unseen.
-            let up = move || unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE);
-            };
-            let done = cx.background_spawn(async move { work(Box::new(up)) });
+            cx.background_spawn(async { crate::sys::shutter::prepare() }).detach();
+            let ((starts, starting), (app, told), (up, there)) = (async_channel::bounded(1), mpsc::channel(), async_channel::bounded(1));
+            let done = cx.background_spawn(async move { work(ToCard { starts, app, up }) });
             cx.spawn(async move |this, cx| {
+                // (It fails when the update ends before.)
+                if let Ok(answer) = starting.recv().await {
+                    let shutter = this.update(cx, |card, _| card.shutter(hwnd)).ok().flatten();
+                    let more = shutter.as_ref().map_or_else(Vec::new, |s| s.arguments().to_vec());
+                    // (Asked too long ago, it started without the shutter.)
+                    let heard = answer.send(more).is_ok();
+                    let shutter = shutter.filter(|_| heard);
+                    let played = match shutter {
+                        Some(shutter) => cx.background_executor().spawn(async move { shutter.play(told) }).await,
+                        None => false,
+                    };
+                    // The new Sharecrab's window takes the card's place at once; what's left to do is unseen.
+                    if !played && there.recv().await.is_ok() {
+                        // (It's up before its window shows, and it may hang there. The card stays until then.)
+                        let exe = Places::standard().exe();
+                        while !done.is_ready() && !crate::install::is_open(&exe) {
+                            cx.background_executor().timer(Duration::from_millis(30)).await;
+                        }
+                        crate::sys::window::hide(hwnd);
+                    }
+                }
                 if let Updated::Not(e) = done.await {
                     let _ = this.update(cx, |card, cx| {
                         card.failed = Some(e);
@@ -1889,6 +1965,7 @@ pub(crate) mod setup {
     impl Render for UpdateCard {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let hwnd = crate::sys::window::hwnd_of(window);
+            self.scale = window.scale_factor();
             let (title, line) = match &self.failed {
                 None => ("Update in progress", format!("Installing {}\u{2026}", self.version)),
                 Some(e) => ("The update needs attention", e.clone()),
@@ -1903,6 +1980,7 @@ pub(crate) mod setup {
                     line: Some(line),
                     progress: Some(1.0),
                     done: self.failed.is_some(),
+                    turn: Some(self.turn.clone()),
                     ..Default::default()
                 },
                 window,
@@ -1913,12 +1991,13 @@ pub(crate) mod setup {
     }
 
     /// Do a downloaded update (`work`) on a card. `shot`: a picture of the card instead (nothing is installed).
-    pub fn run_update(version: String, work: impl FnOnce(Box<dyn FnOnce()>) -> Updated + Send + 'static, shot: Option<PathBuf>) {
+    pub fn run_update(version: String, work: impl FnOnce(ToCard) -> Updated + Send + 'static, shot: Option<PathBuf>) {
         crate::sys::run(move |cx: &mut App| {
             let settings = Settings::load();
             set_colour_blind(settings.colour_blind);
             set_theme(settings.dark_theme);
             set_gradients(settings.gradients);
+            let was = settings.after_update_window.clone();
             let preview = shot.is_some();
             let options = WindowOptions {
                 show: false,
@@ -1941,7 +2020,7 @@ pub(crate) mod setup {
                     })
                     .detach();
                 }
-                let card = cx.new(|_| UpdateCard { version, failed: None });
+                let card = cx.new(|_| UpdateCard { version, was: settings.after_update_window, failed: None, turn: not_turned(), scale: window.scale_factor() });
                 let weak = card.downgrade();
                 // Closed, as with Alt+F4: not while it installs.
                 window.on_window_should_close(cx, move |_, cx| weak.update(cx, |card, _| card.failed.is_some()).unwrap_or(true));
@@ -1950,7 +2029,7 @@ pub(crate) mod setup {
             cx.spawn(async move |cx| {
                 let shown = made.await.and_then(|card| {
                     let hwnd = card.update(cx, |_, window, _| crate::sys::window::hwnd_of(window))?;
-                    show_card(hwnd, UPDATE_CARD, preview);
+                    show_card(hwnd, UPDATE_CARD, was.as_deref(), preview);
                     Ok((card, hwnd))
                 });
                 match shown {
@@ -1958,7 +2037,8 @@ pub(crate) mod setup {
                     Ok((card, hwnd)) => drop(card.update(cx, |card, _, cx| card.start(Box::new(work), hwnd, cx))),
                     // No card: the update is done all the same.
                     Err(_) => {
-                        work(Box::new(|| {}));
+                        let (starts, app, up) = (async_channel::bounded(1).0, mpsc::channel().0, async_channel::bounded(1).0);
+                        work(ToCard { starts, app, up });
                         cx.update(|cx| cx.quit());
                     }
                 }

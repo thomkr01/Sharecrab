@@ -8,7 +8,27 @@ pub fn only_setup(name: &str) -> bool {
     unsafe { !(!CreateMutexW(std::ptr::null(), 0, session_name(name).as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
 }
 
-/// Some program of this Windows session holds this name (`only_setup`).
+/// A name that is held until this goes.
+pub struct Held(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: a handle belongs to the whole process.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub fn new(name: &str) -> Held {
+        Held(unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, session_name(name).as_ptr()) })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Some program of this Windows session holds this name (`only_setup`, `Held`).
 pub fn held(name: &str) -> bool {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
     unsafe {

@@ -560,7 +560,8 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
     });
 }
 
-/// Held by a Sharecrab that an update started, once its window or its tray icon is there.
+/// Held by a Sharecrab that an update started, once its window or its tray icon is there. (Under the shutter
+/// that window is still out of sight, and `ANSWERS` waits until it's shown.)
 pub const UP: &str = "SharecrabUp";
 /// And this one once its window has run for a second.
 pub const ANSWERS: &str = "SharecrabAnswers";

@@ -49,7 +49,9 @@ impl Render for UpdateWindow {
             // layout, and the card would keep the question's size.)
             if !self.card && visible(hwnd) {
                 self.card = true;
-                outside(cx, move || crate::native::as_card(hwnd, UPDATE_CARD));
+                // (Over Sharecrab's window, where the setup's card and the new window come too.)
+                let over = self.app.read(cx).shared.settings().after_update_window;
+                outside(cx, move || crate::native::as_card(hwnd, UPDATE_CARD, over.as_deref()));
             }
             let room = window.viewport_size();
             let banner = crate::icons::banner(

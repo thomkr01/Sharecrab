@@ -251,9 +251,9 @@ pub enum Opens {
     Hidden,
     /// Where it was before an update (x, y, width, height, maximised), and its page.
     At(Vec<f32>, Option<String>),
-    /// Behind the shutter of the setup that installed it.
+    /// Behind the shutter of the setup that installed or updated it, with the page from before an update.
     #[cfg(windows)]
-    Under(crate::sys::shutter::Under),
+    Under(crate::sys::shutter::Under, Option<String>),
 }
 
 /// Do this once nothing of the app is in use: a window moved or sized from here tells the app,

@@ -418,15 +418,15 @@ fn main() -> Ended {
     }
 
     #[cfg(windows)]
-    if let (ui::Opens::Centered, Some(under)) = (&opens, sys::shutter::Under::from_arguments(&args)) {
-        opens = ui::Opens::Under(under);
+    if let Some(under) = sys::shutter::Under::from_arguments(&args).filter(|_| !matches!(opens, ui::Opens::Hidden)) {
+        opens = ui::Opens::Under(under, if let ui::Opens::At(_, page) = opens { page } else { None });
     }
 
     let _ = STARTED.set(std::time::Instant::now());
-    // (Nothing of its own yet: Sharecrab is new here. On Windows the setup shows the shutter.)
+    // (On Windows the setup shows the shutter.)
     #[cfg(target_os = "linux")]
-    if shot.is_none() && matches!(opens, ui::Opens::Centered) && !settings::data_dir().exists() {
-        sys::shutter::wanted();
+    if shot.is_none() && !bench {
+        sys::shutter::first_start(!matches!(opens, ui::Opens::Hidden), args.iter().any(|a| a == "--after-update"));
     }
     #[cfg(target_os = "linux")]
     sys::files::keep_private();
@@ -590,10 +590,10 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
             let me = std::env::current_exe().ok()?;
             let (tray, args) = (has("--tray"), ["--minimized", "--tray"].into_iter().filter(|a| has(a)).collect::<Vec<_>>());
             if tray {
-                update_from(&me, &args, || {});
+                update_from(&me, &args, ());
             } else {
                 let version = updates::release_of_setup(&me).unwrap_or_else(|| crate::VERSION.into());
-                setup::run_update(version, move |up| update_from(&me, &args, up), None);
+                setup::run_update(version, move |shows| update_from(&me, &args, shows), None);
             }
             return Some(Ok(()));
         }
@@ -613,9 +613,9 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
 
 /// The downloaded update `me` takes the installed Sharecrab's place.
 #[cfg(windows)]
-fn update_from(me: &std::path::Path, args: &[&str], up: impl FnOnce()) -> takeover::Updated {
+fn update_from(me: &std::path::Path, args: &[&str], shows: impl takeover::Shows) -> takeover::Updated {
     applog::set_enabled(!settings::Settings::load().disable_logging);
-    let done = install::update(&install::Places::standard(), me, args, up);
+    let done = install::update(&install::Places::standard(), me, args, shows);
     takeover::log(me, &done);
     done
 }
