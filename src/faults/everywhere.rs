@@ -3,6 +3,7 @@
 //! The numbers here may only go down. What stays has its reason.
 
 use super::Code;
+use crate::rules::source::{program, source_of, uses_in, Source, Use};
 use std::collections::BTreeMap;
 
 /// Threads and jobs without a code. A thread like that is still noticed when it breaks off
@@ -19,7 +20,6 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("main.rs", 4, "the work at a start, and a test start that ends itself"),
     ("movie.rs", 1, "asks which encoder there is"),
     ("netmon.rs", 1, "the network monitor"),
-    ("oddvideos.rs", 1, "only tests"),
     ("mf/linux/turns.rs", 1, "the encoder of a recording"),
     ("mf/windows.rs", 1, "ends a video apart: a stuck driver can hold it"),
     ("os/linux/pc.rs", 1, "the sound of a capture"),
@@ -60,7 +60,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("ui/takeover.rs", 1, "closes ShareX for its hotkeys"),
     ("updates.rs", 2, "the hourly check, where each has a code, and what an update leaves"),
     ("waves.rs", 1, "the sound curve under a video"),
-    ("webcam.rs", 2, "the webcam in a recording"),
+    ("webcam.rs", 1, "the webcam in a recording"),
     ("working.rs", 1, "where work that is finished before the end starts: it has a code"),
 ];
 
@@ -71,19 +71,53 @@ const FOR_A_WINDOW: &[(&str, usize, &str)] = &[
     ("sys/windows/install.rs", 6, "the setup, a program of its own, and its shutter, which catches what breaks off"),
 ];
 
-const THREADS: [&str; 3] = ["thread::spawn(", "thread::Builder::new()", "working::spawn("];
-const JOBS: [&str; 2] = ["background_spawn(", "background_executor().spawn("];
+const THREADS: [&str; 3] = ["thread::spawn", "thread::Builder::new", "working::spawn"];
+const JOBS: [&str; 2] = [".background_spawn", "background_executor.spawn"];
+
+fn number_of(ways: &[&str], uses: &[Use]) -> usize {
+    uses.iter().filter(|u| ways.iter().any(|way| u.is(way))).count()
+}
+
+/// Each way to write it is found: as a whole, with a short name, and over several lines.
+#[test]
+fn a_new_one_is_found_however_it_is_written() {
+    let threads = [
+        "fn a() { std::thread::spawn(work); }",
+        "use std::thread; fn a() { thread::spawn(work); }",
+        "use std::thread::spawn; fn a() { spawn(work); }",
+        "use std::thread::{self as t}; fn a() { t::spawn(work); }",
+        "fn a() { std::thread::Builder::new().spawn(work); }",
+        "use std::thread::Builder; fn a() { Builder::new()\n    .name(n)\n    .spawn(work); }",
+        "fn a() { std::thread\n    ::spawn(work); }",
+        "fn a() { crate::working::spawn(work); }",
+    ];
+    let jobs = ["fn a() { cx.background_spawn(work); }", "fn a() { cx.background_executor().spawn(work); }", "fn a() { cx.background_executor()\n    .spawn(work); }", "fn a() { cx\n    .background_spawn(work); }"];
+    let locks = [
+        "use std::sync::Mutex;",
+        "use std::sync::{Arc, Mutex};",
+        "use std::sync::{\n    Arc,\n    Mutex,\n};",
+        "use std::{fs, sync::{Arc, Mutex as Lock}}; fn a() { Lock::new(1); }",
+        "use std::sync; fn a() { sync::Mutex::new(1); }",
+        "use std::sync::*; fn a() { Mutex::new(1); }",
+        "static A: std::sync::Mutex<u8> = b();",
+    ];
+    let missed: Vec<_> = threads.iter().filter(|code| number_of(&THREADS, &uses_in(code)) != 1).chain(jobs.iter().filter(|code| number_of(&JOBS, &uses_in(code)) != 1)).chain(locks.iter().filter(|code| !stays_locked(&source_of(code)))).collect();
+    assert!(missed.is_empty(), "not found: {missed:#?}");
+    let right = ["fn a() { crate::faults::spawn(Code::Action, work); }", "fn a() { cx.spawn(work); scope.spawn(work); }", "#[cfg(test)] fn a() { std::thread::spawn(work); }"];
+    assert!(right.iter().all(|code| number_of(&THREADS, &uses_in(code)) + number_of(&JOBS, &uses_in(code)) == 0));
+    assert!(!stays_locked(&source_of("use crate::locks::Mutex; use std::sync::Arc; fn a() { Mutex::new(1); }")));
+}
 
 fn compare(ways: &[&str], known: &[(&str, usize, &str)]) {
     let mut found = BTreeMap::new();
-    for (name, text) in crate::sys::parity::every_source().into_iter().filter(|(name, _)| !name.starts_with("faults")) {
-        let number = ways.iter().map(|way| text.matches(way).count()).sum::<usize>();
+    for source in program().iter().filter(|s| !s.name.starts_with("faults") && !s.name.starts_with("crates/")) {
+        let number = number_of(ways, &source.uses);
         if number > 0 {
-            found.insert(name, number);
+            found.insert(source.name.clone(), number);
         }
     }
     let known: BTreeMap<_, _> = known.iter().map(|(name, number, _)| (name.to_string(), *number)).collect();
-    assert_eq!(found, known, "a new one goes through crate::faults, with a code from the table");
+    assert_eq!(found, known, "a new one goes through crate::faults, with a code from the table. (Is there one less? Lower its number.)");
 }
 
 #[test]
@@ -109,17 +143,29 @@ fn every_code_is_used() {
 /// the system deletes it.
 #[test]
 fn every_delete_has_its_code() {
-    let sources = crate::sys::parity::every_source();
-    let jobs: Vec<_> = sources.iter().filter(|(name, _)| !name.starts_with("faults")).flat_map(|(name, text)| text.lines().filter(|line| ["viewer::recycle(", "files::recycle("].iter().any(|way| line.contains(way))).map(move |line| (name, line.trim()))).collect();
-    assert!(jobs.len() > 1 && jobs.iter().all(|(_, line)| line.contains("Code::Delete,")), "{jobs:?}");
+    let mut looked = 0;
+    let mut wrong = Vec::new();
+    for source in program().iter().filter(|s| !s.name.starts_with("faults") && !s.name.starts_with("crates/")) {
+        let calls = source.uses.iter().filter(|u| ["viewer::recycle", "files::recycle"].iter().any(|name| u.is(name)));
+        for call in calls {
+            looked += 1;
+            let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(&source.name)).unwrap();
+            // (The job's head can be some lines above.)
+            if !text.lines().take(call.line).skip(call.line.saturating_sub(6)).any(|line| line.contains("Code::Delete,")) {
+                wrong.push(format!("{}:{}", source.name, call.line));
+            }
+        }
+    }
+    assert!(looked > 2 && wrong.is_empty(), "run these with `Code::Delete`: {wrong:?} (of {looked})");
 }
 
 /// A lock that a broken-off task leaves locked for ever stops everything after it.
 #[test]
 fn every_lock_opens_again() {
-    let lists = |line: &str| line.split_once("use std::sync::{").is_some_and(|(_, names)| names.split([',', '}']).any(|name| name.trim() == "Mutex"));
-    let theirs = |line: &str| lists(line) || ["std::sync::Mutex;", "std::sync::Mutex<", "std::sync::Mutex::"].iter().any(|way| line.contains(way));
-    let all = crate::sys::parity::every_source().into_iter().filter(|(name, _)| name != "faults/everywhere.rs");
-    let own: Vec<_> = all.filter(|(_, text)| text.lines().any(theirs)).map(|(name, _)| name).collect();
+    let own: Vec<_> = program().iter().filter(|s| !s.name.starts_with("crates/") && s.name != "os/locks.rs" && stays_locked(s)).map(|s| &s.name).collect();
     assert!(own.is_empty(), "std's Mutex instead of crate::locks::Mutex: {own:?}");
+}
+
+fn stays_locked(source: &Source) -> bool {
+    source.brought.iter().any(|name| name == "std::sync::Mutex") || source.uses.iter().any(|u| u.ways.iter().any(|way| way == "std::sync::Mutex" || way.starts_with("std::sync::Mutex::")))
 }

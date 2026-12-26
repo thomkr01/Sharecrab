@@ -101,3 +101,17 @@ a number. Colours of a theme are in the theme (see [themes](themes.md)).
 `src/rules.rs` counts long files, typed sizes and colours, typed lists, and the modules that depend on
 each other in a ring. `src/sys/parity.rs` counts the code for one system. These numbers must only go
 down. If a test fails because there is less now, lower the number in the file.
+
+`src/rules/calls.rs` has a table of calls that have caused faults, for example a folder that others can
+read, or a wait without an end. Each row says what to use instead. If your new call is right where it is,
+add the file and the reason to the row. `src/rules/source.rs` reads the code for these rules: a short name,
+an alias or a call over several lines makes no difference.
+
+A new rule needs samples: wrong code that it must find, in each way to write it, and right code that it must
+leave alone.
+
+If something can be lost when a window closes, add it to `src/ui/ways_out.rs`. Its test tries each way out
+with each of these things.
+
+`.github/tests/run.py` runs all tests. First it looks at the names in its lists and at the texts of the commits
+(`notes.py`, which also makes the release notes).

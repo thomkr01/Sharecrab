@@ -3,6 +3,7 @@
 
 use super::Depends;
 use crate::action::{Action, Needs};
+use crate::rules::source::{program, source_of, texts_in};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -31,19 +32,18 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("folders.rs", 2, "a Linux desktop has a folder for what programs keep, and one for pictures"),
     ("gamecap.rs", 17, "reads a game through the graphics driver of Windows"),
     ("glass.rs", 12, "each system draws the glass through its own graphics"),
-    ("glass/tests.rs", 2, "the graphics that draw the test pictures"),
     ("gpu.rs", 5, "the graphics card of Windows"),
     ("history.rs", 9, "Windows refuses a file that another program has open"),
-    ("icons.rs", 4, "measures of the setup, which is a window only on Windows"),
+    ("icons.rs", 5, "measures of the setup, which is a window only on Windows"),
     ("imgtools.rs", 3, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
     ("logreport.rs", 1, "what a line of the report says about the computer"),
     ("main.rs", 28, "which modules there are, how each system installs, which part of it shows the shutter, and the program that runs a model on the graphics card"),
+    ("marks.rs", 4, "H.264 between start codes, which only the encoders of Windows give"),
     ("mf.rs", 4, "each system reads and writes videos its own way, in src/mf"),
     ("mkvcues.rs", 1, "a value that only one of the readers needs"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),
     ("mp4meta.rs", 11, "Windows reads MP4 files that are written in parts itself"),
     ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
-    ("oddvideos.rs", 15, "files that only the encoders of Windows can make for a test"),
     ("playback.rs", 5, "pictures that stay on the graphics card"),
     ("rec_native.rs", 51, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
     ("record.rs", 7, "light of HDR screens, and what is known about a window and a game"),
@@ -127,20 +127,6 @@ fn without_tests(text: &str) -> String {
     kept
 }
 
-/// The texts in a line of code.
-fn texts(line: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut letters = line.chars();
-    while letters.by_ref().any(|c| c == '"') {
-        let mut text = String::new();
-        while let Some(c) = letters.next().filter(|c| *c != '"') {
-            text.push(if c == '\\' { letters.next().unwrap_or(c) } else { c });
-        }
-        found.push(text);
-    }
-    found
-}
-
 #[test]
 fn what_is_left_out_has_a_reason() {
     let without: Vec<_> = Action::ALL.iter().filter(|a| !super::offers(**a) && why_not_offered(a.info().needs).is_none()).collect();
@@ -151,32 +137,42 @@ fn what_is_left_out_has_a_reason() {
 /// name it would be shown everywhere.
 #[test]
 fn what_depends_on_the_desktop_is_named_once() {
-    let shown = ["card(", "card_below(", "card_switch(", "toggle(", "box_line(", "heading(", "does(", "label: ", "SettingsPart {"];
-    let mut typed = Vec::new();
-    for (file, text) in sources() {
-        let lines: Vec<_> = text.lines().collect();
+    let typed_in = |code: &str| -> Vec<Depends> {
+        let lines: Vec<_> = code.lines().collect();
         // (The name can stand on a line of its own below the call.)
-        for line in (0..lines.len()).filter(|&i| lines[i.saturating_sub(2)..=i].iter().any(|line| shown.iter().any(|s| line.contains(s)))).map(|i| lines[i]) {
-            typed.extend(Depends::ALL.iter().filter(|d| texts(line).iter().any(|t| t == d.name())).map(|d| format!("{file}: {d:?}")));
-        }
-    }
+        let texts = texts_in(code).into_iter().filter(|(line, _)| lines[line.saturating_sub(3)..*line].iter().any(|line| SHOWN.iter().any(|s| line.contains(s))));
+        texts.filter_map(|(_, text)| Depends::ALL.iter().find(|d| d.name() == text).copied()).collect()
+    };
+    const SHOWN: [&str; 9] = ["card(", "card_below(", "card_switch(", "toggle(", "box_line(", "heading(", "does(", "label: ", "SettingsPart {"];
+    let typed: Vec<_> = sources().into_iter().flat_map(|(file, text)| typed_in(&text).into_iter().map(move |d| format!("{file}: {d:?}"))).collect();
     assert!(typed.is_empty(), "use Depends::..name() for these: {typed:?}");
+    let name = Depends::Print.name();
+    for code in [format!("card(1, {name:?}, 2)"), format!("card(\n    1,\n    {name:?})"), format!("does('\"', {name:?})"), format!("card(1, r#{name:?}#)")] {
+        assert_eq!(typed_in(&code), [Depends::Print], "not found: {code}");
+    }
     let unused: Vec<_> = Depends::ALL.iter().filter(|d| !sources().iter().any(|(_, text)| text.contains(&format!("Depends::{d:?}")))).collect();
     assert!(unused.is_empty(), "nothing is shown by these names: {unused:?}");
 }
 
 #[test]
 fn code_for_one_system_has_a_reason() {
-    let one = ["cfg(windows)", "cfg!(windows)", "cfg(not(windows))", "cfg!(not(windows))", "any(windows", "all(windows", "target_os"];
-    let mut found = BTreeMap::new();
-    for (name, text) in sources() {
-        let number = text.lines().filter(|line| one.iter().any(|one| line.contains(one))).count();
-        if number > 0 {
-            found.insert(name, number);
-        }
-    }
+    let shared = |name: &str| !["sys/", "os/", "mf/", "crates/"].iter().any(|of| name.starts_with(of));
+    let found: BTreeMap<_, _> = program().iter().filter(|s| shared(&s.name) && s.for_one_system > 0).map(|s| (s.name.clone(), s.for_one_system)).collect();
     let known: BTreeMap<_, _> = FOR_ONE_SYSTEM.iter().map(|(name, number, _)| (name.to_string(), *number)).collect();
-    assert_eq!(found, known);
+    assert_eq!(found, known, "ask the system's folder instead, or give the place a reason here. (Is there one less? Lower its number.)");
+    let ways = [
+        "#[cfg(windows)] fn a() {}",
+        "#[cfg(not(windows))] fn a() {}",
+        "#[cfg(\n    windows\n)] fn a() {}",
+        "fn a() { if cfg!(windows) {} }",
+        "#[cfg(any(feature = \"h264\", windows))] fn a() {}",
+        "#[cfg(target_os = \"linux\")] fn a() {}",
+        "#[cfg(unix)] fn a() {}",
+        "#[cfg_attr(not(windows), allow(dead_code))] fn a() {}",
+    ];
+    let missed: Vec<_> = ways.iter().filter(|code| source_of(code).for_one_system != 1).collect();
+    assert!(missed.is_empty(), "not found: {missed:#?}");
+    assert_eq!(source_of("#[cfg(feature = \"h264\")] fn a() { windows(); } #[cfg(all(test, windows))] fn b() {}").for_one_system, 0);
 }
 
 /// Texts of the pages name no system: `words` does.
@@ -193,14 +189,15 @@ fn shared_texts_name_no_system() {
         "For Print Screen and other hotkeys without Ctrl or Alt, when Task Manager",
     ];
     let of_a_page = |name: &str| name.starts_with("ui/") || name.starts_with("toolpage/") || ["ui.rs", "toolpage.rs", "overlays.rs", "titlebar.rs", "traymenu.rs", "actions.rs"].contains(&name);
-    let mut named = Vec::new();
-    for (name, text) in sources().into_iter().filter(|(name, _)| of_a_page(name)) {
-        for text in text.lines().flat_map(texts) {
-            let word = |w: &str| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == w);
-            if (word("Windows") || word("Linux")) && !KNOWN.iter().any(|k| text.starts_with(k)) {
-                named.push(format!("{name}: {text}"));
-            }
-        }
+    let names_one = |code: &str| -> Vec<String> {
+        let word = |text: &str, w: &str| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == w);
+        let texts = texts_in(code).into_iter().map(|(_, text)| text);
+        texts.filter(|text| (word(text, "Windows") || word(text, "Linux")) && !KNOWN.iter().any(|k| text.starts_with(k))).collect()
+    };
+    let named: Vec<_> = sources().into_iter().filter(|(name, _)| of_a_page(name)).flat_map(|(name, text)| names_one(&text).into_iter().map(move |text| format!("{name}: {text}"))).collect();
+    assert!(named.is_empty(), "a word of `words` says it for each system: {named:#?}");
+    for code in [r#"say("Starts with Windows.")"#, r#"say("Starts.\nWindows does it.")"#, "say(\"Starts with \\\n    Windows.\")", r##"say(r#"With "Linux"."#)"##, r#"say('"', "On Linux")"#, r#"say("a \"b\" on Linux")"#] {
+        assert_eq!(names_one(code).len(), 1, "not found: {code}");
     }
-    assert!(named.is_empty(), "{named:#?}");
+    assert!(names_one("// \"Windows\"\nwindows(\"WindowsApps\")").is_empty());
 }
