@@ -266,6 +266,8 @@ impl Source {
     /// Let go of the decoder.
     fn end(&mut self) {
         (self.made, self.go) = (Made::nothing(), None);
+        // (Its view holds the graphics card, too.)
+        self.view.card = None;
     }
 }
 
