@@ -1,13 +1,18 @@
 //! Writing MP4 files: one H.264 or H.265 track and any number of AAC tracks, with pictures that stay
 //! up unevenly long; or tracks as another file has them. What the tracks hold comes last, so nothing is written twice.
+//!
+//! A recording is written in parts (`live`): a crash can come at any moment, and what is in the file by then
+//! plays. At its end it becomes a file like the others, in which the heads of the parts mean nothing any more.
 
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::time::{Duration, Instant};
 
 /// Times in a file, in parts of a second. (100 ns would overflow the 32 bits of older players in 7 minutes.)
 pub const CLOCK: u32 = 90_000;
 
 /// What a track holds.
+#[derive(Clone)]
 pub enum Holds {
     /// `config` is the decoder's configuration box, with its head.
     Video { coded: &'static [u8; 4], config: Vec<u8>, size: (u16, u16) },
@@ -17,6 +22,7 @@ pub enum Holds {
 }
 
 /// A track taken over from another file.
+#[derive(Clone)]
 pub struct Copied {
     pub sound: bool,
     /// Parts of a second its times are in.
@@ -30,6 +36,7 @@ pub struct Copied {
 }
 
 /// One picture or packet of a track.
+#[derive(Clone, Copy)]
 pub struct Piece {
     /// How long it stays, in the track's own time.
     pub stays: u32,
@@ -57,7 +64,44 @@ struct Track {
     length: u64,
     /// Where the picture that's shown last ends.
     ends: u64,
+    /// Of a file in parts: what isn't in one yet.
+    next: Next,
 }
+
+/// What the next part of a file has of one track.
+#[derive(Default)]
+struct Next {
+    data: Vec<u8>,
+    /// The size of each picture or packet, and what else is known of it.
+    pieces: Vec<(u32, Piece)>,
+    /// When the first one is decoded.
+    from: u64,
+}
+
+/// A file that is written in parts.
+struct Live {
+    /// A part is written after so long.
+    every: Duration,
+    last: Instant,
+    /// How many there are.
+    parts: u32,
+    /// What the file's head says of the tracks.
+    head: Vec<u8>,
+}
+
+impl Live {
+    fn of(every: Duration) -> Live {
+        Live { every, last: Instant::now(), parts: 0, head: Vec::new() }
+    }
+}
+
+/// A recording gets a part this often. As much is lost in a crash, and what the encoders have in hand.
+pub const PART: Duration = Duration::from_secs(1);
+
+/// So many bytes at the beginning of a file in parts are for what its tracks hold, which can still change.
+const HEAD: usize = 4096;
+/// The box that is there until the file is finished, and takes no room of its own then.
+const OPEN: [u8; 16] = *b"\0\0\0\x10free\0\0\0\0\0\0\0\0";
 
 /// Takes one off a list that counts runs. Its run, if there was one.
 fn one_less<A: Copy>(runs: &mut Vec<A>, count: fn(&mut A) -> &mut u32) -> Option<A> {
@@ -71,6 +115,44 @@ fn one_less<A: Copy>(runs: &mut Vec<A>, count: fn(&mut A) -> &mut u32) -> Option
 }
 
 impl Track {
+    /// One that nothing is known of but what it holds.
+    fn of(holds: Holds) -> Track {
+        Track { holds, sizes: Vec::new(), times: Vec::new(), moved: Vec::new(), keys: Vec::new(), runs: Vec::new(), begins: 0, waits: 0, length: 0, ends: 0, next: Next::default() }
+    }
+
+    /// One that was read, with where its data is.
+    fn again(from: &crate::mp4read::Track) -> Track {
+        let mut t = Track::of(Holds::Copied(Copied { sound: from.sound, clock: from.clock, entries: from.entries.clone(), seen: from.seen.clone(), plain: None }));
+        let mut ends = 0;
+        for s in &from.samples {
+            match t.runs.last_mut().filter(|_| s.at == ends) {
+                Some(run) => run.1 += 1,
+                None => t.runs.push((s.at, 1, 0)),
+            }
+            ends = s.at + u64::from(s.size);
+            t.count(s.size, Piece { stays: s.stays, key: s.key, moved: (s.shown - s.decoded) as i32, kind: 0 });
+        }
+        t
+    }
+
+    /// Counts one more picture or packet of so many bytes.
+    fn count(&mut self, size: u32, Piece { stays, key, moved, .. }: Piece) {
+        self.sizes.push(size);
+        if key {
+            self.keys.push(self.sizes.len() as u32);
+        }
+        match self.times.last_mut().filter(|r| r.1 == stays) {
+            Some(run) => run.0 += 1,
+            None => self.times.push((1, stays)),
+        }
+        match self.moved.last_mut().filter(|r| r.1 == moved) {
+            Some(run) => run.0 += 1,
+            None => self.moved.push((1, moved)),
+        }
+        self.length += u64::from(stays);
+        self.ends = self.ends.max(self.length.saturating_add_signed(moved.into()));
+    }
+
     /// Leaves out what ends behind this place of the file.
     fn keep_to(&mut self, end: u64) {
         while let Some(&(start, count, _)) = self.runs.last() {
@@ -106,12 +188,29 @@ impl Track {
 pub trait Output: Write + Seek {
     /// Nothing is left behind the place it's at.
     fn cut(&mut self) -> io::Result<()>;
+
+    /// What was written so far is on the drive when this returns, and not only on its way there.
+    fn keep(&mut self) -> io::Result<()>;
+}
+
+impl Output for &mut File {
+    fn cut(&mut self) -> io::Result<()> {
+        Output::cut(*self)
+    }
+
+    fn keep(&mut self) -> io::Result<()> {
+        Output::keep(*self)
+    }
 }
 
 impl Output for File {
     fn cut(&mut self) -> io::Result<()> {
         let at = self.stream_position()?;
         self.set_len(at)
+    }
+
+    fn keep(&mut self) -> io::Result<()> {
+        self.sync_data()
     }
 }
 
@@ -130,6 +229,7 @@ pub struct Mp4<W> {
     tracks: Vec<Track>,
     /// The track whose data came last.
     last: usize,
+    live: Option<Live>,
 }
 
 /// 100 ns to the file's time.
@@ -148,7 +248,7 @@ pub fn sized(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
 
 /// The configuration of an H.264 track (`avcC`), from its parameter sets: those of the sequence and those
 /// of the pictures. None without them.
-#[cfg(any(test, feature = "h264"))]
+#[cfg(any(test, all(target_os = "linux", feature = "h264")))]
 pub fn avc_config(sequence: &[Vec<u8>], picture: &[Vec<u8>]) -> Option<Vec<u8>> {
     let first = sequence.first().filter(|s| s.len() > 3 && !picture.is_empty())?;
     let mut c = vec![1, first[1], first[2], first[3], 0xFF];
@@ -169,16 +269,91 @@ pub fn avc_config(sequence: &[Vec<u8>], picture: &[Vec<u8>]) -> Option<Vec<u8>> 
     Some(sized(b"avcC", &[&c]))
 }
 
+/// Whether a file of `live` was never finished.
+pub fn is_open(file: &mut File) -> bool {
+    let begins = [&first_box()[..], &OPEN].concat();
+    let mut there = vec![0; begins.len()];
+    file.seek(SeekFrom::Start(0)).is_ok() && file.read_exact(&mut there).is_ok() && there == begins
+}
+
+/// Finishes such a file with what it has. Nothing in it is written over but that it's open, and that is
+/// put back when the finished file doesn't hold the same.
+pub fn mend(file: &mut File) -> io::Result<()> {
+    let wrong = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what);
+    let end = file.metadata()?.len();
+    let mut tracks = crate::mp4read::read(file).ok_or(wrong("it doesn't say what is in it"))?;
+    for t in &mut tracks {
+        // The last ones can be missing: the drive has a file's length before it has all that is in it.
+        if let Some(gone) = t.samples.iter().position(|s| s.at + UNSURE > end && !is_there(file, s, end)) {
+            t.samples.truncate(gone);
+        }
+        // (One can have stayed longer than its part said.)
+        let next: Vec<i64> = t.samples.iter().skip(1).map(|s| s.decoded).collect();
+        for (s, next) in t.samples.iter_mut().zip(next) {
+            s.stays = u32::try_from(next - s.decoded).map_err(|_| wrong("its times go back"))?;
+        }
+    }
+    if !tracks.iter().any(|t| !t.sound && t.samples.first().is_some_and(|s| s.key)) {
+        return Err(wrong("there is no picture in it"));
+    }
+    let known: Vec<Track> = tracks.iter().map(Track::again).collect();
+    let mut whole = Mp4 { file: &mut *file, piece: Vec::new(), broken: None, at: end, start: first_box().len() as u64, tracks: known, last: usize::MAX, live: Some(Live::of(Duration::MAX)) };
+    let closed = whole.close();
+    let same = |now: Vec<crate::mp4read::Track>| {
+        let had = tracks.iter().filter(|t| !t.samples.is_empty());
+        now.len() == had.clone().count() && now.iter().zip(had).all(|(a, b)| a.samples == b.samples && a.entries == b.entries)
+    };
+    let why = match closed {
+        Ok(()) if crate::mp4read::read(file).is_some_and(same) => return file.sync_data(),
+        Ok(()) => wrong("the finished file isn't whole"),
+        Err(e) => e,
+    };
+    file.seek(SeekFrom::Start(first_box().len() as u64))?;
+    file.write_all(&OPEN)?;
+    file.set_len(end)?;
+    Err(why)
+}
+
+/// What is before so many bytes from the end was on the drive for sure when the power went (see `keeper`).
+const UNSURE: u64 = 64 << 20;
+
+/// Whether all of a picture or packet was written: no kind begins with four zeros or ends with one.
+fn is_there(file: &mut File, s: &crate::mp4read::Sample, end: u64) -> bool {
+    let (mut begins, mut ends) = (vec![0; s.size.min(4) as usize], [0]);
+    let last = s.at + u64::from(s.size);
+    let mut read = |at, to: &mut [u8]| file.seek(SeekFrom::Start(at)).and_then(|_| file.read_exact(to)).is_ok();
+    last <= end && read(s.at, &mut begins) && begins.iter().any(|b| *b != 0) && read(last - 1, &mut ends) && ends != [0]
+}
+
+fn first_box() -> Vec<u8> {
+    sized(b"ftyp", &[b"isom", &512u32.to_be_bytes(), b"isomiso2avc1mp41"])
+}
+
+/// A box of so many bytes that says nothing.
+fn room(bytes: usize) -> Vec<u8> {
+    sized(b"free", &[&vec![0; bytes - 8]])
+}
+
 impl<W: Output> Mp4<W> {
+    #[cfg(any(test, target_os = "linux"))]
     pub fn new(mut file: W, tracks: Vec<Holds>) -> io::Result<Self> {
-        let head = sized(b"ftyp", &[b"isom", &512u32.to_be_bytes(), b"isomiso2avc1mp41"]);
+        let head = first_box();
         file.write_all(&head)?;
         // The data: how much isn't known yet.
         file.write_all(&[0, 0, 0, 1])?;
         file.write_all(b"mdat")?;
         file.write_all(&[0; 8])?;
-        let tracks = tracks.into_iter().map(|holds| Track { holds, sizes: Vec::new(), times: Vec::new(), moved: Vec::new(), keys: Vec::new(), runs: Vec::new(), begins: 0, waits: 0, length: 0, ends: 0 }).collect();
-        Ok(Mp4 { file, piece: Vec::with_capacity(PIECE), broken: None, at: head.len() as u64 + 16, start: head.len() as u64, tracks, last: usize::MAX })
+        Ok(Mp4 { file, piece: Vec::with_capacity(PIECE), broken: None, at: head.len() as u64 + 16, start: head.len() as u64, tracks: tracks.into_iter().map(Track::of).collect(), last: usize::MAX, live: None })
+    }
+
+    /// A file that plays up to its last part when it's never finished. A part is written after so long, or when
+    /// there's a megabyte for it.
+    pub fn live(mut file: W, tracks: Vec<Holds>, every: Duration) -> io::Result<Self> {
+        let head = first_box();
+        file.write_all(&head)?;
+        file.write_all(&OPEN)?;
+        file.write_all(&room(HEAD))?;
+        Ok(Mp4 { file, piece: Vec::new(), broken: None, at: (head.len() + OPEN.len() + HEAD) as u64, start: head.len() as u64, tracks: tracks.into_iter().map(Track::of).collect(), last: usize::MAX, live: Some(Live::of(every)) })
     }
 
     /// The next picture or packet of a track, and how long it stays in the track's own time.
@@ -186,13 +361,33 @@ impl<W: Output> Mp4<W> {
         self.take(track, data, Piece { stays, key, moved: 0, kind: 0 })
     }
 
+    /// The next picture of a track in the file's time, and when it ends (100 ns): counted from the file's beginning,
+    /// so that nothing adds up. No data: the one before it stays.
+    pub fn until(&mut self, track: usize, data: &[u8], end: i64, key: bool) -> io::Result<()> {
+        let at = self.tracks[track].length;
+        let stays = u32::try_from(video_time(end).max(at + 1) - at).map_err(|_| io::Error::other("a picture stayed too long"))?;
+        if data.is_empty() {
+            self.longer(track, stays);
+            return Ok(());
+        }
+        self.add(track, data, stays, key)
+    }
+
+    /// How far a track goes, in its own time.
+    #[cfg(any(windows, test))]
+    pub fn reaches(&self, track: usize) -> u64 {
+        self.tracks[track].length
+    }
+
     /// The file begins this far into a track (in the track's own time), after a wait (in 100 ns).
+    #[cfg(target_os = "linux")]
     pub fn begins(&mut self, track: usize, at: u64, waits: i64) {
         let t = &mut self.tracks[track];
         (t.begins, t.waits) = (at, video_time(waits));
     }
 
     /// How long the file plays so far (100 ns).
+    #[cfg(target_os = "linux")]
     pub fn length(&self) -> i64 {
         let long = self.tracks.iter().map(Track::plays).max().unwrap_or(0);
         (long * 10_000_000 / u64::from(CLOCK)) as i64
@@ -200,37 +395,83 @@ impl<W: Output> Mp4<W> {
 
     /// The next picture or packet of a track.
     pub fn take(&mut self, track: usize, data: &[u8], piece: Piece) -> io::Result<()> {
-        let Piece { stays, key, moved, kind } = piece;
         if let Some(e) = &self.broken {
             return Err(io::Error::new(e.kind(), e.to_string()));
         }
-        self.piece.extend(data);
         let t = &mut self.tracks[track];
-        match t.runs.last_mut().filter(|r| self.last == track && r.1 < 64 && r.2 == kind) {
+        if let Some(live) = &self.live {
+            if t.next.pieces.is_empty() {
+                t.next.from = t.length;
+            }
+            t.next.data.extend(data);
+            t.next.pieces.push((data.len() as u32, piece));
+            t.count(data.len() as u32, piece);
+            let waiting: usize = self.tracks.iter().map(|t| t.next.data.len()).sum();
+            return if waiting >= PIECE || live.last.elapsed() >= live.every { self.write_part() } else { Ok(()) };
+        }
+        self.piece.extend(data);
+        match t.runs.last_mut().filter(|r| self.last == track && r.1 < 64 && r.2 == piece.kind) {
             Some(run) => run.1 += 1,
-            None => t.runs.push((self.at, 1, kind)),
+            None => t.runs.push((self.at, 1, piece.kind)),
         }
-        t.sizes.push(data.len() as u32);
-        if key {
-            t.keys.push(t.sizes.len() as u32);
-        }
-        match t.times.last_mut().filter(|r| r.1 == stays) {
-            Some(run) => run.0 += 1,
-            None => t.times.push((1, stays)),
-        }
-        match t.moved.last_mut().filter(|r| r.1 == moved) {
-            Some(run) => run.0 += 1,
-            None => t.moved.push((1, moved)),
-        }
-        t.length += u64::from(stays);
-        t.ends = t.ends.max(t.length.saturating_add_signed(moved.into()));
+        t.count(data.len() as u32, piece);
         self.at += data.len() as u64;
         self.last = track;
         if self.piece.len() >= PIECE { self.write_piece() } else { Ok(()) }
     }
 
+    /// Writes what came since the last part as one, each track's by itself. The head comes before the first
+    /// one, and again when more is known about a track.
+    fn write_part(&mut self) -> io::Result<()> {
+        let Some(live) = &mut self.live else { return Ok(()) };
+        live.last = Instant::now();
+        // (With a head of its own size: a place in it is always as long.)
+        let long = part_head(live.parts + 1, &self.tracks, 0).len() as u64;
+        let head = part_head(live.parts + 1, &self.tracks, long);
+        self.at += long;
+        for t in &mut self.tracks {
+            let next = std::mem::take(&mut t.next);
+            if !next.pieces.is_empty() {
+                t.runs.push((self.at, next.pieces.len() as u32, 0));
+                self.at += next.data.len() as u64;
+                self.piece.extend(next.data);
+            }
+        }
+        if self.piece.is_empty() {
+            self.at -= long;
+            return Ok(());
+        }
+        live.parts += 1;
+        let written = self.file.write_all(&head).and_then(|()| self.file.write_all(&self.piece)).and_then(|()| self.say_what_is_in_it());
+        self.wrote(written)
+    }
+
+    /// Of a file in parts: what its tracks hold goes to its beginning, when that is new.
+    fn say_what_is_in_it(&mut self) -> io::Result<()> {
+        let Some(live) = self.live.as_mut().filter(|_| self.tracks.iter().all(|t| t.holds.known())) else { return Ok(()) };
+        let tracks: Vec<Vec<u8>> = self.tracks.iter().enumerate().map(|(i, t)| Track::of(t.holds.clone()).told(i as u32 + 1)).collect();
+        let mut head = open_head(&tracks);
+        // (More than there is room for: then the file only plays once it's finished.)
+        if head == live.head || head.len() + 8 > HEAD {
+            return Ok(());
+        }
+        live.head.clone_from(&head);
+        head.extend(room(HEAD - head.len()));
+        self.file.seek(SeekFrom::Start(self.start + OPEN.len() as u64))?;
+        let written = self.file.write_all(&head);
+        self.file.seek(SeekFrom::Start(self.at))?;
+        written
+    }
+
     fn write_piece(&mut self) -> io::Result<()> {
+        if self.live.is_some() {
+            return self.write_part();
+        }
         let written = self.file.write_all(&self.piece);
+        self.wrote(written)
+    }
+
+    fn wrote(&mut self, written: io::Result<()>) -> io::Result<()> {
         if let Err(e) = &written {
             self.broken = Some(io::Error::new(e.kind(), e.to_string()));
         } else {
@@ -250,6 +491,9 @@ impl<W: Output> Mp4<W> {
         let Some(run) = t.times.last_mut() else { return };
         t.length += u64::from(more);
         t.ends += u64::from(more);
+        if let Some((_, piece)) = t.next.pieces.last_mut() {
+            piece.stays += more;
+        }
         if run.0 == 1 {
             run.1 += more;
         } else {
@@ -291,8 +535,13 @@ impl<W: Output> Mp4<W> {
         self.file.seek(SeekFrom::Start(self.at))?;
         self.file.write_all(&self.table())?;
         self.file.cut()?;
-        self.file.seek(SeekFrom::Start(self.start + 8))?;
-        self.file.write_all(&(self.at - self.start).to_be_bytes())?;
+        if self.live.is_some() {
+            // (Until the table is on the drive, the parts are all there is.)
+            self.file.flush()?;
+            self.file.keep()?;
+        }
+        self.file.seek(SeekFrom::Start(self.start))?;
+        self.file.write_all(&[&[0, 0, 0, 1], &b"mdat"[..], &(self.at - self.start).to_be_bytes()].concat())?;
         self.file.flush()
     }
 
@@ -305,6 +554,54 @@ impl<W: Output> Mp4<W> {
         let moov: Vec<&[u8]> = moov.iter().map(Vec::as_slice).collect();
         sized(b"moov", &moov)
     }
+}
+
+/// The head of a file in parts: what the tracks hold, and that their pictures come later.
+fn open_head(tracks: &[Vec<u8>]) -> Vec<u8> {
+    let usual: Vec<u8> = (1..=tracks.len() as u32).flat_map(|id| sized(b"trex", &[&[0; 4], &pair(id, 1), &[0; 12]])).collect();
+    sized(b"moov", &[&movie_head(0, tracks.len() as u32 + 1), &tracks.concat(), &sized(b"mvex", &[&usual])])
+}
+
+/// The head of a part, and the head of its data. The data is so many bytes after the beginning of the part.
+fn part_head(number: u32, tracks: &[Track], mut data: u64) -> Vec<u8> {
+    // (What a picture is: a key picture, or one that needs others.)
+    const KEY: u32 = 0x200_0000;
+    const OTHER: u32 = 0x101_0000;
+    let mut parts = sized(b"mfhd", &[&pair(0, number)]);
+    for (i, t) in tracks.iter().enumerate().filter(|(_, t)| !t.next.pieces.is_empty()) {
+        let pieces = &t.next.pieces;
+        // What all of them have in common is said once.
+        let stays = Some(pieces[0].1.stays).filter(|s| pieces.iter().all(|p| p.1.stays == *s));
+        let (moved, keys) = (pieces.iter().any(|p| p.1.moved != 0), pieces.iter().skip(1).any(|p| p.1.key != pieces[pieces.len() - 1].1.key));
+        let flags = |key: bool| if key { KEY } else { OTHER }.to_be_bytes();
+        let of = 0x2_0020 | if stays.is_some() { 8 } else { 0 };
+        let usual = [&pair(of, i as u32 + 1)[..], stays.map(u32::to_be_bytes).as_ref().map_or(&[], |s| &s[..]), &flags(pieces[pieces.len() - 1].1.key)].concat();
+        let has = 0x201 | if keys { 0x400 } else { 4 } | if stays.is_none() { 0x100 } else { 0 } | if moved { 0x800 } else { 0 };
+        let mut run = [&pair(0x100_0000 | has, pieces.len() as u32)[..], &(data as u32).to_be_bytes()].concat();
+        if !keys {
+            run.extend(flags(pieces[0].1.key));
+        }
+        for (size, p) in pieces {
+            if stays.is_none() {
+                run.extend(p.stays.to_be_bytes());
+            }
+            run.extend(size.to_be_bytes());
+            if keys {
+                run.extend(flags(p.key));
+            }
+            if moved {
+                run.extend(p.moved.to_be_bytes());
+            }
+        }
+        let from = [&[1, 0, 0, 0][..], &t.next.from.to_be_bytes()].concat();
+        parts.extend(sized(b"traf", &[&sized(b"tfhd", &[&usual]), &sized(b"tfdt", &[&from]), &sized(b"trun", &[&run])]));
+        data += t.next.data.len() as u64;
+    }
+    let bytes: usize = tracks.iter().map(|t| t.next.data.len()).sum();
+    let mut head = sized(b"moof", &[&parts]);
+    head.extend((bytes as u32 + 8).to_be_bytes());
+    head.extend(b"mdat");
+    head
 }
 
 const UPRIGHT: [u8; 36] = {
@@ -361,7 +658,8 @@ impl Track {
             moved[8] = 1;
             parts.push(moved);
         }
-        if !sound {
+        // (Without any, every picture would be none, also those in the parts of a file.)
+        if !sound && !self.sizes.is_empty() {
             parts.push(table(b"stss", self.keys.iter().map(|k| k.to_be_bytes())));
         }
         let mut counts: Vec<[u8; 12]> = Vec::new();
@@ -431,6 +729,11 @@ pub fn aac_entry(config: &[u8], rate: u32, channels: u16, bits: u32) -> Vec<u8> 
 }
 
 impl Holds {
+    /// Whether a player could already begin with it.
+    fn known(&self) -> bool {
+        !matches!(self, Holds::Video { config, .. } if config.is_empty())
+    }
+
     /// What a player needs to know before the first picture or packet.
     fn entries(&self) -> Vec<Vec<u8>> {
         match self {
@@ -473,6 +776,10 @@ mod tests {
         fn cut(&mut self) -> io::Result<()> {
             let at = self.0.position() as usize;
             self.0.get_mut().truncate(at);
+            Ok(())
+        }
+
+        fn keep(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -541,5 +848,99 @@ mod tests {
         // The movie is as long as its longest track.
         let head = inside(moov, b"mvhd").unwrap();
         assert_eq!((number(head, 20), number(head, 28)), (CLOCK, 99_000));
+    }
+
+    fn film(file: File, live: bool, end: bool) -> (File, u32) {
+        let config = || avc_config(&[vec![0x67, 77, 0, 42, 9]], &[vec![0x68, 1]]).unwrap();
+        let video = |config| Holds::Video { coded: b"avc1", config, size: (640, 360) };
+        let tracks = vec![video(Vec::new()), Holds::Aac { config: vec![0x11, 0x90], rate: 48_000, channels: 2, bits: 192_000 }];
+        // (A part for each thing that comes: the shortest there are, and more of them than in any recording.)
+        let mut mp4 = if live { Mp4::live(file, tracks, Duration::ZERO) } else { Mp4::new(file, tracks) }.unwrap();
+        mp4.add(1, &[7; 90], 1024, true).unwrap();
+        mp4.describe(0, video(config()));
+        for i in 0..40u32 {
+            mp4.add(0, &[i as u8 + 1; 200], 3000 + i % 3, i % 10 == 0).unwrap();
+            if i % 7 == 3 {
+                mp4.longer(0, 90_000);
+            }
+            if i % 2 == 0 {
+                mp4.add(1, &[i as u8 + 1; 100], 1024, true).unwrap();
+            }
+        }
+        let head = mp4.live.as_ref().map_or(0, |l| l.head.len()) as u32;
+        (if end { mp4.finish().unwrap().0 } else { mp4.file }, head)
+    }
+
+    fn own_file(what: &str) -> (std::path::PathBuf, File) {
+        let path = std::env::temp_dir().join(format!("sharecrab-{what}-{:x}.mp4", crate::naming::random_u64()));
+        (path.clone(), File::options().read(true).write(true).create_new(true).open(path).unwrap())
+    }
+
+    /// What the tracks have, without where it is.
+    fn holds(file: &mut File) -> Vec<Vec<(u32, i64, i64, u32, bool, u8)>> {
+        let tracks = crate::mp4read::read(file).unwrap();
+        let mut first = |s: &crate::mp4read::Sample| {
+            let mut data = vec![0; s.size as usize];
+            file.seek(SeekFrom::Start(s.at)).unwrap();
+            file.read_exact(&mut data).unwrap();
+            assert!(data.iter().all(|b| *b == data[0]));
+            data[0]
+        };
+        tracks.iter().map(|t| t.samples.iter().map(|s| (s.size, s.decoded, s.shown, s.stays, s.key, first(s))).collect()).collect()
+    }
+
+    /// Written in parts or not: once it's finished, the file is the same kind and holds the same.
+    #[test]
+    fn a_file_in_parts_ends_as_any_other() {
+        let ((one, plain), (two, live)) = (own_file("plain"), own_file("parts"));
+        let (mut plain, (mut live, head)) = (film(plain, false, true).0, film(live, true, true));
+        assert!(!is_open(&mut live) && holds(&mut plain) == holds(&mut live));
+        for path in [&one, &two] {
+            assert_eq!(boxes(&std::fs::read(path).unwrap()).map(|b| b.0.to_vec()).collect::<Vec<_>>(), [b"ftyp", b"mdat", b"moov"]);
+        }
+        // There is a lot of room at the beginning for what else is found out about the tracks.
+        assert!((500..HEAD as u32 / 2).contains(&head), "{head}");
+        [one, two].iter().for_each(|p| std::fs::remove_file(p).unwrap());
+    }
+
+    /// Cut off at any place: everything that is whole by then is there, before and after it's mended.
+    #[test]
+    fn a_file_that_was_cut_off_is_mended() {
+        let (path, file) = own_file("cut");
+        let (mut file, _) = film(file, true, false);
+        let (all, long) = (std::fs::read(&path).unwrap(), file.metadata().unwrap().len());
+        let mut whole = holds(&mut file);
+        // (One that stayed longer than its part said goes on to the next one then.)
+        for t in &mut whole {
+            (1..t.len()).for_each(|i| t[i - 1].3 = (t[i].1 - t[i - 1].1) as u32);
+        }
+        let mut before = 0;
+        // (Blank: the drive had the length, but not yet what is in it.)
+        for (end, blank) in (4200..long).step_by(37).flat_map(|end| [(end, false), (end, true)]).chain([(long, false)]) {
+            let mut now = all[..end as usize].to_vec();
+            if blank {
+                now.resize(all.len(), 0);
+            }
+            std::fs::write(&path, &now).unwrap();
+            let mut file = File::options().read(true).write(true).open(&path).unwrap();
+            assert!(is_open(&mut file));
+            if mend(&mut file).is_err() {
+                // (Nothing of a picture yet. Then not a byte is changed.)
+                assert!(before == 0 && std::fs::read(&path).unwrap() == now, "at {end}");
+                continue;
+            }
+            let has = holds(&mut file);
+            for (now, whole) in has.iter().zip(&whole) {
+                let last = now.len() - 1;
+                // (How long the last one stayed isn't known.)
+                assert!(now[..last] == whole[..last] && now[last].5 == whole[last].5, "at {end}");
+            }
+            let count = has.iter().map(Vec::len).sum::<usize>();
+            assert!(count >= before, "{count} after {before} at {end}");
+            before = if blank { before } else { count };
+            assert!(!is_open(&mut file) && std::fs::read(&path).unwrap()[4200.min(end as usize)..end as usize] == all[4200.min(end as usize)..end as usize]);
+        }
+        assert_eq!(before, whole.iter().map(Vec::len).sum::<usize>());
+        std::fs::remove_file(&path).unwrap();
     }
 }

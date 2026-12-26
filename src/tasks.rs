@@ -22,6 +22,8 @@ pub enum Event {
     Captured(Item),
     /// A file that was there already, to be uploaded: it goes into the history, and nothing is said.
     Added(Item),
+    /// A recording that broke off, and was finished at this start.
+    BrokeOff(Item),
     /// `key`: what deletes the upload again; it stays out of the log.
     /// `copied`: whether copying the link worked; none when it was not asked for.
     Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
@@ -179,6 +181,7 @@ impl Shared {
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
+            Event::BrokeOff(it) => crate::applog::line(&format!("{} finished after it broke off: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
             _ => {}
@@ -1423,7 +1426,9 @@ mod tests {
         };
         let gone = [file("sharecrab-gif-1.tmp", 8), file("Sharecrab/text_ab.txt", 8), file("Sharecrab-uninstall-1.exe", 8), file("sharecrab-can-123.mp4", 1), file("sharecrab-made-1f.mp4", 2)];
         let kept = [file("sharecrab-gif-2.tmp", 6), file("Sharecrab/2026-12-01.png", 99), file("Sharecrab/a.zip", 99), file("sharecrab-12.mp4", 99), file("sharecrab-can-123.mp4.png", 99), file("sharecrab-can-dance.mp4", 99), file("sharecrab-can-7.mp4", 0), file("sharecrab-made-2f.mp4", 0), file("other.tmp", 99)];
-        clean_working_files(&temp);
+        let needed = file("sharecrab-gif-3.tmp", 30);
+        clean_working_files(&temp, std::slice::from_ref(&needed));
+        assert!(needed.exists());
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         // Half saved in a folder for captures.
         let gone = [file("a.png", 2), file("sharecrab-1f.tmp", 2), file("sharecrab-ab12.tmp", 5)];

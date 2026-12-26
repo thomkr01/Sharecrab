@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// In the data folder: what is known of the recordings that run (unfinished.rs).
+pub const RECORDING: &str = "Recording";
+
 /// Where captures go when no folder is chosen: Screenshots in Sharecrab's folder, on Linux in the person's pictures.
 pub fn own_screenshots() -> PathBuf {
     #[cfg(target_os = "linux")]

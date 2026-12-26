@@ -34,6 +34,15 @@ impl App {
                     self.added(item, cx);
                 }
                 Event::Added(item) => self.added(item, cx),
+                Event::BrokeOff(item) => {
+                    const SAVED: &str = "A recording that broke off was saved";
+                    if self.shared.settings().show_notification && crate::native::running() {
+                        crate::native::announce(SAVED, &item.path);
+                    } else {
+                        self.toast(format!("{SAVED}: {}", item.file_name()), false);
+                    }
+                    self.added(item, cx);
+                }
                 Event::Uploaded { item, url, key, copied } => {
                     // Removed from the history meanwhile: back again, as its line holds what deletes it.
                     if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {

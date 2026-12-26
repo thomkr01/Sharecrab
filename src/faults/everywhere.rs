@@ -17,7 +17,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("gifrec.rs", 1, "the recorder of a GIF"),
     ("glass/live.rs", 1, "draws the glass"),
     ("history.rs", 1, "writes later what couldn't be written"),
-    ("main.rs", 4, "the work at a start, and a test start that ends itself"),
+    ("main.rs", 3, "the work at a start, and a test start that ends itself"),
     ("movie.rs", 1, "asks which encoder there is"),
     ("netmon.rs", 1, "the network monitor"),
     ("mf/linux/turns.rs", 1, "the encoder of a recording"),

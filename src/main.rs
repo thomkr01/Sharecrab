@@ -111,6 +111,7 @@ mod imgtools;
 mod inspect;
 mod jpegcodes;
 mod keptedits;
+mod keeper;
 #[cfg(any(windows, test))]
 mod keypictures;
 mod keptthumbs;
@@ -181,7 +182,6 @@ mod traymenu;
 mod ui;
 mod updates;
 mod movie;
-#[cfg(target_os = "linux")]
 mod mp4file;
 #[cfg(windows)]
 mod reading;
@@ -189,8 +189,10 @@ mod mp4meta;
 mod marks;
 mod matroska;
 mod mkvcues;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, test))]
+mod mp4parts;
 mod mp4read;
+mod unfinished;
 mod upload;
 mod videothumb;
 #[cfg(test)]
@@ -476,7 +478,6 @@ fn main() -> Ended {
         wake: Default::default(),
     });
     tasks::is_shared(&shared);
-    working::spawn(|| tasks::clean_working_files(&sys::files::working_folder()));
     if shot.is_none() && !bench {
         // (Not work to finish at the end: a folder in the network can take its time.)
         let s = shared.settings();
@@ -509,6 +510,11 @@ fn main() -> Ended {
     // graphics going, and Print Screen should work during that time already.
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
+        let to = shared.clone();
+        working::spawn_as(faults::Code::Record, move || {
+            record::finish_broken_off(&to);
+            tasks::clean_working_files(&sys::files::working_folder(), &unfinished::needed());
+        });
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());
         #[cfg(target_os = "linux")]

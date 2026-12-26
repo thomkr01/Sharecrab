@@ -9,7 +9,7 @@
 use crate::capture::PickedWindow;
 use crate::capture::Rect;
 use crate::clock::RecClock;
-use crate::gifrec::GifRecorder;
+use crate::gifrec::{self, GifRecorder};
 use crate::mf;
 #[cfg(windows)]
 use crate::locks::Mutex;
@@ -86,8 +86,8 @@ pub struct Extras {
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
-    /// The bytes that a GIF's temporary file has so far.
-    pub stored: Arc<AtomicU64>,
+    /// The temporary file of a GIF.
+    pub kept: gifrec::Kept,
 }
 
 /// Whether a recording like this can be H.265: tried with real pictures on the graphics card it will
@@ -149,7 +149,7 @@ impl Default for Extras {
             #[cfg(windows)]
             window: None,
             h265: false,
-            stored: Default::default(),
+            kept: gifrec::Kept::new(),
         }
     }
 }
@@ -409,13 +409,13 @@ pub fn start_with(
     let round = 0.0;
     #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, discard2, dither, exact_out, exact2, setup, stored) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.stored.clone());
+    let (clock2, discard2, dither, exact_out, exact2, setup, kept) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             crate::faults::part_of(crate::faults::Code::Record);
             if gif {
-                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, stored)
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, kept)
             } else {
                 encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
             }
@@ -1884,16 +1884,15 @@ fn encode_gif(
     discard: Arc<AtomicBool>,
     exact: Option<PathBuf>,
     slot: ExactSlot,
-    stored: Arc<AtomicU64>,
+    kept: gifrec::Kept,
 ) -> Result<Written, String> {
-    let mut rec = match GifRecorder::for_recording(w, h, stored) {
+    let mut rec = match GifRecorder::for_recording(w, h, kept, round) {
         Ok(r) => r,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
             return Err(e);
         }
     };
-    rec.round = round;
     let _ = ready.send(Ok("built-in GIF encoder".into()));
     let (mut end, mut cut) = (0, None);
     for f in frames {
@@ -1910,7 +1909,10 @@ fn encode_gif(
     if discard.load(Ordering::SeqCst) {
         return Ok((0, None, None));
     }
-    let n = rec.finish(out, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
+    // (Only a whole one comes to its place.)
+    let made = crate::savefile::half_name(out);
+    let n = rec.finish(&made, end, dither).and_then(|n| crate::savefile::put(&made, out).map(|()| n).map_err(|e| e.to_string())).map_err(|e| cut.clone().unwrap_or(e))?;
+    rec.done();
     let cut = rec.cut.take().or(cut);
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
@@ -1930,7 +1932,7 @@ mod sound_tests {
         use super::*;
         // (A file there is no room for. The encoder works on its own threads, and sound is only written once its
         // pictures are there: how soon that is depends on what else the computer does.)
-        let writer = || mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9 }).unwrap();
+        let writer = || mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9, ..mf::OURS }).unwrap();
         let (tx, came) = std::sync::mpsc::channel();
         let noise = |n: u64| (0..96_000u64).map(|k| ((k * 7919 + n * 104_729) % 20_011) as i16).collect();
         let give = |writer: &mf::Writer, n: u64, lost: &mut Option<String>| {

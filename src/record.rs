@@ -10,6 +10,7 @@ use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::replay::films::{sentence, Clips, Savers};
 use crate::tasks::{Event, Held, NotSaved, Shared};
+use crate::unfinished::{self, About, Gif};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -30,6 +31,8 @@ pub struct Recording {
     pub game: bool,
     /// `NameInfo::window`.
     window: String,
+    /// For the next start, should this one not come to the end of the recording.
+    _note: Option<unfinished::Note>,
 }
 
 /// The drive with the temporary files takes no more of a GIF. (Only that file goes there, and it's removed at the end:
@@ -164,7 +167,15 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     });
     // Lossless pictures of a game would be gigabytes a minute.
     let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
-    let stored = Arc::new(AtomicU64::new(0));
+    let kept = crate::gifrec::Kept::new();
+    let window_name = info.window();
+    let _note = unfinished::note(&About {
+        path: target.to_string_lossy().into_owned(),
+        size: (w as u32, h as u32),
+        window: window_name.clone(),
+        gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: !s.plain_gifs() }),
+        ..Default::default()
+    });
     let start = |h265: bool| {
         let extras = crate::rec_native::Extras {
             camera: camera.clone(),
@@ -176,7 +187,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             #[cfg(windows)]
             window,
             h265,
-            stored: stored.clone(),
+            kept: kept.clone(),
         };
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
@@ -201,7 +212,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
     }
     Ok(Recording {
-        full: watch_room(&target, gif.then_some(stored)),
+        full: watch_room(&target, gif.then_some(kept.stored)),
         exact,
         native,
         target,
@@ -210,7 +221,8 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         limit: s.record_length_secs as u64,
         #[cfg(windows)]
         game,
-        window: info.window(),
+        window: window_name,
+        _note,
     })
 }
 
@@ -254,6 +266,23 @@ pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()>
         }
         shared.send(Event::Status("Recording thrown away.".into()));
     })
+}
+
+/// Where recordings are from, in the history.
+const FROM_SCREEN: &str = "Screen recording";
+
+/// At a start: recordings that broke off are finished and go into the history. (Never uploaded or copied: the
+/// person doesn't expect them any more.)
+pub fn finish_broken_off(shared: &Shared) {
+    unfinished::finish_all(|about, when| {
+        // (It could have come to its end, and only its note was left.)
+        if !history::load().iter().any(|i| i.path == about.path) {
+            let kind = if about.gif.is_some() { Kind::Gif } else { Kind::Video };
+            let item = made(Path::new(&about.path), kind, FROM_SCREEN, about.size, about.window);
+            let unix = when.duration_since(std::time::UNIX_EPOCH).map_or(item.unix, |t| t.as_secs());
+            shared.send(Event::BrokeOff(Item { time: history::local_time_text(when), unix, ..item }));
+        }
+    });
 }
 
 /// A finished recording for the history.
@@ -380,7 +409,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 crate::applog::line(&format!("Recording's file details not cleared: {e}"));
             }
         }
-        let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, "Screen recording", rec.size, rec.window.clone());
+        let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, FROM_SCREEN, rec.size, rec.window.clone());
         if let Some(tx) = ready {
             let _ = tx.send(rec.target.clone());
         }

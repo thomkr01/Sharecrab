@@ -1,0 +1,430 @@
+//! Recordings that Sharecrab, the computer or the power broke off. Each recording that runs has a note, which is
+//! locked as long as it runs, so another Sharecrab leaves it alone. A note that nobody holds any more is one of
+//! a recording that broke off: the next start finishes its file and puts it into the gallery.
+
+use crate::faults::{self, Code};
+use crate::{gifrec, matroska, mp4file, mp4read, savefile, working::InUse};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// What the next start needs to know of a recording.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct About {
+    pub path: String,
+    pub size: (u32, u32),
+    /// `NameInfo::window`.
+    pub window: String,
+    /// Of a GIF, which is only written at the end.
+    #[serde(default)]
+    pub gif: Option<Gif>,
+    /// How often a start has tried to finish it.
+    #[serde(default)]
+    pub tried: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Gif {
+    /// The temporary file with its pictures.
+    pub kept: String,
+    pub dither: bool,
+}
+
+/// The note of a recording that runs. It goes with this.
+pub struct Note {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+/// What was in the way can be gone at the next start. After these the file stays as it is.
+const TRIES: u32 = 2;
+/// How long another program (a virus scanner) can have a file.
+const BUSY: Duration = Duration::from_secs(5);
+/// A note that says nothing is being written, or was cut off then.
+const BEING_WRITTEN: Duration = Duration::from_secs(60);
+/// A folder that isn't there can be on a drive that comes back.
+const WAITS: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// Where the notes are.
+fn folder() -> PathBuf {
+    crate::folders::data_dir().join(crate::folders::RECORDING)
+}
+
+/// A recording begins. (Without a note it's a recording all the same.)
+pub fn note(about: &About) -> Option<Note> {
+    note_in(&folder(), about).inspect_err(|e| crate::applog::line(&format!("The recording has no note: {e}"))).ok()
+}
+
+fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
+    std::fs::create_dir_all(folder)?;
+    let path = folder.join(format!("{:x}.json", crate::naming::random_u64()));
+    let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    file.lock()?;
+    write(&mut file, about)?;
+    Ok(Note { file: Some(file), path })
+}
+
+fn write(file: &mut File, about: &About) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&serde_json::to_vec(about)?)?;
+    file.sync_all()
+}
+
+impl Drop for Note {
+    fn drop(&mut self) {
+        // (Closed after it's gone: nobody else takes it for one that broke off.)
+        let _ = std::fs::remove_file(&self.path);
+        self.file = None;
+    }
+}
+
+impl Note {
+    /// It stays, for the next start.
+    fn stays(mut self) {
+        self.path = PathBuf::new();
+    }
+}
+
+/// How a note's recording is.
+enum Found {
+    /// It runs, or its drive isn't there now.
+    Later,
+    /// Nothing is left to do.
+    Done,
+    BrokeOff(About, Note, File),
+}
+
+fn look(path: &Path) -> io::Result<Found> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(Found::Later),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    // (Gone just now: the recording came to its end.)
+    if !path.exists() {
+        return Ok(Found::Done);
+    }
+    let old = |by| file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
+    let mut text = Vec::new();
+    (&file).take(1 << 16).read_to_end(&mut text)?;
+    let note = || Note { file: None, path: path.to_path_buf() };
+    let Ok(about) = serde_json::from_slice::<About>(&text) else {
+        if old(BEING_WRITTEN) {
+            drop(note());
+        }
+        return Ok(Found::Later);
+    };
+    let film = Path::new(&about.path);
+    let there = film.parent().is_some_and(Path::is_dir);
+    let kept = about.gif.as_ref().map(|gif| Path::new(&gif.kept)).filter(|kept| kept.is_file());
+    if there && about.tried <= TRIES && (film.is_file() || kept.is_some()) {
+        return Ok(Found::BrokeOff(about, note(), file));
+    }
+    // (The pictures of a GIF that can't be finished stay so long as well.)
+    if there && kept.is_none() || old(WAITS) {
+        kept.map(std::fs::remove_file);
+        drop(note());
+        return Ok(Found::Done);
+    }
+    file.unlock()?;
+    Ok(Found::Later)
+}
+
+/// Finishes what broke off, on this thread. `saved` gets each one, and when its last picture came.
+pub fn finish_all(saved: impl Fn(About, SystemTime)) {
+    for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+        let (mut about, note, mut file) = match look(&entry.path()) {
+            Ok(Found::BrokeOff(about, note, file)) => (about, note, file),
+            Ok(Found::Later | Found::Done) => continue,
+            Err(e) => {
+                crate::applog::line(&format!("A recording's note can't be read: {e}"));
+                continue;
+            }
+        };
+        about.tried += 1;
+        // (Written before the work, which can end the program.)
+        if let Err(e) = write(&mut file, &about) {
+            crate::applog::line(&format!("A recording that broke off waits for the next start: {e}"));
+            note.stays();
+            continue;
+        }
+        let why = if about.tried > TRIES {
+            "the program ended while it was finished".into()
+        } else {
+            match finish(&mut about) {
+                Ok(when) => {
+                    when.into_iter().for_each(|when| saved(about.clone(), when));
+                    continue;
+                }
+                Err(why) => why,
+            }
+        };
+        if about.tried < TRIES {
+            crate::applog::line(&format!("A recording that broke off couldn't be finished, and the next start tries it again: {why}"));
+            note.stays();
+            continue;
+        }
+        let stays = about.gif.as_ref().map_or(&about.path, |gif| &gif.kept);
+        faults::report_as(Code::Record, format!("A recording that broke off couldn't be finished. What there is of it stays here: {stays}"), why);
+        if about.gif.is_some() {
+            // (No start tries it again, but its file is safe as long as there is a note.)
+            about.tried = TRIES + 1;
+            let _ = write(&mut file, &about);
+            note.stays();
+        }
+    }
+}
+
+/// The temporary files that a note still speaks of.
+pub fn needed() -> Vec<PathBuf> {
+    let notes = std::fs::read_dir(folder()).into_iter().flatten().flatten().filter_map(|f| std::fs::read(f.path()).ok());
+    notes.filter_map(|text| Some(serde_json::from_slice::<About>(&text).ok()?.gif?.kept.into())).collect()
+}
+
+/// Makes a file whole that a recording left behind. When its last picture came; None: nothing was recorded.
+fn finish(about: &mut About) -> Result<Option<SystemTime>, String> {
+    match about.gif.clone().filter(|gif| Path::new(&gif.kept).is_file()) {
+        Some(left) => gif(about, &left),
+        // (A GIF comes to its place as a whole: only its note was left.)
+        None if about.gif.is_some() => Path::new(&about.path).metadata().and_then(|m| m.modified()).map(Some).map_err(|e| e.to_string()),
+        None => film(Path::new(&about.path)),
+    }
+}
+
+/// Makes the GIF of the pictures that are there.
+fn gif(about: &mut About, left: &Gif) -> Result<Option<SystemTime>, String> {
+    let (kept, mut to) = (Path::new(&left.kept), PathBuf::from(&about.path));
+    let told = kept.metadata().map_err(|e| e.to_string())?;
+    let when = told.modified().map_err(|e| e.to_string())?;
+    let folder = to.parent().ok_or("it has no folder")?.to_path_buf();
+    let mut pictures = 0;
+    if !gifrec::is_done(kept) {
+        // (Its pictures are read into such a file once more.)
+        savefile::has_room(&crate::os::files::working_folder(), told.len())?;
+        savefile::has_room(&folder, gifrec::needs(told.len()))?;
+        let made = savefile::half_name(&to);
+        pictures = gifrec::finish_left(kept, &made, left.dither)?;
+        if pictures > 0 {
+            let _only = crate::os::files::Placing::start(&to);
+            // (Its name is only taken at the end, and another one can have it by now.)
+            to = crate::naming::free_path(&folder, &to.file_stem().unwrap_or_default().to_string_lossy(), "gif");
+            savefile::put(&made, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    let _ = std::fs::remove_file(kept);
+    about.path = to.to_string_lossy().into_owned();
+    // (One that was done and isn't there was deleted.)
+    Ok((pictures > 0 || to.is_file()).then_some(when))
+}
+
+fn film(film: &Path) -> Result<Option<SystemTime>, String> {
+    let _in_use = InUse::start(film);
+    let told = film.metadata().map_err(|e| e.to_string())?;
+    let when = told.modified().map_err(|e| e.to_string())?;
+    if told.len() == 0 {
+        std::fs::remove_file(film).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    if film.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm")) {
+        webm(film)?;
+    } else {
+        let mut file = savefile::when_free(BUSY, crate::os::files::used, || OpenOptions::new().read(true).write(true).open(film)).map_err(|e| e.to_string())?;
+        if mp4file::is_open(&mut file) {
+            mp4file::mend(&mut file).map_err(|e| e.to_string())?;
+        } else if !mp4read::read(&mut file).is_some_and(|tracks| tracks.iter().any(|t| !t.sound && !t.samples.is_empty())) {
+            return Err("it says nothing of what is in it".into());
+        }
+    }
+    Ok(Some(when))
+}
+
+/// A WebM only lacks its length and its index. They come with a copy, which takes its place once it's whole.
+fn webm(film: &Path) -> Result<(), String> {
+    if !crate::mkvcues::lacks_index(film) {
+        return Ok(());
+    }
+    let made = savefile::half_name(film);
+    savefile::has_room(film.parent().ok_or("it has no folder")?, film.metadata().map_err(|e| e.to_string())?.len())?;
+    let done = matroska::copy(film, &made, 0., 0.).and_then(|_| {
+        let pictures = |file: &Path| matroska::picture_times(file, f64::MAX).map(|p| p.0.len());
+        if pictures(&made).is_none_or(|n| n == 0 || Some(n) != pictures(film)) || crate::mkvcues::lacks_index(&made) {
+            return Err("the finished file isn't whole".into());
+        }
+        savefile::put(&made, film).map_err(|e| e.to_string())
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&made);
+    }
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mf::{self, Session, Setup, Writer};
+    use std::process::Command;
+    use std::time::Instant;
+
+    fn own_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharecrab-{name}-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Records at the speed of the clock until it's ended from outside.
+    #[test]
+    #[ignore = "started and ended by the test after it"]
+    fn a_recording_to_kill() {
+        let Some(film) = std::env::var_os("SHARECRAB_KILL") else { return };
+        let _s = Session::start().unwrap();
+        let setup = Setup { live: std::env::var_os("SHARECRAB_KILL_NOT_LIVE").is_none(), ..mf::RECORDING };
+        let (w, h) = (320, 180);
+        let writer = Writer::set_up(Path::new(&film), w, h, 30, 2000, 1, setup).unwrap();
+        let begun = Instant::now();
+        for i in 0..30 * 60 {
+            let px: Vec<u8> = (0..w * h * 4).map(|p| ((p * (i + 7)) >> 6) as u8).collect();
+            writer.write(&px, i64::from(i) * 333_333, 333_333).unwrap();
+            let tone: Vec<i16> = (0..1600).flat_map(|n| [((n as f32 * 0.13).sin() * 16_000.) as i16; 2]).collect();
+            writer.write_audio(0, u64::from(i) * 1600, &tone).unwrap();
+            if i == 30 * 6 {
+                // (Not `println`, which the test program keeps to itself.)
+                std::io::Write::write_all(&mut std::io::stdout(), b"\nfar enough\n").unwrap();
+            }
+            std::thread::sleep((begun + Duration::from_millis(u64::from(i) * 33)).saturating_duration_since(Instant::now()));
+        }
+    }
+
+    /// How many pictures there are to see, and when the last one is shown (100 ns).
+    fn pictures(film: &Path) -> (usize, i64) {
+        let mut seen = (0, 0);
+        mf::decode(film, |_, _, _, t| seen = (seen.0 + 1, t)).unwrap_or_else(|e| panic!("{e}"));
+        seen
+    }
+
+    #[test]
+    fn a_recording_that_was_killed_plays_and_is_finished() {
+        let _s = Session::start().unwrap();
+        let dir = own_folder("killed");
+        let film = dir.join("film").with_extension(crate::movie::RECORDED);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "unfinished::tests::a_recording_to_kill"])
+            .env("SHARECRAB_KILL", &film)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut says = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        assert!(says.any(|line| line.unwrap() == "far enough"), "it ended by itself");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // It plays as it is, up to a moment before the end. (A WebM is written from key picture to key picture.)
+        let (count, last) = pictures(&film);
+        let least = crate::movie::by_kind("4", "2").parse::<usize>().unwrap() * 30;
+        assert!(count >= least, "{count} pictures");
+        assert!(super::film(&film).unwrap().is_some());
+        assert_eq!(pictures(&film), (count, last));
+        let long = crate::vidtools::length(&film).unwrap();
+        assert!((last..last + 10_000_000).contains(&((long * 1e7) as i64)), "{long} s, and the last picture at {last}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Once more changes nothing.
+        let whole = std::fs::read(&film).unwrap();
+        assert!(super::film(&film).unwrap().is_some());
+        assert!(whole == std::fs::read(&film).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gif_is_made_at_the_next_start() {
+        let dir = own_folder("gif");
+        let film = dir.join("film.gif");
+        // (The second time another one has its name. The third time it was finished, but not its exact copy.)
+        for (done, goes, count) in [(false, "film.gif", 1), (false, "film (1).gif", 2), (true, "film.gif", 2)] {
+            let kept = gifrec::Kept::new();
+            let mut rec = gifrec::GifRecorder::for_recording(20, 10, kept.clone(), 0.0).unwrap();
+            (1..4).for_each(|i| rec.push(&[i * 60; 800], i64::from(i) * 1_000_000).unwrap());
+            let since = Instant::now();
+            // (Written on a thread of its own.)
+            while kept.stored.load(std::sync::atomic::Ordering::Relaxed) < 100 && since.elapsed().as_secs() < 5 {
+                std::thread::yield_now();
+            }
+            if done {
+                rec.done();
+            }
+            std::mem::forget(rec);
+            let before = std::fs::read(&film).ok();
+            let gif = Some(Gif { kept: kept.path.to_string_lossy().into_owned(), dither: true });
+            let mut about = About { path: film.to_string_lossy().into_owned(), gif, ..Default::default() };
+            assert!(finish(&mut about).unwrap().is_some());
+            assert!(!kept.path.exists() && Path::new(&about.path) == dir.join(goes));
+            assert_eq!(image::image_dimensions(dir.join(goes)).unwrap(), (20, 10));
+            assert!(before.is_none_or(|before| before == std::fs::read(&film).unwrap()));
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), count);
+            // Once more finds it finished.
+            assert!(finish(&mut about).unwrap().is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its folder can be on a drive that comes later, and what can't be finished isn't tried for ever.
+    #[test]
+    fn a_gif_waits_for_its_folder() {
+        let dir = own_folder("later");
+        let kept = dir.join("pictures.tmp");
+        std::fs::write(&kept, b"pictures").unwrap();
+        let about = |path: &str, tried| {
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+            About { path: dir.join(path).to_string_lossy().into_owned(), gif, tried, ..Default::default() }
+        };
+        for (path, tried, now) in [("no drive/film.gif", 0, false), ("film.gif", 0, true), ("film.gif", TRIES, true), ("film.gif", TRIES + 1, false)] {
+            let runs = note_in(&dir.join("notes"), &about(path, tried)).unwrap();
+            let note = runs.path.clone();
+            std::mem::ManuallyDrop::new(runs).file = None;
+            let found = look(&note).unwrap();
+            assert!(if now { matches!(found, Found::BrokeOff(..)) } else { matches!(found, Found::Later) }, "{path} {tried}");
+            assert!(kept.exists() && note.exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_running_recording_is_left_alone() {
+        let dir = own_folder("notes");
+        let film = dir.join("film.mp4");
+        std::fs::write(&film, b"half a film").unwrap();
+        let about = About { path: film.to_string_lossy().into_owned(), size: (64, 32), ..Default::default() };
+        let notes = dir.join("notes");
+        let runs = note_in(&notes, &about).unwrap();
+        let path = runs.path.clone();
+        assert!(matches!(look(&path).unwrap(), Found::Later));
+        // The program is gone: its note stays, and nobody holds it.
+        let mut runs = std::mem::ManuallyDrop::new(runs);
+        runs.file = None;
+        let Found::BrokeOff(found, note, mut file) = look(&path).unwrap() else { panic!() };
+        assert_eq!((&found.path, found.size), (&about.path, (64, 32)));
+        // Another one that starts now leaves it to this one.
+        assert!(matches!(look(&path).unwrap(), Found::Later));
+        write(&mut file, &About { tried: 1, ..found }).unwrap();
+        std::mem::forget(note);
+        drop(file);
+        let Found::BrokeOff(found, note, file) = look(&path).unwrap() else { panic!() };
+        assert_eq!(found.tried, 1);
+        drop((note, file));
+        assert!(!path.exists());
+        // Deleted by the person meanwhile.
+        let runs = note_in(&notes, &About { path: dir.join("gone.mp4").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+        let path = runs.path.clone();
+        std::mem::ManuallyDrop::new(runs).file = None;
+        assert!(matches!(look(&path).unwrap(), Found::Done) && !path.exists());
+        // On a drive that isn't there now.
+        let runs = note_in(&notes, &About { path: dir.join("no drive/film.mp4").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+        let path = runs.path.clone();
+        std::mem::ManuallyDrop::new(runs).file = None;
+        assert!(matches!(look(&path).unwrap(), Found::Later) && path.exists());
+        // What can't be finished stays as it is.
+        assert!(super::film(&film).is_err());
+        assert_eq!(std::fs::read(&film).unwrap(), b"half a film");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

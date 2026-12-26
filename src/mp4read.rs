@@ -5,7 +5,6 @@ use crate::mp4meta::{boxes, inside};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 /// A picture, or a piece of sound.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +30,9 @@ pub struct Track {
     pub entries: Vec<Vec<u8>>,
     pub samples: Vec<Sample>,
     /// Where in its own time the file starts to play, and how long it waits before (100 ns).
+    #[cfg_attr(windows, allow(dead_code))]
     pub begins: i64,
+    #[cfg_attr(windows, allow(dead_code))]
     pub waits: i64,
     /// How its pictures are turned, and their size, as the file has it (44 bytes).
     pub seen: Vec<u8>,
@@ -192,6 +193,42 @@ fn samples(table: &[u8], plain: Option<u32>, room: usize) -> Option<Vec<Sample>>
 /// size and its flags.
 type Usual = HashMap<u32, [u32; 3]>;
 
+/// What a file's index says, and its parts when it has some.
+pub struct Index {
+    pub tracks: Vec<Track>,
+    /// None: it's no file in parts.
+    usual: Option<Usual>,
+    room: usize,
+}
+
+impl Index {
+    /// From what is in a `moov` box.
+    pub fn of(moov: &[u8]) -> Option<Index> {
+        let head = Table(inside(moov, b"mvhd")?);
+        let movie = head.u32(if *head.0.first()? == 1 { 20 } else { 12 })?;
+        let mut room = MOST_SAMPLES;
+        let tracks = boxes(moov).filter(|b| b.0 == b"trak").filter_map(|b| track(b.1, movie, &mut room)).collect();
+        let usual = inside(moov, b"mvex").map(|more| {
+            let of = |t: Table| Some((t.u32(4)?, [t.u32(12)?, t.u32(16)?, t.u32(20)?]));
+            boxes(more).filter(|b| b.0 == b"trex").filter_map(|b| of(Table(b.1))).collect()
+        });
+        Some(Index { tracks, usual, room })
+    }
+
+    /// One more part, from what is in its `moof` box, which begins at `start` in the file. None: it's broken.
+    pub fn part(&mut self, moof: &[u8], start: u64) -> Option<()> {
+        part(moof, start, self.usual.as_ref()?, &mut self.tracks, &mut self.room)
+    }
+
+    /// The pictures of the parts so far, to be handled: they aren't kept.
+    #[cfg(any(windows, test))]
+    pub fn take_pictures(&mut self) -> Vec<Sample> {
+        let taken = self.tracks.iter_mut().find(|t| !t.sound).map(|t| std::mem::take(&mut t.samples)).unwrap_or_default();
+        self.room += taken.len();
+        taken
+    }
+}
+
 /// The samples of one part of a file in parts, which begins at `start`.
 fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track], room: &mut usize) -> Option<()> {
     for traf in boxes(moof).filter(|b| b.0 == b"traf").map(|b| b.1) {
@@ -261,9 +298,7 @@ fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track], room: &mut
 /// The picture and sound tracks of a file. None when it's no such file.
 pub fn read(file: &mut File) -> Option<Vec<Track>> {
     let length = file.metadata().ok()?.len();
-    let mut tracks: Option<Vec<Track>> = None;
-    let mut usual = Usual::new();
-    let mut room = MOST_SAMPLES;
+    let mut index: Option<Index> = None;
     let mut at = 0;
     while at + 8 <= length {
         let mut head = [0u8; 16];
@@ -280,32 +315,29 @@ pub fn read(file: &mut File) -> Option<Vec<Track>> {
             break;
         }
         let kind = &head[4..8];
-        if (kind == b"moov" && tracks.is_none() || kind == b"moof") && size <= LARGEST {
+        if (kind == b"moov" && index.is_none() || kind == b"moof") && size <= LARGEST {
             let mut body = Vec::new();
             file.take(size - read).read_to_end(&mut body).ok()?;
-            if let Some(tracks) = &mut tracks {
+            if let Some(index) = &mut index {
                 // (A broken part: what's before it is still there.)
-                if part(&body, at, &usual, tracks, &mut room).is_none() {
+                if index.part(&body, at).is_none() {
                     break;
                 }
             } else if kind == b"moov" {
-                let head = Table(inside(&body, b"mvhd")?);
-                let movie = head.u32(if *head.0.first()? == 1 { 20 } else { 12 })?;
-                tracks = Some(boxes(&body).filter(|b| b.0 == b"trak").filter_map(|b| track(b.1, movie, &mut room)).collect());
-                let more = inside(&body, b"mvex");
-                for t in more.into_iter().flat_map(boxes).filter(|b| b.0 == b"trex").map(|b| Table(b.1)) {
-                    usual.insert(t.u32(4)?, [t.u32(12)?, t.u32(16)?, t.u32(20)?]);
-                }
-                if more.is_none() {
+                let read = Index::of(&body)?;
+                let more = read.usual.is_some();
+                index = Some(read);
+                if !more {
                     break;
                 }
             }
         }
         at = at.checked_add(size)?;
     }
-    tracks
+    index.map(|i| i.tracks)
 }
 
+#[cfg(target_os = "linux")]
 impl Track {
     /// The colour standard that stands beside its pictures, as H.264 numbers them.
     pub fn matrix(&self) -> Option<u8> {
@@ -361,7 +393,8 @@ impl Track {
 }
 
 /// The tracks of the file at `path`, and the file.
-pub fn open(path: &Path) -> Option<(File, Vec<Track>)> {
+#[cfg(any(test, target_os = "linux"))]
+pub fn open(path: &std::path::Path) -> Option<(File, Vec<Track>)> {
     let mut file = File::open(path).ok()?;
     let tracks = read(&mut file)?;
     Some((file, tracks))

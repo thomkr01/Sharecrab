@@ -13,6 +13,32 @@ pub struct Chunk {
     pub samples: Vec<i16>,
 }
 
+/// A track that is kept without holes, for what takes sound without times: silence stands where nothing came, and
+/// what comes for a moment that is there already is left out.
+#[derive(Default)]
+pub struct Unbroken {
+    /// How far it goes (frames).
+    end: u64,
+}
+
+impl Unbroken {
+    /// Gives on what comes for frame `start`, with the silence before it.
+    pub fn put<E>(&mut self, start: u64, samples: &[i16], mut give: impl FnMut(u64, &[i16]) -> Result<(), E>) -> Result<(), E> {
+        // (A second at a time: a file can leave hours of silence, which is gigabytes at once.)
+        while self.end < start {
+            let n = (start - self.end).min(RATE.into());
+            give(self.end, &vec![0; n as usize * 2])?;
+            self.end += n;
+        }
+        let late = usize::try_from(self.end - start).map_or(samples.len(), |n| n.saturating_mul(2).min(samples.len()));
+        if late < samples.len() {
+            give(self.end, &samples[late..])?;
+            self.end += (samples.len() - late) as u64 / 2;
+        }
+        Ok(())
+    }
+}
+
 /// Makes one track of several: their sounds are added by their place in time, and what doesn't
 /// come in time is silence.
 pub struct Mixer {

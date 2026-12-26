@@ -32,10 +32,22 @@ pub fn read_at_most(from: impl Read, most: u64) -> std::io::Result<Vec<u8>> {
     Ok(all)
 }
 
+/// A name beside a file for what takes its place once it's whole. (`tasks` removes one that was left behind.)
+pub fn half_name(file: &Path) -> PathBuf {
+    file.with_file_name(format!("sharecrab-{:x}.tmp", crate::naming::random_u64()))
+}
+
+/// Puts a file made under such a name into its place, once all of it is on the drive. If it can't, it's removed.
+pub fn put(made: &Path, to: &Path) -> std::io::Result<()> {
+    let kept = std::fs::OpenOptions::new().write(true).open(made).and_then(|f| f.sync_all());
+    let done = kept.and_then(|()| when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(made, to)));
+    done.inspect_err(|_| _ = std::fs::remove_file(made))
+}
+
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: two threads can write the same file. A short one: the file's can be as long as names can be.)
-    let tmp = path.with_file_name(format!("sharecrab-{:x}.tmp", crate::naming::random_u64()));
+    let tmp = half_name(path);
     let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| {
         let _only = Placing::start(path);
         std::fs::rename(&tmp, path)

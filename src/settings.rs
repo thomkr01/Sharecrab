@@ -777,7 +777,7 @@ pub fn remove_own_files() -> PathBuf {
     for name in ["settings.json", "history.jsonl", "history.lock", "history.left", "moving.json", "fault.txt", crate::namecount::FILE] {
         let _ = std::fs::remove_file(d.join(name));
     }
-    for dir in [crate::keptthumbs::FOLDER, "Backup", "ShareX comparison", crate::keptedits::FOLDER] {
+    for dir in [crate::keptthumbs::FOLDER, "Backup", "ShareX comparison", crate::keptedits::FOLDER, crate::folders::RECORDING] {
         let _ = std::fs::remove_dir_all(d.join(dir));
     }
     let _ = std::fs::remove_file(d.join("Models").join("u2netp.onnx"));

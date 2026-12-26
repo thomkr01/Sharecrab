@@ -12,9 +12,10 @@ use coder::{Coded, Coder};
 use webm::WebM;
 pub use transcode::transcode;
 use reader::{Next, Picture, Reader};
-use crate::sound::{Chunk, Mixer, RATE};
+use crate::sound::{Chunk, Mixer, Unbroken, RATE};
 use crate::icons::Room;
-use crate::mp4file::{video_time, Holds, Mp4};
+use crate::mp4file::{Holds, Mp4, PART};
+use crate::keeper::Keeper;
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
 use crate::playback::{Audio, Output, Times, View, Waiting};
 use std::cell::RefCell;
@@ -38,11 +39,13 @@ impl Session {
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
     pub codec: Codec,
+    /// For a recording: what is in the file by then plays, however Sharecrab or the computer ends.
+    pub live: bool,
 }
 
-pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 } };
+pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 }, live: false };
 /// (The encoders here always take less for easy pictures.)
-pub const RECORDING: Setup = OURS;
+pub const RECORDING: Setup = Setup { live: true, ..OURS };
 
 /// AAC at 192 kbps, as on Windows.
 const SOUND_BITS: u32 = 192_000;
@@ -56,11 +59,12 @@ struct Writing {
     /// When the pictures end that aren't done yet (100 ns).
     ends: VecDeque<i64>,
     size: (u32, u32),
+    /// Of a recording.
+    _keeper: Option<Keeper>,
 }
 
 enum To {
-    /// `at`: where the video is now, in the file's time.
-    Mp4 { file: Mp4<File>, at: u64, sounds: Vec<Voice> },
+    Mp4 { file: Mp4<File>, sounds: Vec<(Voice, Unbroken)> },
     /// `end`: when its last picture ends (100 ns).
     WebM { file: WebM, end: i64 },
 }
@@ -68,8 +72,6 @@ enum To {
 /// Encodes a sound track.
 pub struct Voice {
     encoder: AacEncoder,
-    /// Samples given to it, of each channel.
-    taken: u64,
     /// The encoder puts so many samples of its own before the sound. As many of the sound's first are left
     /// out instead of telling players to skip them, as not all of them do that: 21 ms.
     lead: usize,
@@ -80,7 +82,7 @@ impl Voice {
         let mut encoder = AacEncoder::new(AacEncoderConfig { bitrate_bps: SOUND_BITS, ..Default::default() });
         encoder.set_streaming(true);
         let lead = encoder.priming_samples() as usize;
-        Voice { encoder, taken: 0, lead }
+        Voice { encoder, lead }
     }
 
     pub fn holds(&self) -> Holds {
@@ -88,7 +90,6 @@ impl Voice {
     }
 
     fn take(&mut self, pcm: &[f32]) -> Answer<()> {
-        self.taken += pcm.len() as u64 / 2;
         let left_out = pcm.len().min(self.lead * 2);
         self.lead -= left_out / 2;
         if left_out == pcm.len() {
@@ -127,16 +128,12 @@ impl Writing {
         for coded in done {
             let ends = self.ends.pop_front().unwrap_or(coded.time);
             match &mut self.to {
-                To::Mp4 { file, at, .. } => {
-                    // (Counted from the file's beginning, so nothing adds up.)
-                    let end = video_time(ends).max(*at + 1);
-                    let stays = u32::try_from(end - *at).map_err(|_| "a picture stayed too long")?;
-                    if coded.data.is_empty() {
-                        file.longer(0, stays);
-                    } else {
-                        file.add(0, &coded.data, stays, coded.key).map_err(|e| e.to_string())?;
+                To::Mp4 { file, .. } => {
+                    // (Several encoders take turns, and each describes its pictures itself.)
+                    if let Some(config) = self.coder.config().filter(|_| coded.key) {
+                        file.describe(0, video(config, self.size));
                     }
-                    *at = end;
+                    file.until(0, &coded.data, ends, coded.key).map_err(|e| e.to_string())?;
                 }
                 To::WebM { file, end } => {
                     *end = ends;
@@ -158,15 +155,16 @@ impl Writer {
     pub fn set_up(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Answer<Writer> {
         let coder = coder::best(setup.codec, w, h, fps, bitrate_kbps.clamp(100, 200_000))?;
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
-        let with = |to| Ok(Writer(RefCell::new(Writing { to, coder, ends: VecDeque::new(), size: (w, h) })));
+        let _keeper = if setup.live { Keeper::of(&file) } else { None };
+        let with = |to| Ok(Writer(RefCell::new(Writing { to, coder, ends: VecDeque::new(), size: (w, h), _keeper })));
         if setup.codec == Codec::Vp9 {
             return with(To::WebM { file: WebM::new(file, (w, h), audio)?, end: 0 });
         }
-        let sounds: Vec<Voice> = (0..audio).map(|_| Voice::new()).collect();
+        let sounds: Vec<_> = (0..audio).map(|_| (Voice::new(), Unbroken::default())).collect();
         let mut tracks = vec![video((b"avc1", Vec::new()), (w, h))];
-        tracks.extend(sounds.iter().map(Voice::holds));
-        let file = Mp4::new(file, tracks).map_err(|e| e.to_string())?;
-        with(To::Mp4 { file, at: 0, sounds })
+        tracks.extend(sounds.iter().map(|s| s.0.holds()));
+        let file = if setup.live { Mp4::live(file, tracks, PART) } else { Mp4::new(file, tracks) }.map_err(|e| e.to_string())?;
+        with(To::Mp4 { file, sounds })
     }
 
     pub fn encoder_name(&self) -> String {
@@ -194,15 +192,11 @@ impl Writer {
             To::Mp4 { file, sounds, .. } => (file, sounds),
             To::WebM { file, .. } => return file.sound(track, start, samples),
         };
-        let Some(sound) = sounds.get_mut(track) else { return Ok(()) };
-        // (A second at a time: a file can leave hours of silence, which is gigabytes at once.)
-        while start > sound.taken {
-            sound.take(&vec![0.0; (start - sound.taken).min(u64::from(crate::sound::RATE)) as usize * 2])?;
-            sound.give(track + 1, file)?;
-        }
-        let late = (sound.taken.saturating_sub(start) as usize * 2).min(samples.len());
-        sound.put(&samples[late..])?;
-        sound.give(track + 1, file)
+        let Some((voice, whole)) = sounds.get_mut(track) else { return Ok(()) };
+        whole.put(start, samples, |_, piece| {
+            voice.put(piece)?;
+            voice.give(track + 1, file)
+        })
     }
 
     pub fn finish(self) -> Answer<()> {
@@ -218,9 +212,9 @@ impl Writer {
             To::Mp4 { file, sounds, .. } => (file, sounds),
             To::WebM { file, end } => return Ok(file.finish(end)?.or(why)),
         };
-        for (i, mut sound) in sounds.into_iter().enumerate() {
+        for (i, (mut voice, _)) in sounds.into_iter().enumerate() {
             // (The file itself knows when it takes no more.)
-            let _ = sound.end(i + 1, &mut file);
+            let _ = voice.end(i + 1, &mut file);
         }
         let Some(config) = now.coder.config() else { return Err(why.unwrap_or_else(|| "there was no picture".into())) };
         file.describe(0, video(config, now.size));
@@ -502,7 +496,8 @@ mod tests {
     #[test]
     fn what_is_written_plays_with_pictures_and_sound_at_their_times() {
         plays(OURS);
-        plays(Setup { codec: Codec::Vp9 });
+        plays(RECORDING);
+        plays(Setup { codec: Codec::Vp9, ..OURS });
     }
 
     /// A white square moves one step to the right with each picture, and a tone begins half a second in.

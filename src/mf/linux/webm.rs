@@ -87,7 +87,7 @@ mod tests {
 
     /// Pictures at 30 a second; the first one comes a little after the beginning.
     fn film(file: &std::path::Path, seconds: i64) -> Answer<()> {
-        let writer = Writer::set_up(file, 320, 180, 30, 8000, 2, Setup { codec: Codec::Vp9 })?;
+        let writer = Writer::set_up(file, 320, 180, 30, 8000, 2, Setup { codec: Codec::Vp9, live: true })?;
         let mut written = Ok(());
         for i in 0..seconds * 30 {
             let px: Vec<u8> = (0..320 * 180 * 4i64).map(|p| (p * (i + 7) >> 6) as u8).collect();

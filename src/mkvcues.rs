@@ -78,7 +78,6 @@ fn missing(path: &Path, long: u64) -> Option<Vec<(u64, u8)>> {
 }
 
 /// An MKV or WebM file without an index, as a recording that was written straight to its end.
-#[cfg(target_os = "linux")]
 pub fn lacks_index(path: &Path) -> bool {
     find(path, 0, &[], |_, _| true).is_some() && places(path).is_none()
 }

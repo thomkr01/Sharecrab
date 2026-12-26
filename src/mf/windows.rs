@@ -1,5 +1,10 @@
 //! Reading and writing videos with Windows' own video system (Media Foundation).
 
+#[path = "windows/live.rs"]
+mod live;
+#[path = "windows/stream.rs"]
+mod stream;
+
 pub use crate::movie::*;
 use crate::gpu::cut;
 use crate::reading::Reader;
@@ -59,6 +64,8 @@ pub struct Writer {
     stream: u32,
     w: u32,
     h: u32,
+    /// Where a recording goes that plays however it ends: it has the sound tracks then.
+    live: Option<live::Live>,
     /// Sound tracks (AAC), in the order of the recording's sources.
     audio: Vec<u32>,
     /// The kind of video, in words.
@@ -83,11 +90,11 @@ impl Drop for Writer {
         if self.finished {
             return;
         }
-        struct Last(IMFSinkWriter);
+        struct Last(Vec<IMFSinkWriter>);
         // (Media Foundation's objects are used from any thread of its apartment, which the
         // thread below joins.)
         unsafe impl Send for Last {}
-        let last = Last(self.writer.clone());
+        let last = Last(self.writers().cloned().collect());
         let (done, wait) = std::sync::mpsc::channel();
         // On a thread of its own, which holds the writer as long as a stuck driver takes: the
         // caller goes on, and nothing is released under the encoder.
@@ -95,7 +102,7 @@ impl Drop for Writer {
             let last = last;
             let _session = Session::start();
             // (Fails when no picture was written: then there's nothing to wait for.)
-            unsafe { _ = last.0.Finalize() };
+            last.0.iter().for_each(|writer| unsafe { _ = writer.Finalize() });
             drop(last);
             let _ = done.send(());
         });
@@ -181,15 +188,17 @@ pub struct Setup {
     pub saves: bool,
     /// A recording gets a key picture after a while at the latest (`keypictures`). Replay sets its own.
     pub keys: bool,
+    /// For a recording: what is in the file by then plays, however Sharecrab or the PC ends.
+    pub live: bool,
 }
 
 /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
 /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
-pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false };
-pub const RECORDING: Setup = Setup { saves: true, keys: true, ..OURS };
+pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false };
+pub const RECORDING: Setup = Setup { saves: true, keys: true, live: true, ..OURS };
 /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
 /// profile and low latency, through the same Windows encoder.
-pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false };
+pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false };
 
 /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
 /// measuring.
@@ -315,8 +324,7 @@ pub static AV1: Maker = Maker::of(|| makes(None, Setup { codec: Codec::Av1, tune
 
 /// Where `transcode` puts pictures and sound (times in 100 ns).
 enum Sink {
-    /// With how far each sound track is written (48 kHz frames).
-    Windows(Writer, Vec<u64>),
+    Windows(Writer, Vec<crate::sound::Unbroken>),
     WebM { movie: rusty_webm::Movie<std::io::BufWriter<std::fs::File>>, w: usize, h: usize },
 }
 
@@ -344,16 +352,7 @@ impl Sink {
     fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), Fault> {
         match self {
             // (Silence where the video has no sound: not every encoder keeps a hole.)
-            Sink::Windows(to, ends) => {
-                let end = &mut ends[track];
-                while *end < start {
-                    let n = (start - *end).min(crate::sound::RATE.into());
-                    to.write_audio(track, *end, &vec![0; n as usize * 2]).map_err(Fault::Writer)?;
-                    *end += n;
-                }
-                *end = (*end).max(start + pcm.len() as u64 / 2);
-                to.write_audio(track, start, pcm).map_err(Fault::Writer)
-            }
+            Sink::Windows(to, whole) => whole[track].put(start, pcm, |at, piece| to.write_audio(track, at, piece)).map_err(Fault::Writer),
             Sink::WebM { .. } if pcm.is_empty() => Ok(()),
             Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string().into()),
         }
@@ -430,7 +429,7 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
                 let setup = Setup { codec, tuned: true, card, ..OURS };
                 let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
                 let to = to.map_err(Fault::Writer)?;
-                Sink::Windows(to, vec![0; tracks])
+                Sink::Windows(to, (0..tracks).map(|_| Default::default()).collect())
             }
             Kind::WebM(quality) => {
                 let file = std::io::BufWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
@@ -1254,6 +1253,9 @@ impl Writer {
     /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
     /// frame `start` of the recording.
     pub fn write_audio(&self, track: usize, start: u64, samples: &[i16]) -> Result<(), String> {
+        if let Some(live) = &self.live {
+            return live.sound(track, start, samples);
+        }
         let Some(&stream) = self.audio.get(track) else { return Ok(()) };
         if samples.is_empty() {
             return Ok(());
@@ -1264,6 +1266,11 @@ impl Writer {
     pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
         unsafe {
             sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
+            if let Some(live) = &self.live {
+                let begin = sample.GetSampleTime().map_err(|e| e.to_string())?;
+                live.picture(begin, begin + duration);
+                live.fault()?;
+            }
             self.put(self.stream, sample).map_err(|e| e.to_string())
         }
     }
@@ -1280,6 +1287,9 @@ impl Writer {
         audio_tracks: usize,
         setup: Setup,
     ) -> Result<Writer, String> {
+        if let (Target::File(path), true) = (to, setup.live) {
+            return Self::live(path, w, h, fps, bitrate_kbps, gpu, audio_tracks, setup);
+        }
         // (First, so that it's last to go when the encoder can't start.)
         let trim = gpu.as_ref().map(|g| Trim(g.0.clone()));
         unsafe {
@@ -1339,8 +1349,9 @@ impl Writer {
                 return Self::with(to, w, h, fps, bitrate_kbps, gpu, audio_tracks, Setup { saves: false, ..asked });
             }
             takes
-                // (Not every maker's encoder knows them.)
-                .or_else(|e| if params.is_some() { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
+                // (Not every maker's encoder knows them. One that puts pictures out of order then can't write a recording
+                // that is open: see `live`.)
+                .or_else(|e| if params.is_some() && !setup.live { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
                 .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
             let mut audio = Vec::new();
             for _ in 0..audio_tracks {
@@ -1348,7 +1359,7 @@ impl Writer {
             }
             writer.BeginWriting().map_err(|e| e.to_string())?;
             let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
+            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
         }
     }
 
@@ -1376,8 +1387,7 @@ impl Writer {
             let sample = MFCreateSample().map_err(|e| e.to_string())?;
             sample.AddBuffer(&buf).map_err(|e| e.to_string())?;
             sample.SetSampleTime(time).map_err(|e| e.to_string())?;
-            sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
-            self.put(self.stream, &sample).map_err(|e| e.to_string())
+            self.write_sample(&sample, duration)
         }
     }
 
@@ -1396,16 +1406,6 @@ impl Writer {
     /// The encoder Windows chose, and whether it runs on the graphics card.
     pub fn encoder_name(&self) -> String {
         unsafe { encoder_of(&self.writer, self.stream, self.name) }
-    }
-
-    /// Finishes a recording. (Why it's shorter than it should be, if it is: never told here.)
-    pub fn end(self) -> Result<Option<String>, String> {
-        self.finish().map(|()| None)
-    }
-
-    pub fn finish(mut self) -> Result<(), String> {
-        self.finished = true;
-        unsafe { self.writer.Finalize().map_err(|e| format!("Couldn't finish the video: {e}")) }
     }
 }
 

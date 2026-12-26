@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 /// Working files that were left behind (by a crash, for one), once they're a week old. Only those
 /// with Sharecrab's own names for them: captures can be in this place too. (The short videos that try
 /// an encoder are done in seconds, so those go sooner, and half a video can be large.)
-/// On Linux no one else empties this folder, so captures that weren't to be saved and packages of folders go too.
-pub fn clean_working_files(temp: &Path) {
+/// `needed`: those that are still used. On Linux no one else empties this folder, so captures that weren't to be saved and packages of folders go too.
+pub fn clean_working_files(temp: &Path, needed: &[PathBuf]) {
     if cfg!(target_os = "linux") {
         let history = std::fs::read(history::path()).unwrap_or_default();
         clean_unsaved(&temp.join("Sharecrab"), &history::parse(&String::from_utf8_lossy(&history)));
@@ -26,6 +26,9 @@ pub fn clean_working_files(temp: &Path) {
             let old = |by| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
             let tried = name.strip_prefix(TRIED.0).and_then(|n| n.strip_suffix(TRIED.1)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
             let half = dir == temp && name.starts_with(crate::imgtools::MADE);
+            if needed.contains(&f.path()) {
+                continue;
+            }
             if ours && old(week) || half && old(week / 7) || tried && old(Duration::from_secs(60)) {
                 let _ = std::fs::remove_file(f.path());
             }

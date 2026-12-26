@@ -229,7 +229,7 @@ mod tests {
     /// sound lasts `long` seconds, with a tone from `tone` on.
     fn film(name: &str, codec: Codec, pictures: &[(f64, u8)], ends: f64, long: u32, tone: u32) -> std::path::PathBuf {
         let file = crate::testvideos::temp(name).with_extension(if codec == Codec::Vp9 { "webm" } else { "mp4" });
-        let to = Writer::set_up(&file, 320, 180, 10, 2000, 1, Setup { codec }).unwrap();
+        let to = Writer::set_up(&file, 320, 180, 10, 2000, 1, Setup { codec, ..OURS }).unwrap();
         // (As a recording has them: the sound of a moment comes before its next picture.)
         let mut second = 0;
         for (n, &(t, light)) in pictures.iter().enumerate() {
