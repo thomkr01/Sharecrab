@@ -23,6 +23,9 @@ PARTS = ["sharecrab-swap", *(["sharecrab-setup"] if SYSTEM == "windows" else ["s
 FOLDERS = {"libdeflater", "picker", "setup", "swap", "system"}
 # On Windows these use shared things (the video system, the clipboard) or measure time: one at a time.
 ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows::"]
+# What Clippy finds that is a fault, and not a question of style. The last ones are locks that are held too
+# long: through a whole `match` or `if let`, or while waiting for something else.
+FAULTS = ["correctness", "suspicious", "significant_drop_in_scrutinee", "if_let_mutex", "await_holding_lock", "await_holding_refcell_ref"]
 FEATURES = ["--no-default-features"] if KIND == "webm" else []
 os.environ["CARGO_BUILD_WARNINGS"] = "deny"
 # Without debug data and increments the build is faster and the folder smaller.
@@ -41,6 +44,11 @@ def build(*args):
             print(line, end="", file=sys.stderr, flush=True)
     if process.returncode or warned:
         sys.exit(("Warnings from: " if warned else "Failed: ") + " ".join(command))
+
+
+def clippy(*args):
+    """Checks a release, which has no test code, and stops on a fault of `FAULTS`."""
+    build("clippy", "--locked", "--release", *args, "--", "-A", "clippy::all", *(f"-Dclippy::{fault}" for fault in FAULTS))
 
 
 def cargo(*args, read=False, keep=False):
@@ -183,13 +191,13 @@ def run():
 
     # The program as users get it, with no test code: some warnings show only there.
     build("build", "--locked", "-p", APP, *FEATURES)
-    build("check", "--locked", "--release", "-p", APP, *FEATURES)
+    clippy("-p", APP, *FEATURES)
     if SYSTEM == "windows":
         # The setup packs the program into itself.
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target"))
         os.environ["SHARECRAB_PROGRAM"] = str((target / "debug" / (APP + ".exe")).resolve())
         build("build", "--locked", "-p", "sharecrab-setup")
-        build("check", "--locked", "--release", "-p", "sharecrab-setup")
+        clippy("-p", "sharecrab-setup")
     found, report = set(), []
     passed = sum(test(package, rules, found, report) for package in [APP, *PARTS])
     cargo("test", "--locked", "--manifest-path", "crates/libdeflater/Cargo.toml")

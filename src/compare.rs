@@ -1588,7 +1588,6 @@ fn convert_test(ffmpeg: Option<&Path>, dir: &Path) -> Option<(ConvTest, Option<C
 }
 
 /// Processor seconds ffmpeg reports with -benchmark (utime + stime of its last report).
-
 fn cpu_seconds(log: &str) -> f64 {
     let get = |k: &str| log.rmatch_indices(k).next().and_then(|(i, _)| log[i + k.len()..].trim_start().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.parse::<f64>().ok());
     get("utime=").unwrap_or(0.0) + get("stime=").unwrap_or(0.0)

@@ -114,4 +114,5 @@ If something can be lost when a window closes, add it to `src/ui/ways_out.rs`. I
 with each of these things.
 
 `.github/tests/run.py` runs all tests. First it looks at the names in its lists and at the texts of the commits
-(`notes.py`, which also makes the release notes).
+(`notes.py`, which also makes the release notes). Then Clippy looks for faults, for example a lock that is held
+too long. The list `FAULTS` in `run.py` has the names of these rules. Clippy says nothing about style there.
