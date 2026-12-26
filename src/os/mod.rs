@@ -34,10 +34,13 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn text(&self) -> String {
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            self.year, self.month, self.day, self.hour, self.minute, self.second
-        )
+        // (Digit by digit, as `format!` takes five times as long and the history has thousands of these.)
+        let mut text = String::with_capacity(19);
+        for (n, after) in [(self.year / 100, ""), (self.year % 100, "-"), (self.month, "-"), (self.day, " "), (self.hour, ":"), (self.minute, ":"), (self.second, "")] {
+            text.extend([n / 10 % 10, n % 10].map(|digit| (b'0' + digit as u8) as char));
+            text += after;
+        }
+        text
     }
 }
 
@@ -62,4 +65,17 @@ pub fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
         w.extend_from_slice(&s.to_le_bytes());
     }
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stamp;
+
+    #[test]
+    fn a_moment_in_words() {
+        for (year, month, day, hour, minute, second) in [(2026, 12, 3, 4, 5, 6), (1999, 1, 31, 23, 59, 59), (7, 10, 10, 0, 0, 0)] {
+            let text = Stamp { year, month, day, hour, minute, second, millis: 0 }.text();
+            assert_eq!(text, format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"));
+        }
+    }
 }

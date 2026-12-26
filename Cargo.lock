@@ -4848,6 +4848,7 @@ dependencies = [
  "libc",
  "lz4_flex",
  "md-5",
+ "memchr",
  "moxcms",
  "nanocodec",
  "opus-pure",

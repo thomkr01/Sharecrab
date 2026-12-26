@@ -3,9 +3,13 @@
 use crate::locks::Mutex;
 use crate::os::files;
 use crate::savefile::{when_free, SHORT_WAIT};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -41,28 +45,28 @@ pub const PICTURES_AND_GIFS: &[&str] = &[
 
 /// One line per item. Kept small: the shown time is made from `unix` when the line is read,
 /// and empty or zero fields aren't written.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Item {
     pub id: u64,
     pub kind: Kind,
     pub path: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip_serializing)]
     pub time: String,
     pub unix: u64,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
-    #[serde(default, skip_serializing_if = "is_zero32")]
+    #[serde(skip_serializing_if = "is_zero32")]
     pub width: u32,
-    #[serde(default, skip_serializing_if = "is_zero32")]
+    #[serde(skip_serializing_if = "is_zero32")]
     pub height: u32,
-    #[serde(default, skip_serializing_if = "is_zero64")]
+    #[serde(skip_serializing_if = "is_zero64")]
     pub bytes: u64,
     /// The uploads: (link, delete key), the newest last. The key is empty for one that can't be
     /// deleted; a single one of those is only in `url`. A key works like a password, so it never goes
     /// into the log.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<(String, String)>,
     /// A new capture's window (`NameInfo::window`), on its way to the search (textindex.rs). Never
     /// written here: the history goes into backups.
@@ -71,6 +75,47 @@ pub struct Item {
     /// What a newer Sharecrab wrote that this one doesn't know. It stays in the line.
     #[serde(flatten)]
     pub more: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Read by hand: with `flatten`, serde keeps a copy of every field first, which takes three times as long.
+impl<'de> Deserialize<'de> for Item {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Item, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Item;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an entry of the history")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Item, A::Error> {
+                let (mut id, mut kind, mut path, mut unix) = (None, None, None, None);
+                let mut item = Item { id: 0, kind: Kind::File, path: String::new(), time: String::new(), unix: 0, url: String::new(), source: String::new(), width: 0, height: 0, bytes: 0, uploads: Vec::new(), window: String::new(), more: Default::default() };
+                while let Some(name) = map.next_key::<Cow<str>>()? {
+                    match &*name {
+                        "id" => id = Some(map.next_value()?),
+                        "kind" => kind = Some(map.next_value()?),
+                        "path" => path = Some(map.next_value()?),
+                        "unix" => unix = Some(map.next_value()?),
+                        "time" => item.time = map.next_value()?,
+                        "url" => item.url = map.next_value()?,
+                        "source" => item.source = map.next_value()?,
+                        "width" => item.width = map.next_value()?,
+                        "height" => item.height = map.next_value()?,
+                        "bytes" => item.bytes = map.next_value()?,
+                        "uploads" => item.uploads = map.next_value()?,
+                        _ => _ = item.more.insert(name.into_owned(), map.next_value()?),
+                    }
+                }
+                item.id = id.ok_or_else(|| Error::missing_field("id"))?;
+                item.kind = kind.ok_or_else(|| Error::missing_field("kind"))?;
+                item.path = path.ok_or_else(|| Error::missing_field("path"))?;
+                item.unix = unix.ok_or_else(|| Error::missing_field("unix"))?;
+                Ok(item)
+            }
+        }
+        d.deserialize_map(Fields)
+    }
 }
 
 fn is_zero32(v: &u32) -> bool {
@@ -172,64 +217,139 @@ pub fn load() -> Vec<Item> {
             return Vec::new();
         }
     };
-    let items = parse(&text);
-    // A file written before lines were kept small: write it again in the small form once.
-    // Later lines replace earlier ones; tidy the file when many have piled up.
-    if text.lines().count() > items.len() + unread(&text).len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
-        change(|_| {});
+    let read = read_lines(&text);
+    // A file written before lines were kept small is written again in the small form once. What was removed
+    // may not stay: the program can have ended just before it was taken out. Lines that were only replaced can wait.
+    if read.removed || read.old_form || read.replaced > 50 {
+        tidy_soon();
     }
-    items
+    read.lines.into_iter().map(|(item, _)| item).collect()
+}
+
+/// What a history file's text says.
+#[derive(Default)]
+struct Lines<'a> {
+    /// The items, each with its line.
+    lines: Vec<(Item, &'a str)>,
+    /// The newest lines of the items that this version can't read, such as those of a kind that only a newer
+    /// one has: id, time and line. (A damaged line isn't one.)
+    unread: Vec<(u64, u64, &'a str)>,
+    /// A line takes an item out.
+    removed: bool,
+    /// How many lines a later one stands for.
+    replaced: usize,
+    /// A line from before they were kept small.
+    old_form: bool,
+}
+
+/// Does this line take its item out of the history?
+fn removes(path: &str) -> bool {
+    path.is_empty()
 }
 
 /// The items in a history file's text: later lines with the same id replace earlier ones,
 /// and a line with an empty path removes the item.
 pub fn parse(text: &str) -> Vec<Item> {
-    let mut items: Vec<Option<Item>> = Vec::new();
-    let mut at = std::collections::HashMap::new();
-    let mut clock = crate::naming::clock();
-    for line in text.lines() {
-        let Ok(mut item) = serde_json::from_str::<Item>(line) else { continue };
-        // (The clock can't go further than the year 9999 on every system.)
-        if item.unix > 253_402_300_799 {
-            item.unix = 0;
-        }
-        if item.unix > 0 {
-            item.time = clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix)).text();
-        }
-        match at.get(&item.id) {
-            Some(&n) if item.path.is_empty() => {
-                items[n] = None;
-                at.remove(&item.id);
-            }
-            Some(&n) => items[n] = Some(item),
-            None if item.path.is_empty() => {}
-            None => {
-                at.insert(item.id, items.len());
-                items.push(Some(item));
-            }
-        }
-    }
-    items.into_iter().flatten().collect()
+    read_lines(text).lines.into_iter().map(|(item, _)| item).collect()
 }
 
-/// The newest lines of the items that this version can't read, such as those of a kind that only a newer
-/// one has: id, time and line. (A damaged line isn't one.)
-fn unread(text: &str) -> Vec<(u64, u64, &str)> {
+fn read_lines(text: &str) -> Lines<'_> {
     #[derive(Deserialize)]
     struct Any {
         id: u64,
         #[serde(default)]
         unix: u64,
     }
-    let mut lines: Vec<(u64, u64, &str)> = Vec::new();
+    let mut read = Lines::default();
+    let mut clock = crate::naming::clock();
+    // (On one thread: several aren't faster, as each text of an item is a piece of memory, and they leave
+    // more of it behind.)
     for line in text.lines() {
-        let Ok(any) = serde_json::from_str::<Any>(line) else { continue };
-        lines.retain(|l| l.0 != any.id);
-        if serde_json::from_str::<Item>(line).is_err() {
-            lines.push((any.id, any.unix, line));
+        match serde_json::from_str::<Item>(line) {
+            Ok(mut item) => {
+                // (The clock can't go further than the year 9999 on every system.)
+                if item.unix > 253_402_300_799 {
+                    item.unix = 0;
+                }
+                read.old_form |= !item.time.is_empty();
+                if item.unix > 0 {
+                    item.time = clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix)).text();
+                }
+                if !read.unread.is_empty() {
+                    read.unread.retain(|l| l.0 != item.id);
+                }
+                read.lines.push((item, line));
+            }
+            Err(_) => {
+                if let Ok(any) = serde_json::from_str::<Any>(line) {
+                    read.unread.retain(|l| l.0 != any.id);
+                    read.unread.push((any.id, any.unix, line));
+                }
+            }
         }
     }
-    lines
+    let before = read.lines.len();
+    last_of_each(&mut read.lines, |(item, _)| item.id, |(item, _)| {
+        read.removed |= removes(&item.path);
+        removes(&item.path)
+    });
+    read.replaced = before - read.lines.len();
+    read
+}
+
+/// So many lines are worth a thread of their own.
+const LEAST_LINES: usize = 2000;
+
+/// Leaves of all with the same id the last one, in the place of the first. One that `removes` takes them out.
+fn last_of_each<T>(all: &mut Vec<T>, id: impl Fn(&T) -> u64, mut removes: impl FnMut(&T) -> bool) {
+    let mut stays = vec![true; all.len()];
+    let mut at: HashMap<u64, usize> = HashMap::with_capacity(all.len());
+    for n in 0..all.len() {
+        let id = id(&all[n]);
+        if removes(&all[n]) {
+            stays[n] = false;
+            if let Some(first) = at.remove(&id) {
+                stays[first] = false;
+            }
+        } else if let Some(&first) = at.get(&id) {
+            all.swap(first, n);
+            stays[n] = false;
+        } else {
+            at.insert(id, n);
+        }
+    }
+    let mut stays = stays.into_iter();
+    all.retain(|_| stays.next() == Some(true));
+}
+
+/// An item as far as a look over all of them needs it: much less work than `parse`.
+#[derive(Deserialize)]
+pub struct Place<'a> {
+    pub id: u64,
+    pub kind: Kind,
+    #[serde(borrow)]
+    pub path: Cow<'a, str>,
+    pub unix: u64,
+    #[serde(skip)]
+    line: &'a str,
+}
+
+fn place(line: &str) -> Option<Place<'_>> {
+    serde_json::from_str::<Place>(line).ok().map(|p| Place { line, ..p })
+}
+
+impl Place<'_> {
+    pub fn item(&self) -> Option<Item> {
+        parse(self.line).pop()
+    }
+}
+
+/// The same items as `parse` gives, in the same order.
+pub fn places_in(text: &str) -> Vec<Place<'_>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut all = crate::cores::parts(&lines, LEAST_LINES, |_, lines| lines.iter().filter_map(|line| place(line)).collect());
+    last_of_each(&mut all, |p| p.id, |p| removes(&p.path));
+    all
 }
 
 /// What is done to a history file.
@@ -306,6 +426,7 @@ fn save(change: Change) -> bool {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 if write_left() {
+                    tidy_soon();
                     break;
                 }
                 secs = (secs * 2).min(10);
@@ -426,21 +547,106 @@ fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<(
     let _turn = turn(p)?;
     // (One that can't be read stays as it is.)
     let old = read(p)?;
-    let mut items = parse(&old);
+    let read = read_lines(&old);
+    let mut items: Vec<Item> = read.lines.into_iter().map(|(item, _)| item).collect();
     let mut gone: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
     edit(&mut items);
     items.iter().for_each(|i| _ = gone.remove(&i.id));
     let mut lines: Vec<(u64, String)> = items.iter().filter_map(|i| Some((i.unix, serde_json::to_string(i).ok()?))).collect();
-    lines.extend(unread(&old).into_iter().filter(|l| !gone.contains(&l.0)).map(|(_, unix, line)| (unix, line.to_string())));
+    lines.extend(read.unread.into_iter().filter(|l| !gone.contains(&l.0)).map(|(_, unix, line)| (unix, line.to_string())));
     // Oldest first, as lines are added.
     lines.sort_by_key(|l| l.0);
     let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
     write_all_of(p, &text)
 }
 
+/// Take an item out of the history. One line at the end does it, for every version of Sharecrab, however long
+/// the history is. What was there of the item leaves the file right after, off this thread. When the program
+/// ends in between, the next start does that.
+pub fn remove(id: u64) {
+    save(Change::Lines(removal(id)));
+    tidy_soon();
+}
+
+fn removal(id: u64) -> String {
+    format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"\",\"unix\":0}}\n")
+}
+
+/// Take what later lines replace or remove out of the file, on a thread of its own. Many removals at once need
+/// few rewrites: one that is asked for and hasn't begun takes them all.
+fn tidy_soon() {
+    tidy_again(0);
+}
+
+/// `tries`: how often it failed since it was asked for.
+fn tidy_again(tries: u32) {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    static ONE: Mutex<()> = Mutex::new(());
+    if ASKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::working::spawn_as(crate::faults::Code::Lists, move || {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        ASKED.store(false, Ordering::SeqCst);
+        // (No reason to disturb anybody: the change itself is saved, and the next start does this too.)
+        if let Err(e) = tidy(&path()) {
+            crate::applog::line(&format!("Error: the history couldn't be made tidy: {e}"));
+            if tries < 6 {
+                crate::faults::spawn(crate::faults::Code::Lists, move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5 << tries));
+                    tidy_again(tries + 1);
+                });
+            }
+        }
+    });
+}
+
+/// (The window can add a line meanwhile: the file is held only to put the new one in its place.)
+fn tidy(p: &Path) -> std::io::Result<()> {
+    // (What another Sharecrab writes each time is left for the next start.)
+    for _ in 0..10 {
+        let mut old = read(p)?;
+        if !old.is_empty() && !old.ends_with('\n') {
+            // A line that is being written now, or one that was cut off: nobody writes in one's turn.
+            let _turn = turn(p)?;
+            old = read(p)?;
+        }
+        let Some((text, before)) = tidied(&old) else { return Ok(()) };
+        // The previous history (and a weekly copy) stays in Backup\, as before each rewrite.
+        crate::safecopy::keep(p, before.as_bytes(), None);
+        let _turn = turn(p)?;
+        // (Another Sharecrab can have written all of it anew.)
+        let now = read(p)?;
+        let Some(added) = now.strip_prefix(&*old) else { continue };
+        return write_all_of(p, &(text + added.trim_start_matches('\n')));
+    }
+    Err(files::in_use())
+}
+
+/// The text with one line for each item, oldest first, and the text as it was before items were removed.
+/// None: it's as it should be.
+fn tidied(old: &str) -> Option<(String, String)> {
+    let read = read_lines(old);
+    if !read.removed && !read.old_form && read.replaced == 0 {
+        return None;
+    }
+    // (The lines stay as they are, but for those from before they were kept small.)
+    let small = |(item, line)| if read.old_form { serde_json::to_string(&item).map_or(Cow::Borrowed(line), Cow::Owned) } else { Cow::Borrowed(line) };
+    let mut lines: Vec<(u64, Cow<str>)> = read.lines.into_iter().map(|l| (l.0.unix, small(l))).collect();
+    lines.extend(read.unread.into_iter().map(|(_, unix, line)| (unix, Cow::Borrowed(line))));
+    lines.sort_by_key(|l| l.0);
+    let all = |lines: &mut dyn Iterator<Item = &str>| {
+        let mut text = String::with_capacity(old.len());
+        lines.for_each(|l| text.extend([l, "\n"]));
+        text
+    };
+    let removes = |line: &&str| place(line).is_some_and(|p| removes(&p.path));
+    Some((all(&mut lines.iter().map(|l| &*l.1)), all(&mut old.lines().filter(|l| !removes(l)))))
+}
+
 /// Each of `changed` takes the place of the item with its id, or is added.
 pub fn put(items: &mut Vec<Item>, changed: Vec<Item>) {
-    let mut at: std::collections::HashMap<u64, usize> = items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
+    let mut at: HashMap<u64, usize> = items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
     for item in changed {
         match at.get(&item.id) {
             Some(&n) => items[n] = item,
@@ -694,6 +900,128 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Removed with one line, and then really gone from the file: also when the program ended in between.
+    #[test]
+    fn a_removed_entry_leaves_the_file() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-removed-{}", crate::naming::random_u64()));
+        let p = dir.join("history.jsonl");
+        let all = |f: &mut std::fs::File, b: &[u8]| f.write_all(b);
+        let file = || std::fs::read_to_string(&p).unwrap();
+        // (Of a kind that only a newer version has.)
+        let newer = r#"{"id":5,"kind":"Sound","path":"b.wav","unix":6,"length":3}"#.to_string() + "\n";
+        let before = a_line(1, "one") + &a_line(2, "secret") + &a_line(2, "secret again") + &newer + &a_line(3, "three");
+        add_lines(&p, &before, all).unwrap();
+        assert!(tidied(&a_line(1, "one")).is_none(), "nothing to do");
+        add_lines(&p, &removal(2), all).unwrap();
+        // The program ends here: the next start doesn't list it, and sees that it's still there.
+        let text = file();
+        let read = read_lines(&text);
+        assert!(read.removed && read.lines.iter().map(|l| l.0.id).eq([1, 3]));
+        tidy(&p).unwrap();
+        assert_eq!(file(), a_line(1, "one") + &a_line(3, "three") + &newer);
+        // The copy from before has all there was.
+        assert_eq!(std::fs::read_to_string(dir.join("Backup").join("history.jsonl")).unwrap(), before);
+        // One that isn't there, one that this version can't read, and the same one captured again.
+        add_lines(&p, &(removal(9) + &removal(5) + &removal(1) + &a_line(1, "new")), all).unwrap();
+        tidy(&p).unwrap();
+        assert_eq!(file(), a_line(3, "three") + &a_line(1, "new"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The window goes on adding and removing while the file is made tidy.
+    #[test]
+    fn nothing_is_lost_while_it_is_tidied() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-tidy-{}", crate::naming::random_u64()));
+        let p = dir.join("history.jsonl");
+        let all = |f: &mut std::fs::File, b: &[u8]| f.write_all(b);
+        add_lines(&p, &(1000..3000).map(|n| a_line(n, "before")).collect::<String>(), all).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| while !done.load(Ordering::SeqCst) { tidy(&p).unwrap() });
+            for n in 0..100 {
+                add_lines(&p, &(a_line(n, "added") + &removal(1000 + n as u64)), all).unwrap();
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        tidy(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let mut ids: Vec<_> = parse(&text).iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        assert!(ids.into_iter().eq((0..100).chain(1100..3000)) && text.lines().count() == 2000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A line that is half written while the file is read is there afterwards, and so is what comes after one
+    /// that was cut off for good.
+    #[test]
+    fn a_half_written_line_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-half-{}", crate::naming::random_u64()));
+        let p = dir.join("history.jsonl");
+        let all = |f: &mut std::fs::File, b: &[u8]| f.write_all(b);
+        add_lines(&p, &(a_line(1, "one") + &a_line(2, "two") + &removal(1)), all).unwrap();
+        std::thread::scope(|s| {
+            let (half, wrote) = std::sync::mpsc::channel();
+            let (end, ended) = std::sync::mpsc::channel();
+            let file = &p;
+            s.spawn(move || {
+                add_lines(file, &a_line(3, "three"), |f, b| {
+                    f.write_all(&b[..20])?;
+                    half.send(()).unwrap();
+                    // (The file isn't made tidy before the line is whole.)
+                    assert!(ended.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+                    f.write_all(&b[20..])
+                })
+                .unwrap();
+            });
+            wrote.recv().unwrap();
+            tidy(&p).unwrap();
+            let _ = end.send(());
+        });
+        let ids = || parse(&std::fs::read_to_string(&p).unwrap()).iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [2, 3]);
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&a_line(4, "cut").as_bytes()[..20]).unwrap();
+        add_lines(&p, &(a_line(5, "five") + &removal(2)), all).unwrap();
+        tidy(&p).unwrap();
+        assert_eq!(ids(), [3, 5]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The quick look over all sees the same items as the reading of all.
+    #[test]
+    fn a_quick_look_sees_the_same() {
+        let mut text = String::new();
+        for n in 0..9000u32 {
+            text += &match n % 9 {
+                0 => a_line(n, "a \\\"name\\\" \\u00e5"),
+                1 => removal(u64::from(n / 2)),
+                2 => a_line(n / 3, "again"),
+                3 => format!("{{\"id\":{},\"kind\":\"Sound\",\"path\":\"x\",\"unix\":2}}\n", n / 4),
+                4 => a_line(n, "cut")[..30].to_string() + "\n",
+                5 => format!("{{\"unix\":{n},\"more\":[1],\"path\":\"C:/ä.png\",\"kind\":\"Video\",\"id\":{n}}}\n"),
+                _ => a_line(n, "b"),
+            };
+        }
+        let short = |id, kind, path: &str, unix| (id, kind, path.to_string(), unix);
+        let all = parse(&text);
+        assert!(all.len() > 4000);
+        assert!(all.iter().map(|i| short(i.id, i.kind.clone(), &i.path, i.unix)).eq(places_in(&text).iter().map(|p| short(p.id, p.kind.clone(), &p.path, p.unix))));
+        let last = places_in(&text).pop().unwrap().item().unwrap();
+        assert_eq!((last.id, last.time.is_empty()), (all[all.len() - 1].id, false));
+    }
+
+    #[test]
+    fn a_line_is_read_by_its_names() {
+        let read = |line: &str| serde_json::from_str::<Item>(line);
+        let whole = r#"{"id":1,"kind":"Gif","path":"/ä.gif","unix":5,"url":"https://x.test/1","source":"Region","width":2,"height":3,"bytes":4,"uploads":[["https://x.test/1","k"]],"stars":[4],"b":null}"#;
+        assert_eq!(serde_json::to_string(&read(whole).unwrap()).unwrap(), whole);
+        for without in [r#""id":1,"#, r#""kind":"Gif","#, r#""path":"/ä.gif","#, r#""unix":5,"#] {
+            assert!(whole.contains(without) && read(&whole.replace(without, "")).is_err(), "{without}");
+        }
+        for wrong in ["", "[]", "7", r#"{"id":"1","kind":"Gif","path":"","unix":5}"#, r#"{"id":1,"kind":"Sound","path":"","unix":5}"#] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+    }
+
     fn a_line(id: u32, name: &str) -> String {
         format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{name}.png\",\"unix\":1}}\n")
     }
@@ -791,7 +1119,7 @@ mod tests {
         change_file(&p, |items| items.clear()).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "");
         // The newer one took it from the history.
-        assert!(unread(&format!("{new}\n{}", r#"{"id":2,"kind":"Image","path":"","unix":6}"#)).is_empty());
+        assert!(read_lines(&format!("{new}\n{}", r#"{"id":2,"kind":"Image","path":"","unix":6}"#)).unread.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -830,5 +1158,53 @@ mod tests {
         // One that can't be deleted needs no more than its link.
         it.uploaded("https://x.test/1".into(), None);
         assert!(it.url == "https://x.test/1" && it.uploads.is_empty());
+    }
+
+    /// Times with many captures: cargo test --release -- --ignored speed_with_many --nocapture --test-threads=1
+    #[test]
+    #[ignore]
+    fn history_speed_with_many() {
+        for n in super::many::COUNTS {
+            let dir = std::env::temp_dir().join(format!("sharecrab-many-{:x}", crate::naming::random_u64()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join("history.jsonl");
+            let text = super::many::history(n, &dir);
+            std::fs::write(&p, &text).unwrap();
+            let said = |what: &str, job: &mut dyn FnMut()| super::many::said("history", n, what, job);
+            said("read all", &mut || assert_eq!(parse(&text).len(), n));
+            said("a quick look", &mut || assert_eq!(places_in(&text).len(), n));
+            said("read all, and what is unknown", &mut || {
+                let read = read_lines(&text);
+                assert_eq!((read.lines.len(), read.unread.len()), (n, 0));
+            });
+            said("one line at the end", &mut || add_lines(&p, &a_line(1, "one"), |f, b| f.write_all(b)).unwrap());
+            said("one removed, all written again", &mut || change_file(&p, |all| all.retain(|i| i.id != 1)).unwrap());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+/// Many captures, to measure with.
+#[cfg(test)]
+pub mod many {
+    pub const COUNTS: [usize; 3] = [1_000, 10_000, 100_000];
+
+    pub fn history(n: usize, dir: &std::path::Path) -> String {
+        (0..n).map(|i| {
+            let path = dir.join(format!("{}", 2020 + i % 7)).join(format!("firefox_{i:010}.png"));
+            let url = if i % 3 == 0 { format!("https://files.example.test/{i:06x}.png") } else { String::new() };
+            let mut line = serde_json::json!({"id": (1_600_000_000 + i as u64 * 1800) << 20 | i as u64, "kind": if i % 10 == 9 { "Video" } else { "Image" }, "path": path, "unix": 1_600_000_000 + i as u64 * 1800, "source": "Region", "width": 1920, "height": 1080, "bytes": 200_000 + i});
+            if !url.is_empty() {
+                line["url"] = url.into();
+            }
+            line.to_string() + "\n"
+        }).collect()
+    }
+
+    /// The middle one of some runs.
+    pub fn said(of: &str, n: usize, what: &str, job: &mut dyn FnMut()) {
+        let mut took: Vec<f64> = (0..5).map(|_| { let t = std::time::Instant::now(); job(); t.elapsed().as_secs_f64() * 1000. }).collect();
+        took.sort_by(f64::total_cmp);
+        eprintln!("{of:8} {n:>7} {what:45} {:9.2} ms", took[2]);
     }
 }

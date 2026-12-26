@@ -470,7 +470,7 @@ impl App {
         }
     }
 
-    /// Do something that changes a picture or takes it from the history: its text goes first.
+    /// Do something that changes a picture: its text goes first.
     pub(super) fn change_picture<T>(&mut self, path: &Path, what: impl FnOnce() -> T) -> T {
         let name = crate::os::files::one_name(path);
         let ids: Vec<u64> = self.items.iter().filter(|i| crate::os::files::one_name(Path::new(&i.path)) == name).map(|i| i.id).collect();

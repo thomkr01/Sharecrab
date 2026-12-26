@@ -141,7 +141,7 @@ const RULES: &[Rule] = &[
             ("sys/windows/mechcheck.rs", 2, ONLY_TRIED),
             ("sys/windows/native.rs", 3, "the helper for hotkeys and its task, tried before they count"),
             ("sys/windows/replay.rs", 1, "a working file"),
-            ("textindex.rs", 8, "the stored text and its locks: half a line of it is left out"),
+            ("textindex.rs", 7, "the stored text and its locks: half a line of it is left out"),
             ("thumbs.rs", 2, "small pictures, under another name first, and what is known of a video"),
             ("ui/lifecycle.rs", 3, "pictures of the pages for tests"),
             ("ui/pages/compare_page.rs", 1, ONLY_TRIED),

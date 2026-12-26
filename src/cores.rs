@@ -1,4 +1,4 @@
-//! Work on the rows of a picture, spread over the cores of the processor.
+//! Work on the rows of a picture or on a long list, spread over the cores of the processor.
 
 /// The least for one more thread, in numbers of the result: starting it takes time too.
 const LEAST: usize = 1 << 16;
@@ -31,6 +31,25 @@ pub fn rows_on<T: Send>(cores: usize, to: &mut [T], row: usize, make: impl Fn(us
     });
 }
 
+/// A list made from a long one, in its order. `work` gets a part of it and the number of the first one there;
+/// fewer than `least` aren't worth one more thread.
+pub fn parts<T: Sync, R: Send>(all: &[T], least: usize, work: impl Fn(usize, &[T]) -> Vec<R> + Sync) -> Vec<R> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MOST);
+    let each = all.len().div_ceil(cores).max(least).max(1);
+    if all.len() <= each {
+        return work(0, all);
+    }
+    let work = &work;
+    std::thread::scope(|s| {
+        let others: Vec<_> = all.chunks(each).enumerate().skip(1).map(|(n, part)| s.spawn(move || work(n * each, part))).collect();
+        let mut out = work(0, &all[..each]);
+        for other in others {
+            out.extend(other.join().unwrap_or_else(|why| std::panic::resume_unwind(why)));
+        }
+        out
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +67,14 @@ mod tests {
                 });
                 assert!(to.iter().enumerate().all(|(i, v)| *v as usize == i / row + 1), "{high} rows of {row} on {cores}");
             }
+        }
+    }
+
+    #[test]
+    fn a_list_keeps_its_order() {
+        for n in [0, 1, 2, 9, 100, 1001] {
+            let all: Vec<usize> = (0..n).collect();
+            assert_eq!(parts(&all, 3, |first, part| part.iter().enumerate().inspect(|(i, v)| assert_eq!(first + i, **v)).map(|(_, v)| v * 2).collect()), all.iter().map(|v| v * 2).collect::<Vec<_>>());
         }
     }
 }

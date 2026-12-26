@@ -42,14 +42,18 @@ fn weekly_name(stem: &str, ext: &str) -> String {
 /// Before a file is replaced: keep the current one as the last good copy, and once a week as a
 /// dated copy. `keep` = Some(n) removes all but the newest n dated copies of that file.
 pub fn before_save(file: &Path, keep: Option<usize>) {
-    if !file.is_file() {
-        return;
+    if let Ok(bytes) = std::fs::read(file) {
+        self::keep(file, &bytes, keep);
     }
+}
+
+/// The same with what the file held.
+pub fn keep(file: &Path, bytes: &[u8], keep: Option<usize>) {
     let d = file.with_file_name("Backup");
     let _ = std::fs::create_dir_all(&d);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (Whole or not at all: on a full drive the copy from before stays.)
-    let copy = |to: &Path| std::fs::read(file).and_then(|bytes| crate::savefile::write_whole(to, &bytes));
+    let copy = |to: &Path| crate::savefile::write_whole(to, bytes);
     let _ = copy(&d.join(&name));
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = file.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

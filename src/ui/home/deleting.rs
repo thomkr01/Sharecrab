@@ -103,8 +103,27 @@ impl App {
             let it = self.items.remove(pos);
             self.thumbs.forget(&it.path, cx);
             self.search.forget(&[id]);
-            self.change_picture(Path::new(&it.path), || history::change(move |all| all.retain(|i| i.id != id)));
+            history::remove(id);
+            self.forget_text(vec![id], cx);
             self.tidy_thumbs(cx);
         }
+    }
+
+    /// Their text goes from the disk. (That file can be long: the window doesn't wait for it.)
+    fn forget_text(&self, ids: Vec<u64>, cx: &mut Context<Self>) {
+        let index = self.index.clone();
+        // (On a thread that Sharecrab waits for when it ends.)
+        let gone = crate::working::spawn_as(Code::Delete, move || index.removed(ids.into_iter().collect()));
+        let gone = faults::background(cx.background_executor(), Code::Background, move || _ = gone.join());
+        cx.spawn(async move |this, cx| {
+            gone.await;
+            // The search may have read it just before.
+            let _ = this.update(cx, |app: &mut App, cx| {
+                app.search.stale();
+                app.wake_reader();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

@@ -3,6 +3,9 @@
 /// In small letters and without accents, as both what is searched and what is searched for: the
 /// reader sometimes takes one accent for another.
 pub fn simple(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         out.push_str(match c {
