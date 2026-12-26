@@ -2742,6 +2742,10 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_KEYDOWN => {
             if wp as u16 == VK_ESCAPE {
+                // (Held, it is still one step back.)
+                if lp & crate::livepick::REPEATED != 0 {
+                    return 0;
+                }
                 cancel_or_reset();
                 InvalidateRect(hwnd, null(), 0);
             } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {

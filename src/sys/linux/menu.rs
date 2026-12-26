@@ -246,7 +246,7 @@ impl Menu {
         let lit = self.common.read(cx).lit;
         match e.keystroke.key.as_str() {
             "escape" => self.done(None),
-            "enter" | "space" if lit.is_some() => self.done(lit),
+            "enter" | "space" if lit.is_some() && !e.is_held => self.done(lit),
             "down" => self.light(next(lit.unwrap_or(count - 1), 1), cx),
             "up" => self.light(next(lit.unwrap_or(0), count - 1), cx),
             _ => {}

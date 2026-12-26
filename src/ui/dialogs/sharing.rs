@@ -95,7 +95,7 @@ impl App {
                 div()
                     // Enter in the box uploads; leaving the box doesn't.
                     .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "enter" && app.link_upload.as_deref().is_some_and(is_link) {
+                        if e.keystroke.key == "enter" && !e.is_held && app.link_upload.as_deref().is_some_and(is_link) {
                             app.send_link();
                             cx.stop_propagation();
                             cx.notify();

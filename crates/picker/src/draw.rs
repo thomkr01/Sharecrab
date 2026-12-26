@@ -226,9 +226,10 @@ fn key(shared: &Entity<Shared>, event: &KeyDownEvent, cx: &mut App) {
     let press = &event.keystroke;
     shared.update(cx, |shared, cx| {
         match press.key.as_str() {
-            "escape" => shared.picking.back(),
-            // Still down from the hotkey that opened the picker: not meant for it.
+            // Still down from the hotkey that opened the picker: not meant for it. (And one Esc is one step back.)
             "enter" | "f" | "d" if press.modifiers.modified() || event.is_held => return,
+            "escape" if event.is_held => return,
+            "escape" => shared.picking.back(),
             "enter" => shared.picking.take_whole(),
             "f" => shared.picking.take_screen(),
             "d" => shared.picking.switch_drawing(),

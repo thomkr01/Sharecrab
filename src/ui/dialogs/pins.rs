@@ -96,7 +96,7 @@ impl Render for Pin {
             .overflow_hidden()
             .track_focus(&self.focus)
             .on_key_down(|e, window, _| {
-                if e.keystroke.key == "escape" {
+                if e.keystroke.key == "escape" && !e.is_held {
                     window.remove_window();
                 }
             })

@@ -179,11 +179,12 @@ impl App {
         match k.key.as_str() {
             "left" | "right" if k.modifiers.alt => self.turn(k.key == "right", cx),
             "browserback" | "back" => self.turn(false, cx),
-            "escape" if self.picking_files() => {
+            "escape" if !e.is_held && self.picking_files() => {
                 self.tool_page.picking = None;
                 cx.notify();
             }
-            "escape" if self.page != Page::Home && !self.dialog_open() => {
+            // (Held after it has closed a box, it doesn't leave the page too.)
+            "escape" if !e.is_held && self.page != Page::Home && !self.dialog_open() => {
                 self.go_back();
                 cx.notify();
             }
