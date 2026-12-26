@@ -20,6 +20,8 @@ pub(in crate::ui) struct Removed {
     /// The text of the pictures, once it has left the disk.
     text: mpsc::Receiver<Known>,
     at: Instant,
+    /// Those that stayed.
+    others: HashSet<u64>,
 }
 
 impl Undo {
@@ -55,12 +57,20 @@ pub(super) fn take_out(items: &mut Vec<Item>, ids: &HashSet<u64>) -> Vec<(Option
 }
 
 /// Puts them back where they were: before the one that stood after them, or where their time fits when that one
-/// is gone too. One that is there again already stays as it is. What came back.
-fn put_back(items: &mut Vec<Item>, removed: Vec<(Option<u64>, Item)>) -> Vec<Item> {
+/// is gone too. What came back.
+/// One can be there again already: a backup or ShareX's history brought it, without what was known of it here.
+/// `imported`: files that came back under another number.
+fn put_back(items: &mut Vec<Item>, removed: Vec<(Option<u64>, Item)>, imported: &HashMap<String, u64>) -> Vec<Item> {
     let there: HashSet<u64> = items.iter().map(|i| i.id).collect();
+    let at: HashMap<u64, usize> = items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
     let mut back = Vec::new();
     let (mut before, mut last, mut lost) = (HashMap::<u64, Vec<Item>>::new(), Vec::new(), Vec::new());
-    for (next, item) in removed.into_iter().filter(|(_, i)| !there.contains(&i.id)) {
+    for (next, item) in removed {
+        let known = at.get(&item.id).or_else(|| at.get(imported.get(&item.path.to_ascii_lowercase())?));
+        if let Some(n) = known {
+            back.push(joined(&mut items[*n], item));
+            continue;
+        }
         back.push(item.clone());
         match next {
             Some(next) if there.contains(&next) => before.entry(next).or_default().push(item),
@@ -82,6 +92,33 @@ fn put_back(items: &mut Vec<Item>, removed: Vec<(Option<u64>, Item)>) -> Vec<Ite
     back
 }
 
+/// The files that ShareX's import brought since then, where they are and where ShareX had them. (`others` were there
+/// before: two entries of one file stay two.)
+fn imported(items: &[Item], others: &HashSet<u64>) -> HashMap<String, u64> {
+    let new = items.iter().filter(|i| ["ShareX", "Imported"].contains(&i.source.as_str()) && !others.contains(&i.id));
+    new.flat_map(|i| history::places(i).map(|p| (p, i.id))).collect()
+}
+
+/// `there` gets what the removed one knew. A link that only `there` has is newer.
+fn joined(there: &mut Item, removed: Item) -> Item {
+    let links = |i: &Item| if i.uploads.is_empty() { vec![(i.url.clone(), String::new())] } else { i.uploads.clone() };
+    let (own, old) = (links(there), links(&removed));
+    if there.id == removed.id {
+        *there = removed;
+    } else {
+        (there.url, there.uploads) = (removed.url, removed.uploads);
+    }
+    for (link, key) in own.into_iter().filter(|(link, _)| !link.is_empty()) {
+        match there.uploads.iter_mut().find(|(l, _)| *l == link) {
+            Some((_, k)) if k.is_empty() => *k = key,
+            Some(_) => {}
+            None if key.is_empty() && old.iter().any(|(l, _)| *l == link) => {}
+            None => there.uploaded(link, Some(key).filter(|k| !k.is_empty())),
+        }
+    }
+    there.clone()
+}
+
 impl App {
     /// Takes them out of the history, with a way back.
     pub(super) fn remove_with_undo(&mut self, ids: &HashSet<u64>, cx: &mut Context<Self>) {
@@ -91,7 +128,7 @@ impl App {
         if n == 0 {
             return;
         }
-        self.undo = Some(Undo::Removed(Removed { items, text, at: Instant::now() }));
+        self.undo = Some(Undo::Removed(Removed { items, text, at: Instant::now(), others: self.items.iter().map(|i| i.id).collect() }));
         self.toasts.retain(|t| !t.undo);
         self.toast(if n == 1 { "Removed from history".to_string() } else { format!("{n} removed from history") }, false);
         self.toasts.iter_mut().last().into_iter().for_each(|t| t.undo = true);
@@ -129,7 +166,8 @@ impl App {
                 _ => None,
             };
             // (Removed long ago: where its time fits.)
-            self.come_back(vec![one.unwrap_or_else(|| (Some(0), item.clone()))], text, tell, cx);
+            // (Under its own number, by which its new link is added.)
+            self.come_back(vec![one.unwrap_or_else(|| (Some(0), item.clone()))], &HashMap::new(), text, tell, cx);
             if self.undo.as_mut().is_some_and(|u| matches!(u, Undo::Removed(r) if r.items.is_empty())) {
                 self.undo = None;
                 self.toasts.retain(|t| !t.undo);
@@ -139,8 +177,8 @@ impl App {
 
     /// Into the list, the history's file and all copies of it, and the text of their pictures. `rest` gets the text of
     /// the others. How many came back.
-    fn come_back(&mut self, removed: Vec<(Option<u64>, Item)>, text: Option<mpsc::Receiver<Known>>, rest: mpsc::Sender<Known>, cx: &mut Context<Self>) -> usize {
-        let back = put_back(&mut self.items, removed);
+    fn come_back(&mut self, removed: Vec<(Option<u64>, Item)>, imported: &HashMap<String, u64>, text: Option<mpsc::Receiver<Known>>, rest: mpsc::Sender<Known>, cx: &mut Context<Self>) -> usize {
+        let back = put_back(&mut self.items, removed, imported);
         history::put_back(&back.iter().map(|i| i.id).collect(), &self.items);
         let n = back.len();
         // (After the text has left the disk: else that would take it again.)
@@ -160,7 +198,7 @@ impl App {
 
     /// "Undo", or Ctrl+Z. Whether there was something to say or do.
     pub(in crate::ui) fn undo_removal(&mut self, cx: &mut Context<Self>) -> bool {
-        let Removed { items, text, .. } = match self.undo.take() {
+        let Removed { items, text, others, .. } = match self.undo.take() {
             None => return false,
             Some(Undo::Deleted) => {
                 self.toast(format!("Deleted files are in {}. You can restore them there.", crate::sys::words::BIN), false);
@@ -170,7 +208,8 @@ impl App {
             Some(Undo::Removed(r)) => r,
         };
         self.toasts.retain(|t| !t.undo);
-        let n = self.come_back(items, Some(text), mpsc::channel().0, cx);
+        let imported = imported(&self.items, &others);
+        let n = self.come_back(items, &imported, Some(text), mpsc::channel().0, cx);
         self.toast(if n == 1 { "Back in the history".to_string() } else { format!("{n} back in the history") }, false);
         true
     }
@@ -196,7 +235,7 @@ mod tests {
             assert!(ids(&list).iter().all(|id| !out.contains(id)) && list.len() + removed.len() == 9);
             // Something is captured before it's undone.
             list.insert(0, items(&[10]).remove(0));
-            put_back(&mut list, removed);
+            put_back(&mut list, removed, &HashMap::new());
             let back = ids(&list);
             assert_eq!(back, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1], "{out:?}");
         }
@@ -206,10 +245,10 @@ mod tests {
     fn the_next_one_can_be_gone_too() {
         let mut list = items(&[9, 8, 7, 6, 5]);
         let removed = take_out(&mut list, &[8, 7].into());
-        // The next one was deleted, and one is there again (its upload has just ended).
+        // The next one was deleted, and one is there again (from a backup).
         list.retain(|i| i.id != 6);
         list.insert(0, items(&[8]).remove(0));
-        assert_eq!(ids(&put_back(&mut list, removed)), [7]);
+        assert_eq!(ids(&put_back(&mut list, removed, &HashMap::new())), [8, 7]);
         assert_eq!(ids(&list), [8, 9, 7, 5]);
     }
 
@@ -219,8 +258,49 @@ mod tests {
         let mut list = items(&all);
         let removed = take_out(&mut list, &all.iter().copied().filter(|id| id % 2 == 0).collect());
         assert_eq!((list.len(), removed.len()), (50_000, 50_000));
-        put_back(&mut list, removed);
+        put_back(&mut list, removed, &HashMap::new());
         assert_eq!(ids(&list), all);
+    }
+
+    /// The backup is from before the upload, or there was another one since.
+    #[test]
+    fn a_backup_takes_no_link_away() {
+        let mut list = items(&[1]);
+        list[0].uploaded("https://x.test/a".into(), Some("key".into()));
+        let removed = take_out(&mut list, &[1].into());
+        list.extend(items(&[1]));
+        put_back(&mut list, removed.clone(), &HashMap::new());
+        assert!(list.len() == 1 && list[0].deletable() && list[0].url == "https://x.test/a");
+        list[0] = items(&[1]).remove(0);
+        list[0].uploaded("https://x.test/b".into(), None);
+        put_back(&mut list, removed, &HashMap::new());
+        assert!(list[0].url == "https://x.test/b" && list[0].uploads.len() == 2);
+    }
+
+    /// Its file was moved out of ShareX's folder meanwhile, as a new entry.
+    #[test]
+    fn a_moved_file_comes_back_once() {
+        let mut list = items(&[2, 1]);
+        list[1].uploaded("https://x.test/a".into(), None);
+        let removed = take_out(&mut list, &[1].into());
+        let mut new = items(&[7]).remove(0);
+        new.source = "ShareX".into();
+        let new_path = new.path.clone();
+        new.path = "1".into();
+        new.moved_to(Path::new(&new_path));
+        list.push(new);
+        let places = imported(&list, &[2].into());
+        put_back(&mut list, removed, &places);
+        assert_eq!(ids(&list), [2, 7]);
+        assert!(list[1].path == "7" && list[1].url == "https://x.test/a");
+        // Two entries of one file are two.
+        let mut list = items(&[4, 3]);
+        list[0].path = list[1].path.clone();
+        let removed = take_out(&mut list, &[3].into());
+        list[0].source = "ShareX".into();
+        let places = imported(&list, &[4].into());
+        put_back(&mut list, removed, &places);
+        assert_eq!(ids(&list), [4, 3]);
     }
 
     /// Asked for before, and ended after something else was removed.
@@ -255,6 +335,55 @@ mod tests {
             assert!(last.is_some_and(|l| !l.contains("\"path\":\"\"")), "{text}");
             assert!(app.undo_removal(cx));
             assert_eq!(ids(&app.items), [73, 72, 71]);
+        });
+    }
+
+    /// A copy of its file came from ShareX's folder before: it's another one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_that_has_a_copy_comes_back_itself() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            *app.items = items(&[82, 81]);
+            app.items[0].more.insert(history::SHAREX_PATH.into(), "81".into());
+            app.remove_with_undo(&[81].into(), cx);
+            assert!(app.undo_removal(cx));
+            assert_eq!(ids(&app.items), [82, 81]);
+            // The same while it is uploaded: its link finds it, also when its file was moved meanwhile.
+            app.remove_with_undo(&[81, 82].into(), cx);
+            app.items.push(items(&[83]).remove(0));
+            app.items[0].more.insert(history::SHAREX_PATH.into(), "81".into());
+            app.needed(&items(&[81]).remove(0), cx);
+            app.change_item(81, |i| i.uploaded("https://x.test/a".into(), Some("key".into())));
+            assert!(app.items.iter().any(|i| i.id == 81 && i.deletable()));
+        });
+    }
+
+    /// It is from before the last upload.
+    #[test]
+    fn a_backup_brings_no_older_link_forward() {
+        let mut list = items(&[1]);
+        list[0].uploaded("https://x.test/a".into(), Some("a".into()));
+        let backup = list[0].clone();
+        list[0].uploaded("https://x.test/b".into(), Some("b".into()));
+        let removed = take_out(&mut list, &[1].into());
+        list.push(backup);
+        put_back(&mut list, removed, &HashMap::new());
+        assert_eq!(list[0].url, "https://x.test/b");
+    }
+
+    /// ShareX's import brought it back where it was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_was_imported_again_comes_back_once() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            *app.items = items(&[92, 91]);
+            app.remove_with_undo(&[91].into(), cx);
+            // ShareX's import lists the same file under a new number.
+            let mut new = items(&[93]).remove(0);
+            (new.path, new.source) = ("91".into(), "Imported".into());
+            app.items.push(new);
+            assert!(app.undo_removal(cx));
+            assert_eq!(app.items.iter().filter(|i| i.path == "91").count(), 1);
         });
     }
 }
