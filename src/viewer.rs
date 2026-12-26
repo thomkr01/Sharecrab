@@ -158,6 +158,7 @@ impl Viewer {
     pub fn new(path: PathBuf, here: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), true);
         let this = cx.weak_entity();
         crate::sys::window::on_closing(window, cx, move |window, cx| this.update(cx, |view, cx| view.closing(window, cx)).unwrap_or(true));
         // (Until the window is laid out.)

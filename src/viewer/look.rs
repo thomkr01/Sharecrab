@@ -5,7 +5,7 @@ use super::files::is_gif;
 use super::video::{Shown, Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
-use crate::icons::{ask_buttons, ask_delete, ask_head, col, icon, lit, mouse_used, over, pal, text_font, Tipped, BODY};
+use crate::icons::{ask_buttons, ask_delete, ask_head, col, icon, lend, lit, mouse_used, over, pal, screen_palette, text_font, Tipped, BODY};
 use crate::style::{LIGHT_INK, ROUND, SPACE_M, SPACE_WIDE, SPACE_XL, SPACE_XS, SPACE_XXL};
 use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
@@ -131,6 +131,8 @@ fn arrow(id: &'static str, sign: &'static str, forward: bool, cx: &Context<Viewe
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // It's dark in every theme, like the viewer that's a program of its own.
+        let lent = lend(screen_palette(), pal().dark);
         self.catch_up(window, cx);
         let played = self.played();
         let stage = self.stage(cx);
@@ -163,7 +165,8 @@ impl Render for Viewer {
             .children(played.map(|(length, now)| self.time_line(length, now, cx)))
             .child(bar)
             .children(self.edit_line(window, cx))
-            .children(self.question(cx));
+            .children(self.question(cx))
+            .child(lent);
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         crate::sys::window::framed(&name, crate::titlebar::Bar::Other, page, window)
     }

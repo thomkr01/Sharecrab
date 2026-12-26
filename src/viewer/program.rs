@@ -1,7 +1,6 @@
 //! The viewer as a program of its own, and how it takes the place of another viewer window.
 
 use super::{Viewer, LEAST, SIZE};
-use crate::icons::pal;
 use crate::sys::viewplace::take_place;
 use gpui::{prelude::*, px, size, App, WindowBounds, WindowOptions};
 use std::path::{Path, PathBuf};
@@ -60,7 +59,6 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
             ..Default::default()
         };
         let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
-            crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
             cx.new(|cx| {
                 cx.on_app_quit(Viewer::cut_off).detach();
                 Viewer::new(path, false, window, cx)

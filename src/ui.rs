@@ -599,6 +599,8 @@ impl App {
         crate::native::renew_tray();
         cx.defer(move |cx| {
             for w in cx.windows() {
+                // (The viewer is always dark.)
+                let dark = dark || w.downcast::<crate::viewer::Viewer>().is_some();
                 let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), if hwnd_of(window) == main { main_dark } else { dark }));
             }
             cx.refresh_windows();
