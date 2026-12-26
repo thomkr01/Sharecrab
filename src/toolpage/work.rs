@@ -49,9 +49,9 @@ impl Job {
     }
 
     /// Run one picture through `f` for every file, saved beside it as `what`.
-    fn each(&self, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(&RgbaImage) -> Result<RgbaImage, String>) -> Result<(), String> {
+    fn each(&self, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String>) -> Result<(), String> {
         for p in &self.files {
-            let img = f(&open(p)?)?;
+            let img = f(open(p)?)?;
             self.save(out, &img, p, what, &ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img)))?;
         }
         Ok(())
@@ -88,17 +88,20 @@ impl Job {
 }
 
 pub(super) fn resize(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "resized", None, |i| Ok(it::resize(i, job.with.w, job.with.h)))
+    job.each(out, "resized", None, |i| Ok(it::resize(&i, job.with.w, job.with.h)))
 }
 
 pub(super) fn thumbnail(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let Choices { small, h, .. } = job.with;
     let (w, h) = (if small == 0 { SMALL_WIDTH } else { small }, if h == 0 { small.max(SMALL_WIDTH) } else { h });
-    job.each(out, "thumbnail", None, |i| Ok(image::DynamicImage::ImageRgba8(i.clone()).thumbnail(w.min(i.width()), h.min(i.height())).to_rgba8()))
+    job.each(out, "thumbnail", None, |i| {
+        let (w, h) = (w.min(i.width()), h.min(i.height()));
+        Ok(image::DynamicImage::ImageRgba8(i).thumbnail(w, h).into_rgba8())
+    })
 }
 
 pub(super) fn convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "converted", Some(job.with.format), |i| Ok(i.clone()))
+    job.each(out, "converted", Some(job.with.format), Ok)
 }
 
 pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -117,16 +120,16 @@ pub(super) fn split(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn watermark(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "watermark", None, |i| it::watermark(i, &job.with.text, job.with.size, job.with.opacity).ok_or("that didn't work for this picture".into()))
+    job.each(out, "watermark", None, |i| it::watermark(&i, &job.with.text, job.with.size, job.with.opacity).ok_or("that didn't work for this picture".into()))
 }
 
 pub(super) fn effect(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "effect", None, |i| Ok(it::effect(i, job.with.effect, job.with.strength)))
+    job.each(out, "effect", None, |i| Ok(it::effect(&i, job.with.effect, job.with.strength)))
 }
 
 pub(super) fn beautify(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let [a, b] = job.with.colours;
-    job.each(out, "beautified", None, |i| Ok(it::beautify(i, job.with.pad, job.with.radius, a, b)))
+    job.each(out, "beautified", None, |i| Ok(it::beautify(&i, job.with.pad, job.with.radius, a, b)))
 }
 
 pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -143,7 +146,7 @@ pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn icon(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "icon", Some("ico"), |i| Ok(i.clone()))
+    job.each(out, "icon", Some("ico"), Ok)
 }
 
 pub(super) fn metadata(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -226,7 +229,7 @@ pub(super) fn background(job: &Job, out: &mut Outcome) -> Result<(), String> {
         out.error = Some("Choose a model first (or download the small one).".into());
         return Ok(());
     }
-    job.each(out, "no background", Some("png"), |i| crate::bgremove::remove(i, Path::new(model), *card))
+    job.each(out, "no background", Some("png"), |i| crate::bgremove::remove(&i, Path::new(model), *card))
 }
 
 pub(super) fn video_convert(job: &Job, out: &mut Outcome) -> Result<(), String> {

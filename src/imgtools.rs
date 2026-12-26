@@ -182,7 +182,7 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
         _ => {
             let f = image::ImageFormat::from_extension(&ext).ok_or_else(|| format!("can't save .{ext} files"))?;
             let mut c = std::io::Cursor::new(Vec::new());
-            DynamicImage::ImageRgba8(img.clone()).write_to(&mut c, f).map_err(|e| e.to_string())?;
+            img.write_to(&mut c, f).map_err(|e| e.to_string())?;
             c.into_inner()
         }
     };
