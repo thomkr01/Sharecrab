@@ -243,8 +243,9 @@ fn moved_file(p: &Path, target: PathBuf) -> Option<PathBuf> {
     done.then_some(to)
 }
 
+/// The same for each way to write a file's place.
 fn key(p: &str) -> String {
-    p.strip_prefix(r"\\?\").unwrap_or(p).to_ascii_lowercase()
+    crate::os::files::one_name(Path::new(p.strip_prefix(r"\\?\").unwrap_or(p))).to_ascii_lowercase()
 }
 
 /// The places of a row's file in `bases`: what comes after "Screenshots" in its path, which can be one of another PC.
@@ -322,7 +323,8 @@ fn remove_empty_dirs(dir: &Path) {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
+    let name = |p: &Path| key(&p.to_string_lossy()).trim_end_matches(['/', '\\']).to_string();
+    name(a) == name(b)
 }
 
 impl Found {
@@ -1240,6 +1242,15 @@ fn vk_of(name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows both slashes are alike, on Linux \\ is a letter like any other.
+    #[test]
+    fn a_place_is_one_with_either_slash() {
+        assert_eq!(key("C:/Shots/a.png") == key(r"\\?\C:\shots\A.png"), cfg!(windows));
+        assert_eq!(same_path(Path::new("C:/Shots/"), Path::new(r"c:\shots")), cfg!(windows));
+        assert!(same_path(Path::new("/home/shots/"), Path::new("/home/shots")));
+        assert!(!same_path(Path::new("/home/shots"), Path::new("/home/shots2")));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
