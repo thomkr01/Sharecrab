@@ -1,7 +1,7 @@
 //! What happens after a capture: save, copy, upload, remember.
 
 use crate::encode::{jpeg_bytes, png_bytes};
-use crate::outgoing::{Outgoing, Way};
+use crate::outgoing::{Outgoing, Turn, Way};
 use crate::faults::{self, Code, Told};
 use crate::history::{self, Item, Kind};
 use crate::locks::Mutex;
@@ -1155,6 +1155,7 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     let used = InUse::start(Path::new(&item.path));
     let way = Way::new();
+    let turn = Turn::queue(&way);
     spawn_as(Code::Upload, move || {
         let s = shared.settings();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
@@ -1162,12 +1163,15 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
             Ok(file) => file,
             Err(e) => return faults::report(Code::Upload, e),
         };
+        if !turn.wait() {
+            return;
+        }
         // On a thread of its own: once everything is sent, only the server's answer is waited for, and a stop
         // doesn't wait for that.
         let (tell, told) = std::sync::mpsc::channel();
         let (to, up, with) = (shared.clone(), item.clone(), s.clone());
         faults::spawn(Code::Upload, move || {
-            let sent = crate::upload::send(&with, &file);
+            let sent = file.as_it_is_now().and_then(|file| crate::upload::send(&with, &file));
             // It's there all the same: its link goes into the history, so it can be deleted, and nowhere else.
             if let Err(std::sync::mpsc::SendError((Ok(sent), _used))) = tell.send((sent, used)) {
                 to.send(Event::Uploaded { item: Box::new(up), url: sent.link, key: sent.key, copied: None });
@@ -1182,7 +1186,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 Err(_) => {}
             }
         };
-        drop(told);
+        drop((told, turn));
         match sent {
             Ok(crate::upload::Sent { link: mut url, key, note }) => {
                 if s.shorten_url {

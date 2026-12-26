@@ -89,6 +89,7 @@ pub fn in_use(file: &Path) -> bool {
 
 /// Wait for that work, 3 minutes at most.
 pub fn finish_work() {
+    crate::outgoing::all_at_once();
     let since = std::time::Instant::now();
     while working() && since.elapsed().as_secs() < 180 {
         std::thread::sleep(std::time::Duration::from_millis(10));

@@ -1,17 +1,18 @@
 //! A file on its way up: read from the disk piece by piece, so that a long video takes no memory, until it is
-//! there or the person stops it.
+//! there or the person stops it. And the turns: only some uploads run at the same time.
 
+use crate::locks::Mutex;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often "Stop all uploads" was used: each upload notes the number when it starts.
 static STOPS: AtomicU64 = AtomicU64::new(0);
 
-/// End every upload that runs (they fail with "stopped").
+/// End every upload that runs or waits (they fail with "stopped").
 pub fn stop_all() {
     STOPS.fetch_add(1, SeqCst);
 }
@@ -36,9 +37,66 @@ impl Way {
     pub fn over(&self) -> Option<String> {
         if self.stopped() { Some("stopped".into()) } else { self.broke.get().cloned() }
     }
+
+    /// Wait so long, or until it is stopped.
+    pub fn pause(&self, long: Duration) {
+        let since = Instant::now();
+        while !self.stopped() && since.elapsed() < long {
+            std::thread::sleep(Duration::from_millis(50).min(long));
+        }
+    }
 }
 
-/// A file that goes up.
+/// So many uploads run at once. More make each other slower, and hosts turn people away who send many.
+const MOST: usize = 3;
+
+/// Sharecrab ends, and gives them only some minutes: nobody waits for a turn any more.
+static HURRY: AtomicBool = AtomicBool::new(false);
+
+pub fn all_at_once() {
+    HURRY.store(true, SeqCst);
+}
+
+/// The uploads that run, and behind them those that wait.
+static LINE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+fn line() -> std::sync::MutexGuard<'static, Vec<u64>> {
+    LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A place in the line of uploads, until it is dropped.
+pub struct Turn(u64, Arc<Way>);
+
+impl Turn {
+    pub fn queue(way: &Arc<Way>) -> Turn {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let id = LAST.fetch_add(1, SeqCst);
+        line().push(id);
+        Turn(id, way.clone())
+    }
+
+    fn has_come(&self) -> bool {
+        line().iter().take(MOST).any(|id| *id == self.0)
+    }
+
+    /// Wait until it is this one's turn. False: it was stopped meanwhile.
+    pub fn wait(&self) -> bool {
+        let way = &self.1;
+        while !way.stopped() && !self.has_come() && !HURRY.load(SeqCst) {
+            way.pause(Duration::from_millis(100));
+        }
+        !way.stopped()
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        line().retain(|id| *id != self.0);
+    }
+}
+
+/// A file that goes up. It is opened at the click: an upload that waits still has it when it's replaced or
+/// deleted meanwhile.
 pub struct Outgoing {
     pub name: String,
     pub long: u64,
@@ -51,8 +109,13 @@ impl Outgoing {
     pub fn open(path: &Path, way: &Arc<Way>) -> Result<Outgoing, String> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let about = file.metadata().map_err(|e| e.to_string())?;
-        Ok(Outgoing { name, long: about.len(), way: way.clone(), file, changed: about.modified().ok() })
+        Outgoing { name, long: 0, way: way.clone(), file, changed: None }.as_it_is_now()
+    }
+
+    /// Once it goes: another program can have written into it while it waited.
+    pub fn as_it_is_now(self) -> Result<Outgoing, String> {
+        let about = self.file.metadata().map_err(|e| e.to_string())?;
+        Ok(Outgoing { long: about.len(), changed: about.modified().ok(), ..self })
     }
 
     /// The bytes from `from` to before `to`. One part at a time: they share the place in the file.
@@ -165,8 +228,22 @@ pub mod tests {
             std::fs::write(path, old).unwrap();
             let file = Outgoing::open(path, &Way::new()).unwrap();
             crate::savefile::write_whole(path, &new).unwrap();
-            assert!(all(file.all().unwrap()).unwrap() == old);
+            assert!(all(file.as_it_is_now().unwrap().all().unwrap()).unwrap() == old);
         });
- 
+    }
+
+    /// Three run, and the others follow in order.
+    #[test]
+    fn uploads_take_turns() {
+        let mut ways: Vec<_> = (0..5).map(|_| Way::new()).collect();
+        ways[4] = stopped();
+        let mut turns: Vec<_> = ways.iter().map(Turn::queue).collect();
+        assert_eq!(turns.iter().map(Turn::has_come).collect::<Vec<_>>(), [true, true, true, false, false]);
+        assert!(turns[..3].iter().all(Turn::wait) && !turns[4].wait());
+        // One that breaks off gives its place away too.
+        turns.remove(1);
+        assert!(turns[2].wait());
+        turns.clear();
+        assert!(line().is_empty());
     }
 }
