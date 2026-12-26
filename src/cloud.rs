@@ -423,7 +423,7 @@ pub fn remove(s: &Settings, svc: Service, k: &Account, id: &str) -> Result<(), S
 
 pub fn dropbox(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
     if file.long > 150 * 1024 * 1024 {
-        return Err("Dropbox takes up to 150 MB in one go".into());
+        return Err(file.way.breaks("Dropbox takes up to 150 MB in one go".into()));
     }
     // Strict: the same file again is a file of its own, so deleting one leaves the other.
     let arg = serde_json::json!({ "path": format!("/{}", file.name), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();

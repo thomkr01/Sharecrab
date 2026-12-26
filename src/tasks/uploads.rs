@@ -131,7 +131,10 @@ impl Several {
             }
             let says = format!("Uploading {} of {} to {}…", n + 1, self.items.len(), s.service.short());
             let Some(Ok(sent)) = send_one(shared, s, item, says, &way, Turn::queue(&way)).map(|sent| sent.map_err(|e| put(&self.why, e))) else {
-                self.failed.fetch_add(1, Ordering::SeqCst);
+                // (A file that is gone, or that the host doesn't take, says nothing about the next one.)
+                if !way.file_broke() {
+                    self.failed.fetch_add(1, Ordering::SeqCst);
+                }
                 continue;
             };
             self.failed.store(0, Ordering::SeqCst);
@@ -191,4 +194,55 @@ fn several_uploads_say_only_what_was_done() {
     assert_eq!(uploaded_of(1, 3, Some(true), false), "1 of 3 files uploaded, link copied");
     assert_eq!(uploaded_of(2, 3, Some(false), false), "2 of 3 files uploaded, but the links couldn't be copied");
     assert_eq!(uploaded_of(0, 3, None, true), "Upload stopped: 0 of 3 files uploaded");
+}
+
+/// Files that were deleted while they waited don't stop the others.
+#[test]
+fn deleted_files_stop_no_others() {
+    // (The first six are gone.)
+    several_of_eight(|n| n >= 6, vec![200; 2]);
+}
+
+/// Nor do files that the host finds too large.
+#[test]
+fn refused_files_stop_no_others() {
+    several_of_eight(|_| true, vec![413, 413, 413, 413, 413, 413, 200, 200]);
+}
+
+/// Two of these eight go up.
+#[cfg(test)]
+fn several_of_eight(there: impl Fn(u64) -> bool, answers: Vec<u16>) {
+    let _alone = crate::outgoing::tests::line_alone();
+    let dir = std::env::temp_dir().join(format!("sharecrab-several-{:x}", crate::naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = "https://x.test/a";
+    let answer = |status: u16| format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{link}", link.len());
+    let (at, _asked) = crate::cloud::tests::answers(answers.into_iter().map(answer).collect());
+    let s = Settings {
+        service: crate::settings::Service::Custom,
+        uploader: crate::settings::Uploader { request_url: at, ..Default::default() },
+        copy_url: false,
+        shorten_url: false,
+        ..Default::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Mutex::new(s), tx: Mutex::new(tx), wake: Default::default() });
+    let item = |n: u64| {
+        let path = dir.join(format!("{n}.txt"));
+        if there(n) {
+            std::fs::write(&path, "x").unwrap();
+        }
+        let item: Item = serde_json::from_str(&format!(r#"{{"id":{n},"kind":"File","path":"x","unix":0}}"#)).unwrap();
+        Item { path: path.to_string_lossy().into_owned(), ..item }
+    };
+    start_upload_all(shared, (0..8).map(item).collect());
+    let mut up = 0;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap() {
+            Event::Uploaded { .. } => up += 1,
+            Event::Status(says) => break assert_eq!((up, &*says), (2, "2 of 8 files uploaded")),
+            _ => {}
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -25,7 +25,7 @@ pub struct Way {
     stops: u64,
     sent: AtomicU64,
     of: AtomicU64,
-    /// Its file can't be read any more.
+    /// Why its file can't go up, or not any more.
     broke: std::sync::OnceLock<String>,
     state: Mutex<State>,
 }
@@ -50,6 +50,15 @@ impl Way {
     /// Why there is no use in going on.
     pub fn over(&self) -> Option<String> {
         if self.stopped() { Some("stopped".into()) } else { self.broke.get().cloned() }
+    }
+
+    /// The file itself can't go up, whatever the network and the host do.
+    pub fn breaks(&self, why: String) -> String {
+        self.broke.get_or_init(|| why).clone()
+    }
+
+    pub fn file_broke(&self) -> bool {
+        self.broke.get().is_some()
     }
 
     fn state(&self) -> State {
@@ -150,7 +159,11 @@ pub struct Outgoing {
 impl Outgoing {
     pub fn open(path: &Path, way: &Arc<Way>) -> Result<Outgoing, String> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-        let file = File::open(path).map_err(|e| e.to_string())?;
+        let file = File::open(path).map_err(|e| {
+            // (Not when its whole drive is away: then the next one isn't there either.)
+            let own = (e.kind() == std::io::ErrorKind::NotFound || crate::os::files::used_or_refused(&e)) && crate::os::files::drive_there(path);
+            if own { way.breaks(e.to_string()) } else { e.to_string() }
+        })?;
         Outgoing { name, long: 0, way: way.clone(), file, changed: None }.as_it_is_now()
     }
 
@@ -207,7 +220,7 @@ impl Read for Part {
             Ok(n) if self.at + n as u64 == self.long && self.rewritten() => Err("the file was changed during the upload".to_string()),
             other => other.map_err(|e| format!("the file can't be read any more: {e}")),
         };
-        let read = read.map_err(|why| Error::other(self.way.broke.get_or_init(|| why).clone()))?;
+        let read = read.map_err(|why| Error::other(self.way.breaks(why)))?;
         self.at += read as u64;
         self.way.sent.store(self.at, SeqCst);
         Ok(read)
@@ -225,6 +238,12 @@ pub mod tests {
         let done = with(&path);
         std::fs::remove_file(path).unwrap();
         done
+    }
+
+    /// Hold it while uploads take their turns: there is one line for the whole program.
+    pub fn line_alone() -> std::sync::MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A way that was stopped, without stopping the uploads of other tests.
@@ -279,6 +298,7 @@ pub mod tests {
     /// Three run, the others follow in order, and the first that runs says how many wait.
     #[test]
     fn uploads_take_turns() {
+        let _alone = line_alone();
         let mut ways: Vec<_> = (0..5).map(|_| Way::new()).collect();
         ways[4] = stopped();
         let mut turns: Vec<_> = ways.iter().map(Turn::queue).collect();

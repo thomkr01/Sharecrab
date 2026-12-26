@@ -234,9 +234,13 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
             req = req.header(k.as_str(), v.as_str());
         }
     }
-    let mut resp = crate::cloud::send(req, long, body).map_err(|e| Failure {
-        status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
-        why: file.way.over().unwrap_or_else(|| e.to_string()),
+    let mut resp = crate::cloud::send(req, long, body).map_err(|e| {
+        let status = if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None };
+        // (Too large, or of a kind that the host doesn't take.)
+        if matches!(status, Some(413 | 415)) {
+            file.way.breaks(e.to_string());
+        }
+        Failure { status, why: file.way.over().unwrap_or_else(|| e.to_string()) }
     })?;
     let has_it = |why: String| Failure { status: None, why: format!("the server may have the file, but its page with the link can't be read ({why}). Look there before you upload it again") };
     // The answer can be a page elsewhere: the keys go there only when it's the same server.

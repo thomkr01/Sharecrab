@@ -103,6 +103,7 @@ mod tests {
     #[test]
     fn messages_of_uploads_stay() {
         use crate::outgoing::{Turn, Way};
+        let _alone = crate::outgoing::tests::line_alone();
         crate::ui::ways_out::in_a_window(|app, cx| {
             app.toasts.clear();
             let ways: Vec<_> = (0..4).map(|_| Way::new()).collect();
