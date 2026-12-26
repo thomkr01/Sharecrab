@@ -105,4 +105,7 @@ pub struct EditorStyle {
     pub color: [u8; 4],
     pub line: f32,
     pub text: f32,
+    /// Texts have a background.
+    #[serde(default)]
+    pub back: bool,
 }

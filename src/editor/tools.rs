@@ -109,7 +109,7 @@ impl Tool {
 }
 
 fn sign_style(r: Rect, color: Color32) -> Style {
-    Style { color, width: (r.height() / 9.0).max(1.0), fill: false, size: r.height() }
+    Style { color, width: (r.height() / 9.0).max(1.0), fill: false, size: r.height(), back: false }
 }
 
 /// As wide, and only this part of the height.

@@ -58,8 +58,9 @@ impl Surface for Screen<'_, '_> {
         self.b.round_path(&points, false, width * self.scale, color);
     }
 
-    fn corners(&mut self, points: &[Pos2; 3], color: Color32) {
-        self.b.poly(&points.map(|p| self.at(p)), color);
+    fn corners(&mut self, points: &[Pos2], color: Color32) {
+        let points: Vec<Pos2> = points.iter().map(|p| self.at(*p)).collect();
+        self.b.poly(&points, color);
     }
 
     fn dot(&mut self, at: Pos2, radius: f32, color: Color32) {
@@ -162,10 +163,11 @@ impl Surface for Pixmap {
         }
     }
 
-    fn corners(&mut self, points: &[Pos2; 3], color: Color32) {
+    fn corners(&mut self, points: &[Pos2], color: Color32) {
+        let Some((first, rest)) = points.split_first() else { return };
         let mut pb = Outline::new();
-        pb.move_to(points[0].x, points[0].y);
-        points[1..].iter().for_each(|q| pb.line_to(q.x, q.y));
+        pb.move_to(first.x, first.y);
+        rest.iter().for_each(|q| pb.line_to(q.x, q.y));
         pb.close();
         if let Some(path) = pb.finish() {
             self.fill_path(&path, &paint_of(color), FillRule::Winding, Transform::identity(), None);
@@ -234,7 +236,7 @@ mod tests {
     /// The drawing library wants colours that aren't multiplied by their opacity. Multiplied twice they get too dark.
     #[test]
     fn a_see_through_box_has_the_right_colour() {
-        let half = Style { color: Color32::from_rgba_unmultiplied(200, 0, 0, 128), width: 4.0, fill: true, size: 20.0 };
+        let half = Style { color: Color32::from_rgba_unmultiplied(200, 0, 0, 128), width: 4.0, fill: true, size: 20.0, back: false };
         let shape = Shape::new(Kind::Rect, Pos2::new(2.0, 2.0), Pos2::new(18.0, 18.0), half);
         let near = |got: image::Rgba<u8>, want: [u8; 4]| got.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
         let on = |ground: [u8; 4]| render(&RgbaImage::from_pixel(20, 20, image::Rgba(ground)), std::slice::from_ref(&shape))[(10, 10)];

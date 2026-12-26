@@ -3,6 +3,7 @@
 
 use crate::icons::{geo::*, *};
 use crate::signs::{Piece, Sign};
+use crate::style::{BODY, SPACE_S};
 use gpui::{px, Window};
 
 /// The editor's text font: the app's own, so the saved picture shows
@@ -87,6 +88,17 @@ pub fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
 pub fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
     text_ink(pos, text, size).expand(TEXT_MARGIN * size)
 }
+
+/// A text's box when it has a background: as high for every word, with the same room beside the letters as
+/// above and below a capital. What hangs lower or stands higher has its place in that room.
+pub fn label_rect(pos: Pos2, text: &str, size: f32) -> Rect {
+    let (letters, capital) = (text_ink(pos, text, size), text_ink(pos, "H", size));
+    let r = Rect::from_min_max(pos2(letters.min.x, capital.min.y), pos2(letters.max.x, capital.max.y)).expand(LABEL_ROOM * size);
+    r.union(letters.expand(TEXT_MARGIN * size))
+}
+
+/// The room around the letters on a background, as a share of their size: as in a label in the window.
+const LABEL_ROOM: f32 = SPACE_S / BODY;
 
 /// The room around a text's letters in its box, as a share of its size.
 pub const TEXT_MARGIN: f32 = 0.15;

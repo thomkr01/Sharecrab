@@ -2,8 +2,9 @@
 //! and looks like stands here: a new one is a line in `Kind`, and the compiler names each table
 //! that doesn't know it yet.
 
-use crate::letters::text_rect;
+use crate::letters::{label_rect, text_rect};
 use crate::icons::geo::*;
+use crate::style::{BODY, LABEL_BACK, ROUND_SMALL};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
@@ -46,6 +47,8 @@ pub struct Style {
     pub fill: bool,
     /// The size of its letters.
     pub size: f32,
+    /// Its letters stand on a background.
+    pub back: bool,
 }
 
 /// How a shape comes into the picture.
@@ -71,6 +74,8 @@ pub struct Can {
     pub fill: bool,
     /// Its letters can be bigger or smaller, from and to. It keeps its proportions then.
     pub size: Option<(f32, f32)>,
+    /// Its letters can have a background.
+    pub back: bool,
     /// It can have bends between its ends.
     pub bends: bool,
     /// It looks different when it's turned.
@@ -82,13 +87,13 @@ pub struct Can {
 
 impl Kind {
     pub fn can(&self) -> Can {
-        let none = Can { drawn: Drawn::Click, width: false, fill: false, size: None, bends: false, turns: true, outline: 3.0 };
+        let none = Can { drawn: Drawn::Click, width: false, fill: false, size: None, back: false, bends: false, turns: true, outline: 3.0 };
         match self {
             Kind::Rect | Kind::Ellipse => Can { drawn: Drawn::Across, width: true, fill: true, ..none },
             Kind::Arrow | Kind::Line => Can { drawn: Drawn::Along, width: true, bends: true, ..none },
             Kind::Pen => Can { drawn: Drawn::Freely, width: true, ..none },
             Kind::Highlight => Can { drawn: Drawn::Across, ..none },
-            Kind::Text(_) => Can { size: Some((4.0, 400.0)), outline: 0.0, ..none },
+            Kind::Text(_) => Can { size: Some((4.0, 400.0)), back: true, outline: 0.0, ..none },
             Kind::Step { .. } => Can { size: Some((6.0, 300.0)), turns: false, ..none },
         }
     }
@@ -140,7 +145,8 @@ pub trait Surface {
     fn oval(&mut self, r: Rect, angle: f32, ink: Ink, color: Color32);
     /// A line with round ends through these points.
     fn way(&mut self, points: &[Pos2], width: f32, color: Color32);
-    fn corners(&mut self, points: &[Pos2; 3], color: Color32);
+    /// The area between these corners, filled.
+    fn corners(&mut self, points: &[Pos2], color: Color32);
     fn dot(&mut self, at: Pos2, radius: f32, color: Color32);
     /// A line of text from its top left, turned about the middle of its letters.
     fn text(&mut self, pos: Pos2, text: &str, size: f32, angle: f32, color: Color32);
@@ -182,7 +188,7 @@ impl Shape {
     }
 
     pub fn draw(&self, on: &mut dyn Surface) {
-        let Style { color, width, fill, size } = self.style;
+        let Style { color, width, fill, size, back } = self.style;
         let ink = if fill { Ink::Full } else { Ink::Edge(width) };
         match (&self.kind, &self.place) {
             (Kind::Rect, &Place::Area { a, b, angle }) => on.area(Rect::from_two_pos(a, b), angle, ink, color),
@@ -195,7 +201,12 @@ impl Shape {
             }
             (Kind::Line, Place::Way(points)) => on.way(&curve(points), width, color),
             (Kind::Pen, Place::Way(points)) => on.way(points, width, color),
-            (Kind::Text(text), &Place::Spot { pos, angle }) => on.text(pos, text, size, angle, color),
+            (Kind::Text(text), &Place::Spot { pos, angle }) => {
+                if back {
+                    self.draw_back(on);
+                }
+                on.text(pos, text, size, angle, color);
+            }
             (Kind::Step { n, .. }, &Place::Spot { pos, .. }) => {
                 on.dot(pos, size * STEP_REACH, color);
                 on.label(pos, &n.to_string(), size * 0.9, step_text_color(color));
@@ -205,12 +216,36 @@ impl Shape {
         }
     }
 
+    /// The background of a text, without its letters.
+    pub fn draw_back(&self, on: &mut dyn Surface) {
+        if let Some((r, angle)) = self.frame() {
+            on.corners(&rounded(r, self.style.size * BACK_ROUND, angle), back_color(self.style.color));
+        }
+    }
+
     /// One that turns as a whole: its box before turning, and its turn.
     pub fn frame(&self) -> Option<(Rect, f32)> {
         match (&self.place, &self.kind) {
             (&Place::Area { a, b, angle }, _) => Some((Rect::from_two_pos(a, b), angle)),
-            (&Place::Spot { pos, angle }, Kind::Text(text)) => Some((text_rect(pos, text, self.style.size), angle)),
+            (&Place::Spot { pos, angle }, Kind::Text(text)) => {
+                let letters = text_rect(pos, text, self.style.size);
+                if !self.style.back {
+                    return Some((letters, angle));
+                }
+                // It turns with its letters, about their middle.
+                let r = label_rect(pos, text, self.style.size);
+                let beside = r.center() - letters.center();
+                Some((r.translate(rot(beside, angle) - beside), angle))
+            }
             (Place::Spot { .. }, Kind::Step { .. } | Kind::Rect | Kind::Ellipse | Kind::Highlight | Kind::Arrow | Kind::Line | Kind::Pen) | (Place::Way(_), _) => None,
+        }
+    }
+
+    /// What it turns about: the middle of a text's letters, with and without a background.
+    pub fn pivot(&self) -> Option<Pos2> {
+        match (&self.place, &self.kind) {
+            (&Place::Spot { pos, .. }, Kind::Text(text)) => Some(text_rect(pos, text, self.style.size).center()),
+            _ => self.frame().map(|f| f.0.center()),
         }
     }
 
@@ -307,7 +342,7 @@ impl Shape {
                 _ => path_dist(p, points) <= m,
             }),
             (Kind::Highlight, &Place::Area { a, b, .. }) => on(Rect::from_two_pos(a, b).expand(tol).contains(p)),
-            (Kind::Text(text), &Place::Spot { pos, .. }) => on(text_rect(pos, text, self.style.size).expand(tol).contains(p)),
+            (Kind::Text(_), Place::Spot { .. }) => on(self.frame().is_some_and(|(r, _)| r.expand(tol).contains(p))),
             (Kind::Step { .. }, &Place::Spot { pos, .. }) => on(pos.distance(p) <= self.style.size * STEP_REACH + tol),
             (Kind::Rect | Kind::Ellipse | Kind::Highlight | Kind::Arrow | Kind::Line | Kind::Pen | Kind::Text(_) | Kind::Step { .. }, _) => 0,
         }
@@ -319,8 +354,7 @@ impl Shape {
 
     /// Turn it by `d` radians about `about`.
     pub fn rotate(&mut self, about: Pos2, d: f32) {
-        if let Some((r, _)) = self.frame() {
-            let c = r.center();
+        if let Some(c) = self.pivot() {
             self.shift(rotate_about(c, about, d) - c);
             if let Some(a) = self.place.angle() {
                 *a = norm_angle(*a + d);
@@ -377,6 +411,38 @@ impl Shape {
 
 /// How far a step's circle reaches from its middle, as a share of its size.
 const STEP_REACH: f32 = 0.75;
+
+/// How round the background of a text is, as a share of its size: as a label in the window.
+const BACK_ROUND: f32 = ROUND_SMALL / BODY;
+
+/// Lighter than this (0 black, 1 white), letters are read better on dark. White is then at least three times as
+/// light as those on it, as large letters need.
+const LIGHT: f32 = 0.3;
+
+/// What letters of this colour are easy to read on.
+pub(super) fn back_color(letters: Color32) -> Color32 {
+    let light = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let [r, g, b, _] = letters.to_srgba_unmultiplied();
+    if 0.2126 * light(r) + 0.7152 * light(g) + 0.0722 * light(b) > LIGHT { LABEL_BACK } else { Color32::WHITE }
+}
+
+/// The edge of a box with round corners, turned about its middle.
+fn rounded(r: Rect, round: f32, a: f32) -> Vec<Pos2> {
+    // (So many for each corner that none shows, however large it is.)
+    const STEPS: usize = 24;
+    let c = r.center();
+    let inner = r.shrink(round);
+    let arc = |(quarter, p): (usize, Pos2)| {
+        (0..=STEPS).map(move |i| {
+            let t = (quarter as f32 + i as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_2;
+            rotate_about(p + Vec2::angled(t) * round, c, a)
+        })
+    };
+    [inner.right_bottom(), inner.left_bottom(), inner.left_top(), inner.right_top()].into_iter().enumerate().flat_map(arc).collect()
+}
 
 /// The four corners of a box turned about its middle (top-left, top-right, bottom-right, bottom-left).
 pub fn corners(r: Rect, a: f32) -> [Pos2; 4] {

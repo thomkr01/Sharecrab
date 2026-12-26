@@ -91,6 +91,8 @@ pub const TILE_ROUND: f32 = ROUND_SMALL;
 
 // ------------------------------------------------------------- colours a theme doesn't give
 
+/// Behind letters that lie over a picture or a program, in every theme.
+pub const LABEL_BACK: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 /// Signs and marks on the dark of the viewer and its time line, in every theme.
 pub const LIGHT_INK: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xFA);
 /// A ping without an answer in the network monitor.

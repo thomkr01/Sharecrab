@@ -272,9 +272,6 @@ fn every_press(frozen: Entity<Frozen>) -> impl IntoElement {
     canvas(|_, _, _| (), hear).absolute().size_0()
 }
 
-/// Behind the area's size: the same in every theme, as over any program.
-const LABEL_BACK: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-
 fn spot(r: Rect) -> gpui::Div {
     div().absolute().left(px(r.min.x)).top(px(r.min.y)).w(px(r.width())).h(px(r.height()))
 }

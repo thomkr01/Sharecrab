@@ -228,7 +228,7 @@ impl Editor {
             redo: Vec::new(),
             tex: None,
             tool: Tool::Arrow,
-            style: Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0 },
+            style: Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0, back: false },
             style_rests: None,
             step: Numbering::new(),
             drag_start: None,
@@ -269,13 +269,13 @@ impl Editor {
     }
 
     /// What was drawn with last.
-    pub fn set_style(&mut self, EditorStyle { color: [r, g, b, a], line, text }: EditorStyle) {
+    pub fn set_style(&mut self, EditorStyle { color: [r, g, b, a], line, text, back }: EditorStyle) {
         let within = |v: f32, sizes: RangeInclusive<f32>| v.clamp(*sizes.start(), *sizes.end());
-        self.style = Style { color: Color32::from_rgba_unmultiplied(r, g, b, a), width: within(line, LINE_WIDTHS), size: within(text, TEXT_SIZES), ..self.style };
+        self.style = Style { color: Color32::from_rgba_unmultiplied(r, g, b, a), width: within(line, LINE_WIDTHS), size: within(text, TEXT_SIZES), back, ..self.style };
     }
 
     fn style_now(&self) -> EditorStyle {
-        EditorStyle { color: self.style.color.to_srgba_unmultiplied(), line: self.style.width, text: self.style.size }
+        EditorStyle { color: self.style.color.to_srgba_unmultiplied(), line: self.style.width, text: self.style.size, back: self.style.back }
     }
 
     /// Edits that aren't saved yet (a text still being typed counts).
@@ -548,7 +548,7 @@ impl Editor {
     fn edit_text(&mut self, i: usize) {
         self.commit_typing();
         if let Some(Shape { kind: Kind::Text(text), place: Place::Spot { pos, .. }, style }) = self.shapes.get(i).cloned() {
-            self.style = Style { color: style.color, size: style.size, ..self.style };
+            self.style = Style { color: style.color, size: style.size, back: style.back, ..self.style };
             self.typing = Some((pos, text));
             self.editing = Some(i);
             self.selected = vec![i];
@@ -1103,9 +1103,9 @@ impl Editor {
             // A retyped text keeps its turn. It turns about its middle, which is elsewhere when it gets
             // longer: its beginning stays where it was.
             let (pos, angle) = match editing.and_then(|i| self.shapes.get(i)) {
-                Some(old) => match old.frame() {
-                    Some((was, angle)) if angle != 0.0 => {
-                        let by = text_rect(pos, &text, self.style.size).center() - was.center();
+                Some(old) => match (old.frame(), old.pivot()) {
+                    (Some((_, angle)), Some(was)) if angle != 0.0 => {
+                        let by = text_rect(pos, &text, self.style.size).center() - was;
                         (pos + rot(by, angle) - by, angle)
                     }
                     _ => (pos, 0.0),
@@ -1117,7 +1117,7 @@ impl Editor {
             match editing {
                 Some(i) if self.shapes.get(i).is_some_and(|s| s.words().is_some()) => {
                     // (What a text doesn't show stays as it was, so it isn't a change.)
-                    new.style = Style { color: new.style.color, size: new.style.size, ..self.shapes[i].style };
+                    new.style = Style { color: new.style.color, size: new.style.size, back: new.style.back, ..self.shapes[i].style };
                     if text.trim().is_empty() {
                         // Emptied: the text is gone.
                         self.snapshot();
@@ -1151,7 +1151,7 @@ impl Editor {
     pub fn preview_drawing(&mut self) {
         let (w, h) = (self.base.width() as f32, self.base.height() as f32);
         let c = Pos2::new(w * 0.35, h * 0.45);
-        let style = |color| Style { color, width: 6.0, fill: false, size: (h * 0.05).max(20.0) };
+        let style = |color| Style { color, width: 6.0, fill: false, size: (h * 0.05).max(20.0), back: false };
         let (d, at) = (vec2(w * 0.12, h * 0.08), c + vec2(w * 0.2, -h * 0.03));
         let mut turned = Shape::new(Kind::Rect, c - d, c + d, style(COLORS[0]));
         turned.rotate(c, 0.35);
@@ -1748,6 +1748,13 @@ impl Editor {
             });
             line.push(check("filled", fill, "Filled", set).into_any_element());
         }
+        if let Some(Style { back, .. }) = shown(|c| c.back) {
+            let set = Self::styles(cx, |e, v| {
+                e.style.back = v;
+                e.edit_selected(|s| if s.can().back { s.style.back = v });
+            });
+            line.push(check("text-back", back, "Background", set).tip("Behind the text, light or dark by itself, so that it is easy to read").into_any_element());
+        }
         if self.tool == Tool::Step && !has_sel {
             line.extend([weak(format!("next: {}", self.step.next)).into_any_element(), btn("restart at 1").small().click(Self::act(cx, |e| e.step.restart())).into_any_element()]);
         }
@@ -1967,6 +1974,11 @@ impl Editor {
             .into_any_element()
     }
 
+    /// How large a text's letters are while it's typed (screen points).
+    fn typed_size(&self) -> f32 {
+        (self.style.size * self.look.view.1).max(12.0)
+    }
+
     /// The text being typed, its letters exactly where they'll stay. It's there, but not shown,
     /// for a selected text too: the first letter typed then goes straight into it, also one made
     /// with an accent key or an input method.
@@ -1978,7 +1990,7 @@ impl Editor {
             _ => return None,
         };
         let hidden = self.typing.is_none().then(|| gpui::ContentMask { bounds: gpui::Bounds::default() });
-        let size = (self.style.size * self.look.view.1).max(12.0);
+        let size = self.typed_size();
         let at = self.to_screen(*pos) + vec2(0.0, lift(window, t, size, (size * 1.3).round()));
         const HINT: &str = "Type, then Enter";
         let shown = if t.is_empty() { HINT } else { t };
@@ -2038,6 +2050,12 @@ impl Editor {
         match self.part {
             Some(_) => b.clip(screen_rect(self.area(), &to_screen), draw),
             None => draw(b),
+        }
+        // What is typed has its background already, as large as its letters are shown.
+        if let Some((pos, t)) = self.typing.as_ref().filter(|(_, t)| self.style.back && !t.trim().is_empty()) {
+            let mut text = self.text(*pos, t.clone());
+            text.style.size = self.typed_size() / scale;
+            text.draw_back(&mut Screen { b, origin: img_rect.min, scale });
         }
         // Area tools show the area being chosen.
         if let (true, Some(a), Some(p)) = (self.tool.changes(), self.drag_start, self.pointer) {
@@ -2265,7 +2283,7 @@ mod tests {
     /// Tests that copy drawings take turns (the copied drawings are one for the whole program).
     static CLIP_TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
-    const STYLE: Style = Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0 };
+    const STYLE: Style = Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0, back: false };
 
     fn words(text: &str, pos: Pos2, color: Color32, size: f32) -> Shape {
         Shape::new(Kind::Text(text.into()), pos, pos, Style { color, size, ..STYLE })
@@ -2377,7 +2395,7 @@ mod tests {
         let mut e = white(10, 10);
         e.begin_with(&s);
         assert!(e.style == before, "nothing was chosen yet");
-        (e.style.color, e.style.width, e.style.size) = (Color32::from_rgba_unmultiplied(10, 200, 30, 128), 7.5, 44.0);
+        (e.style.color, e.style.width, e.style.size, e.style.back) = (Color32::from_rgba_unmultiplied(10, 200, 30, 128), 7.5, 44.0, true);
         s.editor_style = Some(e.style_now());
         let s = Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap();
         let mut next = white(10, 10);
@@ -2387,6 +2405,77 @@ mod tests {
             next.set_style(EditorStyle { line: odd, ..e.style_now() });
             assert_eq!(next.style.width, right);
         }
+    }
+
+    /// A background is as high for every word and has the same room on both sides. The letters stay where they
+    /// are, also turned, and what turns, picks and lines up goes by it.
+    #[test]
+    fn a_background_goes_round_its_letters() {
+        let Some(font) = label_font() else { return };
+        const SIZE: f32 = 40.0;
+        let at = pos2(120.0, 130.0);
+        let on = |s: &Shape| Shape { style: Style { back: true, ..s.style }, ..s.clone() };
+        let capital = text_ink(at, "H", SIZE);
+        for (word, angle) in ["new", "New", "page", "Ågj", "x"].into_iter().flat_map(|w| [0.0, 0.4, 1.5707964, -2.0].map(|a| (w, a))) {
+            let plain = turned(words(word, at, COLORS[7], SIZE), angle);
+            let label = on(&plain);
+            let (r, turn) = label.frame().unwrap();
+            let mut own = on(&words(word, at, COLORS[7], SIZE));
+            own.rotate(words(word, at, COLORS[7], SIZE).bounds().center(), angle);
+            assert!(ends(&own).0.distance(ends(&plain).0) < 0.01 && turn == plain.frame().unwrap().1, "{word}: turned with or without it");
+            // As it lies before it's turned about the middle of the letters.
+            let ink = text_ink(ends(&plain).0, word, SIZE);
+            let r = Rect::from_center_size(rotate_about(r.center(), ink.center(), -angle), r.size());
+            let room = [ink.min.x - r.min.x, r.max.x - ink.max.x, capital.min.y - at.y + ends(&plain).0.y - r.min.y, r.max.y - capital.max.y + at.y - ends(&plain).0.y];
+            assert!(room.iter().all(|v| (v - room[0]).abs() < 0.01) && r.contains_rect(ink), "{word} at {angle}: {room:?}");
+            // Saved: the letters are where they are without it, and it's all in the box it says.
+            let mut e = Editor::new(RgbaImage::from_pixel(300, 300, image::Rgba([90, 90, 90, 255])), None, None);
+            e.commit(plain);
+            let without = e.finish();
+            e.undo();
+            let bounds = label.bounds();
+            assert!(label.hit(bounds.center(), 0.0) == 2);
+            e.commit(label);
+            let with = e.finish();
+            for (x, y, p) in with.enumerate_pixels() {
+                assert!(without[(x, y)][0] < 250 || p[0] > 250, "{word} at {angle}: a letter moved");
+                assert!(p[0] == 90 || bounds.expand(1.0).contains(pos2(x as f32 + 0.5, y as f32 + 0.5)));
+            }
+        }
+        // A sign that is higher than letters has room too.
+        assert!(layout_text(&font, "\u{1F600}", SIZE).ink.is_finite());
+        let sign = words("\u{1F600}", at, COLORS[7], SIZE);
+        assert!(on(&sign).bounds().contains_rect(sign.bounds()));
+    }
+
+    /// White on white, yellow on white: every colour can be read on what is put behind it, as large letters need it.
+    #[test]
+    fn every_colour_is_read_on_its_background() {
+        let light = |c: Color32| {
+            let part = |c: u8| if c <= 10 { c as f32 / 255.0 / 12.92 } else { ((c as f32 / 255.0 + 0.055) / 1.055).powf(2.4) };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b()) + 0.05
+        };
+        let grays = (0..=255).map(Color32::from_gray);
+        for c in COLORS.into_iter().chain(grays) {
+            let (a, b) = (light(c), light(back_color(c)));
+            assert!(a.max(b) / a.min(b) >= 3.0, "{c:?} on {:?}", back_color(c));
+        }
+    }
+
+    /// Typed again, a text has the background that is chosen then, and one step takes that back.
+    #[test]
+    fn a_text_typed_again_can_get_a_background() {
+        let mut e = white(400, 300);
+        e.commit(words("Text", pos2(50.0, 50.0), COLORS[7], 30.0));
+        e.edit_text(0);
+        assert!(!e.style.back);
+        e.style.back = true;
+        e.commit_typing();
+        assert!(e.shapes[0].style.back && e.finish()[(52, 45)] != image::Rgba([255; 4]));
+        e.edit_text(0);
+        assert!(e.style.back);
+        e.undo();
+        assert!(!e.shapes[0].style.back);
     }
 
     /// The adjustments go on from the picture as it is: what was redacted, cut or undone stays so.
