@@ -94,6 +94,7 @@ impl App {
         // Back from another program, which may have moved or deleted files.
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
+                crate::sys::follow_motion(cx);
                 app.fault_into_page(cx);
                 app.look_for_files(cx);
                 app.tidy_thumbs(cx);

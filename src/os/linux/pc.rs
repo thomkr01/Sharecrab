@@ -43,10 +43,22 @@ fn supplies_on_battery(folder: &Path) -> bool {
     battery && !supplies.iter().any(|s| read(s, "online") == "1")
 }
 
-/// Whether the desktop lets animations show, asked once.
+/// What the desktop said last about animations.
+static MOVES: crate::locks::Mutex<Option<bool>> = crate::locks::Mutex::new(None);
+
+/// Whether the desktop lets animations show. Asked at the first time only, as this is for code that draws.
 pub fn moves() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(sharecrab_linux::motion::wanted)
+    let known = MOVES.lock().ok().and_then(|m| *m);
+    known.unwrap_or_else(moves_now)
+}
+
+/// The same, asked again. The answer can take a moment.
+pub fn moves_now() -> bool {
+    let moves = sharecrab_linux::motion::wanted();
+    if let Ok(mut known) = MOVES.lock() {
+        *known = Some(moves);
+    }
+    moves
 }
 
 /// The system's name and version, and the desktop, as the log's start says it.

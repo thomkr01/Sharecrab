@@ -72,6 +72,11 @@ pub fn moves() -> bool {
     on != 0
 }
 
+/// The same. (On Linux the answer is kept.)
+pub fn moves_now() -> bool {
+    moves()
+}
+
 /// Windows' build number (22000 and later: Windows 11); 0 when unknown.
 pub fn windows_build() -> u32 {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();

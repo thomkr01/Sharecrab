@@ -27,10 +27,22 @@ pub fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         // The pointer stays in sight while typing.
         cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
+        follow_motion(cx);
         fonts::add(cx);
         window::start(cx);
         start(cx)
     });
+}
+
+/// The mouse wheel glides only where the system lets animations show. No window waits for the answer.
+pub fn follow_motion(cx: &mut gpui::App) {
+    let asked = crate::faults::background(cx.background_executor(), crate::faults::Code::Background, pc::moves_now);
+    cx.spawn(async move |cx| {
+        if let Some(moves) = asked.await {
+            cx.update(|cx| cx.set_wheel_glide(moves));
+        }
+    })
+    .detach();
 }
 
 /// A window in the list of the window inspector.
