@@ -13,7 +13,7 @@ pub fn is_one(start: &[u8]) -> bool {
 }
 
 pub fn read(mut file: Vec<u8>, to: &mut Frames) -> Result<(), String> {
-    play_once(&mut file);
+    play_once(&mut file, &TIMES_SHOWN);
     let file = &file[..];
     let about = heifer::read_info(file).map_err(said)?;
     let size = (about.width, about.height);
@@ -52,9 +52,14 @@ fn deep(mut img: heifer::Image) -> Result<DynamicImage, String> {
     ImageBuffer::from_raw(img.width, img.height, img.data).map(DynamicImage::ImageRgba16).ok_or("This picture is damaged".into())
 }
 
+/// Where each track of an animation says how often it is shown.
+const TIMES_SHOWN: [&[u8; 4]; 4] = [b"moov", b"trak", b"edts", b"elst"];
+
 /// An animation can say that it's shown several times, up to forever. Each time would be unpacked again, so
-/// that is taken out of the file (`elst` in each track). The viewer plays every animation again and again.
-fn play_once(boxes: &mut [u8]) {
+/// that is taken out of the file. The viewer plays every animation again and again.
+/// `way`: the box to look for, and those to look for in it. (No deeper: a file can have any number of boxes in each other.)
+fn play_once(boxes: &mut [u8], way: &[&[u8; 4]]) {
+    let Some((wanted, inside)) = way.split_first() else { return };
     let mut rest = boxes;
     while let Some((head, _)) = rest.split_first_chunk::<8>() {
         let (kind, mut start) = ([head[4], head[5], head[6], head[7]], 8);
@@ -70,11 +75,13 @@ fn play_once(boxes: &mut [u8]) {
             return;
         }
         let (this, after) = rest.split_at_mut(len);
-        match &kind {
-            b"moov" | b"trak" | b"edts" => play_once(&mut this[start..]),
-            // (The version, then three bytes of flags. The last bit is "again".)
-            b"elst" if len >= start + 4 => this[start + 3] &= !1,
-            _ => {}
+        if kind == **wanted {
+            if !inside.is_empty() {
+                play_once(&mut this[start..], inside);
+            } else if len >= start + 4 {
+                // (The version, then three bytes of flags. The last bit is "again".)
+                this[start + 3] &= !1;
+            }
         }
         rest = after;
     }
@@ -143,4 +150,15 @@ fn said(e: heifer::Error) -> String {
         heifer::Error::Unsupported(what) => format!("Sharecrab can't read this kind of AVIF picture ({what})"),
         e => format!("This picture is damaged ({e})"),
     }
+}
+
+/// One with a great many boxes in each other is only damaged.
+#[test]
+fn boxes_in_boxes_do_no_harm() {
+    let mut file = b"\0\0\0\x10ftypavif\0\0\0\0".to_vec();
+    for n in (1..=500_000u32).rev() {
+        file.extend((n * 8).to_be_bytes());
+        file.extend(b"moov");
+    }
+    assert!(read(file, &mut Frames { frames: Vec::new(), left: crate::colours::LIMIT, most: 1 }).is_err());
 }
