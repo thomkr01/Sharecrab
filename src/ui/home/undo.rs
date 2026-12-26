@@ -5,6 +5,7 @@ use super::*;
 use crate::textindex::Known;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
+use std::time::Instant;
 
 /// What Ctrl+Z takes back.
 pub(in crate::ui) enum Undo {
@@ -18,6 +19,7 @@ pub(in crate::ui) struct Removed {
     items: Vec<(Option<u64>, Item)>,
     /// The text of the pictures, once it has left the disk.
     text: mpsc::Receiver<Known>,
+    at: Instant,
 }
 
 impl Undo {
@@ -89,14 +91,17 @@ impl App {
         if n == 0 {
             return;
         }
-        self.undo = Some(Undo::Removed(Removed { items, text }));
+        self.undo = Some(Undo::Removed(Removed { items, text, at: Instant::now() }));
         self.toasts.retain(|t| !t.undo);
         self.toast(if n == 1 { "Removed from history".to_string() } else { format!("{n} removed from history") }, false);
         self.toasts.iter_mut().last().into_iter().for_each(|t| t.undo = true);
     }
 
-    /// Files were deleted: Ctrl+Z is about them now.
-    pub(super) fn undo_ends(&mut self) {
+    /// Files were deleted: Ctrl+Z is about them now, unless something was removed after that was asked for.
+    pub(super) fn undo_ends(&mut self, asked: Instant) {
+        if matches!(&self.undo, Some(Undo::Removed(r)) if r.at > asked) {
+            return;
+        }
         self.undo = Some(Undo::Deleted);
         self.toasts.retain(|t| !t.undo);
     }
@@ -128,7 +133,7 @@ impl App {
 
     /// "Undo", or Ctrl+Z. Whether there was something to say or do.
     pub(in crate::ui) fn undo_removal(&mut self, cx: &mut Context<Self>) -> bool {
-        let Removed { items, text } = match self.undo.take() {
+        let Removed { items, text, .. } = match self.undo.take() {
             None => return false,
             Some(Undo::Deleted) => {
                 self.toast(format!("Deleted files are in {}. You can restore them there.", crate::sys::words::BIN), false);
@@ -202,5 +207,20 @@ mod tests {
         assert_eq!((list.len(), removed.len()), (50_000, 50_000));
         put_back(&mut list, removed);
         assert_eq!(ids(&list), all);
+    }
+
+    /// Asked for before, and ended after something else was removed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_late_deletion_leaves_a_newer_undo() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            *app.items = items(&[3, 2, 1]);
+            let asked = Instant::now();
+            app.remove_with_undo(&[1].into(), cx);
+            app.files_deleted(&[("2".to_string(), (2, None))].into(), asked, cx);
+            assert!(matches!(app.undo, Some(Undo::Removed(_))) && ids(&app.items) == [3]);
+            app.files_deleted(&[("3".to_string(), (3, None))].into(), Instant::now(), cx);
+            assert!(matches!(app.undo, Some(Undo::Deleted)));
+        });
     }
 }

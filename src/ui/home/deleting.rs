@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
 /// A file's size and time before it was deleted.
-type Was = Option<crate::thumbs::Stamp>;
+pub(super) type Was = Option<crate::thumbs::Stamp>;
 
 impl App {
     pub(in crate::ui) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -33,6 +33,7 @@ impl App {
     /// The files leave the list once they're gone, unless their line holds what deletes their upload.
     fn delete_files(&mut self, all: Vec<Item>, cx: &mut Context<Self>) {
         let owner = self.hwnd;
+        let asked = std::time::Instant::now();
         let used: Vec<_> = all.iter().map(|it| crate::working::InUse::start(Path::new(&it.path))).collect();
         in_background_as(
             cx,
@@ -53,15 +54,15 @@ impl App {
                     app.toast(format!("{kept} of {of} files weren't deleted."), false);
                 }
                 if !gone.is_empty() {
-                    app.files_deleted(&gone, cx);
+                    app.files_deleted(&gone, asked, cx);
                 }
             },
         );
     }
 
-    /// `gone`: by their names, which entry each was deleted from, and how the file was.
-    fn files_deleted(&mut self, gone: &HashMap<String, (u64, Was)>, cx: &mut Context<Self>) {
-        self.undo_ends();
+    /// `gone`: by their names, which entry each was deleted from, and how the file was. `asked`: when the person said so.
+    pub(super) fn files_deleted(&mut self, gone: &HashMap<String, (u64, Was)>, asked: std::time::Instant, cx: &mut Context<Self>) {
+        self.undo_ends(asked);
         // (A file can be in the history more than once.)
         let of_them = self.items.iter().filter_map(|i| Some((i, gone.get(&crate::os::files::one_name(Path::new(&i.path)))?)));
         let (ids, small): (Vec<u64>, Vec<(String, Was)>) = of_them.map(|(i, (_, was))| (i.id, (i.path.clone(), *was))).unzip();
