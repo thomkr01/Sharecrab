@@ -98,7 +98,7 @@ tools! {
     Resize {
         label: "Resize pictures",
         about: "Saves copies in another size.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Size", "0 keeps the shape.", choices::size),
         does: Does::Run("Resize", work::resize),
         saves: Saves::Files,
@@ -106,7 +106,7 @@ tools! {
     Thumbnail {
         label: "Make thumbnails",
         about: "Saves small copies of pictures.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Size", "0 keeps the shape.", choices::small_size),
         does: Does::Run("Make thumbnails", work::thumbnail),
         saves: Saves::Files,
@@ -114,7 +114,7 @@ tools! {
     Convert {
         label: "Convert pictures",
         about: "Saves copies as PNG, JPG, WebP, BMP or GIF.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Format", "What the copies are saved as.", choices::format),
         does: Does::Run("Convert", work::convert),
         saves: Saves::Files,
@@ -122,7 +122,7 @@ tools! {
     Combine {
         label: "Combine pictures",
         about: "Joins pictures into one.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Layout", "How the pictures are joined.", choices::layout),
         does: Does::Run("Combine", work::combine),
         saves: Saves::Files,
@@ -130,7 +130,7 @@ tools! {
     Split {
         label: "Split a picture",
         about: "Cuts a picture into equal parts.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Grid", "How many across and down.", choices::parts),
         does: Does::Run("Split", work::split),
         saves: Saves::Files,
@@ -138,7 +138,7 @@ tools! {
     Watermark {
         label: "Add a watermark",
         about: "Writes your text on copies of pictures.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Text", "What to write, how large and how strong.", choices::watermark),
         does: Does::Run("Add watermark", work::watermark),
         saves: Saves::Files,
@@ -146,7 +146,7 @@ tools! {
     Effects {
         label: "Picture effects",
         about: "Saves copies with an effect on them.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Effect", "What to do to the pictures.", choices::effect),
         does: Does::Run("Apply effect", work::effect),
         saves: Saves::Files,
@@ -154,7 +154,7 @@ tools! {
     Beautify {
         label: "Beautify (background, corners, shadow)",
         about: "Puts a picture on a background with round corners and a shadow.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Look", "The room around the picture, its corners and the background colours.", choices::beautify),
         does: Does::Run("Beautify", work::beautify),
         saves: Saves::Files,
@@ -162,7 +162,7 @@ tools! {
     Compare {
         label: "Compare two pictures",
         about: "Shows where two pictures differ. Choose two of the same size.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::None,
         does: Does::Run("Compare", work::compare),
         saves: Saves::Nothing,
@@ -170,7 +170,7 @@ tools! {
     Icon {
         label: "Make an icon (.ico)",
         about: "Saves a picture as a Windows icon.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::None,
         does: Does::Run("Make icon", work::icon),
         saves: Saves::Files,
@@ -258,7 +258,7 @@ tools! {
     Background {
         label: "Remove the background",
         about: "Cuts the subject out of a picture.",
-        takes: Takes::Pictures(it::PICTURES_AND_GIFS),
+        takes: Takes::Pictures(crate::history::PICTURES_AND_GIFS),
         choices: Cards::One("Model", "The file that finds the subject.", choices::model),
         does: Does::Run("Remove background", work::background),
         saves: Saves::Files,

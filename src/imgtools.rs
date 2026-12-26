@@ -156,18 +156,6 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
     crate::viewer::still(path)
 }
 
-/// The endings of the pictures that Sharecrab takes in, beside GIFs.
-pub const PICTURES: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "bmp",
-    #[cfg(any(windows, feature = "heic"))] "heic",
-    #[cfg(any(windows, feature = "heic"))] "heif",
-];
-pub const PICTURES_AND_GIFS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "bmp", "gif",
-    #[cfg(any(windows, feature = "heic"))] "heic",
-    #[cfg(any(windows, feature = "heic"))] "heif",
-];
-
 /// Whether a file is an iPhone photo, whatever its name says.
 pub(crate) fn is_photo(path: &Path) -> bool {
     use std::io::Read;

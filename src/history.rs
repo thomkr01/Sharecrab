@@ -1,7 +1,7 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
 use crate::locks::Mutex;
-use crate::sys::files;
+use crate::os::files;
 use crate::savefile::{when_free, SHORT_WAIT};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -21,11 +21,23 @@ impl Kind {
         match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("gif") => Kind::Gif,
             Some("mp4" | "webm" | "mkv" | "mov") => Kind::Video,
-            Some(e) if crate::imgtools::PICTURES.contains(&e) => Kind::Image,
+            Some(e) if PICTURES.contains(&e) => Kind::Image,
             _ => Kind::File,
         }
     }
 }
+
+/// The endings of the pictures that Sharecrab takes in, beside GIFs.
+pub const PICTURES: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp",
+    #[cfg(any(windows, feature = "heic"))] "heic",
+    #[cfg(any(windows, feature = "heic"))] "heif",
+];
+pub const PICTURES_AND_GIFS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    #[cfg(any(windows, feature = "heic"))] "heic",
+    #[cfg(any(windows, feature = "heic"))] "heif",
+];
 
 /// One line per item. Kept small: the shown time is made from `unix` when the line is read,
 /// and empty or zero fields aren't written.
