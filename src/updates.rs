@@ -8,6 +8,10 @@
 //! It's installed only when the person chooses Install now (settings and pictures stay).
 
 use crate::faults::{self, Code};
+use crate::fetch;
+use crate::os::files;
+use crate::savefile::{when_free, SHORT_WAIT};
+use crate::sums::{expected_sha256, sha256_of};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,7 +38,7 @@ pub const BUILT_AT: &str = match option_env!("SHARECRAB_BUILT_AT") {
 /// This program's own SHA-256.
 pub fn own_sha256() -> &'static str {
     static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OWN.get_or_init(|| crate::sys::files::own_program().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
+    OWN.get_or_init(|| crate::sys::files::own_program().ok().and_then(|p| sha256_of(&p).ok()).unwrap_or_default())
 }
 
 /// This version's release notes, as the publisher made them from the commits' Changelog lines
@@ -694,6 +698,27 @@ fn version_of(name: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
 }
 
+/// What has arrived of a setup, until it is whole. It bears the fingerprint that the whole file must have, so a
+/// release that is made again under its old name doesn't go on in the older one's.
+fn part_file(version: &str, sum: &str) -> String {
+    format!("{}.{sum}.part", setup_file(version))
+}
+
+/// The version whose part this is.
+fn part_of(name: &str) -> Option<String> {
+    version_of(name.strip_suffix(".part")?.rsplit_once('.')?.0)
+}
+
+/// Delete all other parts than these.
+fn drop_parts(dir: &Path, keep: impl Fn(&str) -> bool) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if part_of(&name).is_some() && !keep(&name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// The downloaded update waiting to be installed, if there is one: intact (checked again against
 /// the fingerprint saved with it; a changed file is thrown away) and not this very program. The
 /// newest version wins; of one version, the latest download.
@@ -704,7 +729,7 @@ pub fn pending_in(dir: &Path, own: &str) -> Option<(String, PathBuf)> {
         let Some(v) = version_of(&name) else { continue };
         let f = e.path();
         let sum = std::fs::read_to_string(dir.join(format!("{name}.sha256"))).ok().and_then(|t| expected_sha256(&t));
-        let got = std::fs::read(&f).ok().map(|b| sha256_hex(&b));
+        let got = sha256_of(&f).ok();
         if got.is_none() || got != sum {
             let _ = std::fs::remove_file(&f);
             continue;
@@ -737,6 +762,7 @@ fn drop_others(dir: &Path, version: Option<&str>) {
     if STARTED.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    drop_parts(dir, |part| part_of(part).as_deref() == version);
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let setup = name.strip_suffix(".sha256").unwrap_or(&name);
@@ -902,17 +928,6 @@ pub fn apply_pending(version: &str, silent: bool) -> Result<std::process::Child,
     setup.map_err(|_| NotStarted::Failed)
 }
 
-/// The fingerprint in a .sha256 file: the first 64 hex digits ("HASH" or "HASH  name"), small letters.
-pub fn expected_sha256(text: &str) -> Option<String> {
-    let word = text.split_whitespace().next()?.trim_start_matches('\u{feff}');
-    (word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit())).then(|| word.to_ascii_lowercase())
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// The download under way, for the About page's filling bar: its version, bytes so far and the
 /// whole size (0 when GitHub doesn't say).
 static DOWNLOADING: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
@@ -953,6 +968,21 @@ impl Drop for Downloading {
     }
 }
 
+/// The most that a setup can have.
+const LARGEST: u64 = 500 << 20;
+
+/// Why the file is no setup, or not the very one that the release names. None: it is.
+fn refused(file: &Path, want: &str) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(file)?.take(4096).read_to_end(&mut start)?;
+    if start.len() < 4096 || !start.starts_with(crate::install::SETUP_STARTS) {
+        return Ok(Some(crate::install::NO_SETUP.into()));
+    }
+    let got = sha256_of(file)?;
+    Ok((got != want).then(|| format!("the download doesn't match the release's SHA-256 fingerprint (got {got}, expected {want}); nothing was started")))
+}
+
 /// Download the release's setup into the temp folder and start it (it shows its install window).
 #[cfg(windows)]
 pub fn download_and_run(r: &Release) -> Result<(), String> {
@@ -963,57 +993,56 @@ pub fn download_and_run(r: &Release) -> Result<(), String> {
 }
 
 /// Download the release's setup into `dir` (`setup_file`), checked against the
-/// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept.
+/// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept. Broken off before,
+/// also by an earlier start of Sharecrab: it goes on from there.
 pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
+    // (It may take hours, and ends only when nothing arrives.)
+    download_through(crate::cloud::agent(), r, dir)
+}
+
+fn download_through(agent: &ureq::Agent, r: &Release, dir: &Path) -> Result<PathBuf, String> {
     // One at a time: "Install now" during the download in the background waits for that one.
     static ONE: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
     let _one = ONE.lock();
     let url = r.setup.as_ref().ok_or("this release has no file for this system")?;
     let name = setup_file(&r.version);
     let (to, sum_file) = (dir.join(&name), dir.join(format!("{name}.sha256")));
-    if let (Ok(b), Some(want)) = (std::fs::read(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
-        if sha256_hex(&b) == want && same_file(r, dir) == Some(true) {
+    if let (Ok(here), Some(want)) = (sha256_of(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
+        if here == want && same_file(r, dir) == Some(true) {
             drop_others(dir, Some(&r.version));
             return Ok(to);
         }
     }
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().new_agent();
-    let mut resp = crate::cloud::get(&agent, url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
-    // Read in pieces, so the About page can show how far it is.
-    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let _shown = Downloading::start(&r.version, total);
-    let mut bytes: Vec<u8> = Vec::with_capacity(total.min(500 * 1024 * 1024) as usize);
-    {
-        use std::io::Read;
-        let mut reader = resp.body_mut().with_config().limit(500 * 1024 * 1024).reader();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buf[..n]);
-            DOWNLOAD_DONE.store(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    if bytes.len() < 4096 || !bytes.starts_with(crate::install::SETUP_STARTS) {
-        return Err(crate::install::NO_SETUP.into());
-    }
     // The release's fingerprint must match: a damaged or swapped file is never started.
     let sum_url = r.checksum.as_ref().ok_or("this release has no SHA-256 fingerprint")?;
-    let mut s = crate::cloud::get(&agent, sum_url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
-    let text = s.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    let want = expected_sha256(&text).ok_or("the release's .sha256 file can't be read")?;
-    let got = sha256_hex(&bytes);
-    if got != want {
-        crate::applog::line(&format!("Update {} refused: SHA-256 {got}, the release says {want}", r.version));
-        return Err(format!("the download doesn't match the release's SHA-256 fingerprint (got {got}, expected {want}); nothing was started"));
-    }
-    crate::applog::line(&format!("Update {} SHA-256 checked: {got}", r.version));
+    let want = expected_sha256(&get_text(agent, sum_url)?).ok_or("the release's .sha256 file can't be read")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = part_file(&r.version, &want);
+    drop_parts(dir, |part| part == name);
+    let part = dir.join(name);
+    let _shown = Downloading::start(&r.version, 0);
+    loop {
+        let went_on = fetch::arrived(&part) > 0;
+        let shown = |done, total| {
+            DOWNLOAD_DONE.store(done, std::sync::atomic::Ordering::Relaxed);
+            DOWNLOAD_TOTAL.store(total, std::sync::atomic::Ordering::Relaxed);
+        };
+        fetch::rest(&fetch::From { agent, url, program: &agent_name(), most: LARGEST }, &part, &shown)?;
+        // (One that can't be read now stays for the next time.)
+        let Some(why) = when_free(SHORT_WAIT, files::used_or_refused, || refused(&part, &want)).map_err(|e| e.to_string())? else { break };
+        crate::applog::line(&format!("Update {} refused: {why}", r.version));
+        std::fs::remove_file(&part).map_err(|e| e.to_string())?;
+        // (What was there from an earlier try can be what's damaged: once more, all of it.)
+        if !went_on {
+            return Err(why);
+        }
+    }
+    crate::applog::line(&format!("Update {} SHA-256 checked: {want}", r.version));
     {
         let _one = CHOOSING.lock();
-        if let Err(e) = std::fs::write(&to, &bytes).and_then(|()| std::fs::write(&sum_file, got)) {
+        // (A virus scanner can still look at it. Refused all the same: the part stays for the next time.)
+        when_free(SHORT_WAIT, files::used_or_refused, || files::replace(&part, &to)).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::write(&sum_file, want) {
             // Half of it is of no use.
             let _ = std::fs::remove_file(&sum_file);
             let _ = std::fs::remove_file(&to);
@@ -1027,6 +1056,11 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
 
     /// This system's file of a release, then the other one's.
     const FILES: [&str; 2] = if cfg!(windows) { ["Sharecrab-Setup.exe", "sharecrab-0.5.0-linux-x86_64.tar.gz"] } else { ["sharecrab-0.5.0-linux-x86_64.tar.gz", "Sharecrab-Setup.exe"] };
@@ -1117,6 +1151,193 @@ mod tests {
         let tip = Found::NoRelease { newer_test: Some("0.1-beta3".into()) }.note();
         assert!(tip.contains("switch on"), "{tip}");
         assert!(!Found::NoRelease { newer_test: None }.note().contains("switch on"));
+    }
+
+    /// A server for one file of 200,000 bytes and its fingerprint. `answers` does what it likes with each question for
+    /// the file: it gets the place it is asked to begin at. Also gives those places.
+    fn file_server(answers: impl Fn(usize, &mut std::net::TcpStream, &[u8]) + Send + Sync + 'static) -> (Release, Vec<u8>, std::sync::Arc<crate::locks::Mutex<Vec<usize>>>) {
+        use std::io::{Read, Write};
+        let file: Vec<u8> = crate::install::SETUP_STARTS.iter().copied().chain((0u32..).map(|n| (n.wrapping_mul(n) >> 7) as u8)).take(200_000).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::sync::Arc::new(crate::locks::Mutex::new(Vec::new()));
+        let (body, places) = (file.clone(), asked.clone());
+        let answer = move |mut one: std::net::TcpStream| {
+            let mut text = [0; 2048];
+            let n = one.read(&mut text).unwrap_or(0);
+            let text = String::from_utf8_lossy(&text[..n]).to_ascii_lowercase();
+            if text.starts_with("get /sum") {
+                let _ = one.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}", sha256_hex(&body)).as_bytes());
+                return;
+            }
+            let from = text.split_once("range: bytes=").and_then(|(_, r)| r.split('-').next()?.parse().ok()).unwrap_or(0);
+            places.lock().unwrap().push(from);
+            if from >= body.len() {
+                let _ = one.write_all(b"HTTP/1.1 416 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            answers(from, &mut one, &body);
+        };
+        // (A question isn't kept waiting by the one before it.)
+        std::thread::spawn(move || std::thread::scope(|s| server.incoming().flatten().for_each(|one| _ = s.spawn(|| answer(one)))));
+        let release = Release { version: "9.0".into(), page: String::new(), setup: Some(format!("{at}/file")), checksum: Some(format!("{at}/sum")), notes: String::new(), prerelease: false, published: String::new() };
+        (release, file, asked)
+    }
+
+    /// The start of an answer with everything from this place on.
+    fn from_place(from: usize, all: usize) -> String {
+        let part = if from > 0 { format!("206 X\r\nContent-Range: bytes {from}-{}/{all}", all - 1) } else { "200 OK".into() };
+        format!("HTTP/1.1 {part}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", all - from)
+    }
+
+    /// Gives up after so long a silence.
+    fn waiting(silence: Duration) -> ureq::Agent {
+        ureq::Agent::config_builder().timeout_recv_response(Some(silence)).timeout_per_read(Some(silence)).build().new_agent()
+    }
+
+    fn new_folder() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Only a silence ends a download, not the time that all of it takes.
+    #[test]
+    fn a_slow_download_ends_well() {
+        use std::io::Write;
+        let limits = crate::cloud::agent().config().timeouts();
+        assert!(limits.global.is_none() && limits.per_call.is_none() && limits.recv_body.is_none(), "{limits:?}");
+        assert!(crate::cloud::agent().config().timeout_per_read().is_some());
+        let (release, file, asked) = file_server(|from, to, body| {
+            let _ = to.write_all(from_place(from, body.len()).as_bytes());
+            for piece in body[from..].chunks(4_000) {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = to.write_all(piece);
+            }
+        });
+        let (d, silence) = (new_folder(), Duration::from_secs(4));
+        let start = std::time::Instant::now();
+        let got = download_through(&waiting(silence), &release, &d).unwrap();
+        assert!(start.elapsed() > silence, "slower than the limit");
+        assert_eq!((std::fs::read(got).unwrap() == file, asked.lock().unwrap().clone()), (true, vec![0]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The connection breaks again and again: nothing is downloaded twice.
+    #[test]
+    fn a_download_goes_on_where_it_stopped() {
+        use std::io::Write;
+        let on = std::sync::atomic::AtomicBool::new(true);
+        let (release, file, asked) = file_server(move |from, to, body| {
+            if on.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = to.write_all(from_place(from, body.len()).as_bytes());
+                let _ = to.write_all(&body[from..body.len().min(from + 70_000)]);
+            }
+            // After the second time, one question gets no answer.
+            on.store(from != 70_000, std::sync::atomic::Ordering::SeqCst);
+        });
+        let d = new_folder();
+        assert!(std::fs::read(download(&release, &d).unwrap()).unwrap() == file);
+        assert_eq!(*asked.lock().unwrap(), [0, 70_000, 140_000, 140_000]);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "the setup and its fingerprint");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A server that says nothing more is given up on. What came stays, and the next try goes on from there.
+    #[test]
+    fn what_has_arrived_is_kept() {
+        use std::io::Write;
+        let silent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let is_silent = silent.clone();
+        let (release, file, asked) = file_server(move |from, to, body| {
+            let stops = is_silent.load(std::sync::atomic::Ordering::SeqCst);
+            let _ = to.write_all(from_place(from, body.len()).as_bytes());
+            let _ = to.write_all(&body[from..if stops { 90_000 } else { body.len() }]);
+            if stops {
+                // (Until the other side gives up.)
+                let _ = std::io::Read::read(to, &mut [0]);
+            }
+        });
+        let d = new_folder();
+        let get = || download_through(&waiting(Duration::from_secs(1)), &release, &d);
+        let part = d.join(part_file("9.0", &sha256_hex(&file)));
+        assert!(get().is_err());
+        assert_eq!((fetch::arrived(&part), pending_in(&d, "0.4.5")), (90_000, None), "half a file is no update");
+        drop_others(&d, Some("9.0"));
+        silent.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(std::fs::read(get().unwrap()).unwrap() == file);
+        assert_eq!(*asked.lock().unwrap(), [0, 90_000, 90_000, 90_000, 90_000]);
+        assert!(!part.exists());
+        // What isn't of this file is noticed, and all of it is fetched again.
+        for wrong in [vec![7; 50_000], vec![7; 200_000], vec![7; 300_000]] {
+            std::fs::remove_file(d.join(setup_file("9.0"))).unwrap();
+            std::fs::write(&part, wrong).unwrap();
+            assert!(std::fs::read(get().unwrap()).unwrap() == file);
+            assert_eq!(asked.lock().unwrap().last(), Some(&0));
+        }
+        // All of it had arrived, only the check was missing.
+        std::fs::rename(d.join(setup_file("9.0")), &part).unwrap();
+        assert!(std::fs::read(get().unwrap()).unwrap() == file);
+        assert_eq!(asked.lock().unwrap().last(), Some(&file.len()));
+        // The part of a version that isn't offered any more goes.
+        std::fs::write(&part, "a").unwrap();
+        drop_others(&d, Some("9.1"));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Neither another version's part, nor that of this version's file before it was made again.
+    #[test]
+    fn only_a_part_of_this_file_goes_on() {
+        use std::io::Write;
+        let (release, file, asked) = file_server(|from, to, body| {
+            let _ = to.write_all(from_place(from, body.len()).as_bytes()).and_then(|()| to.write_all(&body[from..]));
+        });
+        let d = new_folder();
+        for other in [part_file("8.9", &sha256_hex(&file)), part_file("9.0", &"0".repeat(64))] {
+            std::fs::write(d.join(other), &file[..50_000]).unwrap();
+        }
+        assert!(std::fs::read(download(&release, &d).unwrap()).unwrap() == file);
+        assert_eq!(*asked.lock().unwrap(), [0]);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "the setup and its fingerprint");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A whole file with another fingerprint leaves nothing, so the next try begins clean.
+    #[test]
+    fn a_wrong_file_leaves_nothing() {
+        use std::io::Write;
+        let (release, file, asked) = file_server(|from, to, body| {
+            let mut wrong = body.to_vec();
+            wrong[100_000] ^= 1;
+            let _ = to.write_all(from_place(from, body.len()).as_bytes()).and_then(|()| to.write_all(&wrong[from..]));
+        });
+        let d = new_folder();
+        for _ in 0..2 {
+            assert!(download(&release, &d).unwrap_err().contains("fingerprint"));
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        }
+        // Also when only the end of it came now: then all of it once more.
+        std::fs::write(d.join(part_file("9.0", &sha256_hex(&file))), &file[..50_000]).unwrap();
+        assert!(download(&release, &d).unwrap_err().contains("fingerprint"));
+        assert_eq!((std::fs::read_dir(&d).unwrap().count(), asked.lock().unwrap().clone()), (0, vec![0, 0, 50_000, 0]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The server always sends all of the file: what was there isn't put before it.
+    #[test]
+    fn a_server_that_only_sends_whole_files() {
+        use std::io::Write;
+        let sent = std::sync::atomic::AtomicUsize::new(0);
+        let (release, file, asked) = file_server(move |_, to, body| {
+            // The first two times it breaks off, the second time earlier.
+            let until = [90_000, 70_000, body.len()][sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(2)];
+            let _ = to.write_all(from_place(0, body.len()).as_bytes()).and_then(|()| to.write_all(&body[..until]));
+        });
+        let d = new_folder();
+        assert!(std::fs::read(download(&release, &d).unwrap()).unwrap() == file);
+        assert_eq!(*asked.lock().unwrap(), [0, 90_000, 70_000]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The project's own repository answers without an error (it had only test versions when

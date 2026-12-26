@@ -142,17 +142,19 @@ type Leads = fn(&ureq::http::Response<ureq::Body>, &str) -> Result<Option<url::U
 /// (The library's own way ends the program when the connection breaks in the middle of such an answer, and sends
 /// every header on to another server.)
 fn follow(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], leads: Leads) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-    let (mut at, mut headers) = (url.trim().to_string(), headers);
+    let (mut at, mut same_server) = (url.trim().to_string(), true);
     for _ in 0..10 {
         let mut request = agent.get(&at).config().max_redirects(0).max_redirects_will_error(false).build();
-        let named = headers.iter().any(|h| h.0.eq_ignore_ascii_case("user-agent"));
-        for (k, v) in headers.iter().chain((!named).then_some(&("User-Agent", "Sharecrab"))) {
+        // (Another server gets nothing but which part of a file is wanted.)
+        let headers = headers.iter().filter(|h| same_server || h.0.eq_ignore_ascii_case("range"));
+        let named = headers.clone().any(|h| h.0.eq_ignore_ascii_case("user-agent"));
+        for (k, v) in headers.chain((!named).then_some(&("User-Agent", "Sharecrab"))) {
             request = request.header(*k, *v);
         }
         let answer = request.call()?;
         let Some(to) = leads(&answer, &at)? else { return Ok(answer) };
         if to.origin() != url::Url::parse(&at).map_err(|_| ureq::Error::RedirectFailed)?.origin() {
-            headers = &[];
+            same_server = false;
         }
         at = to.into();
     }
@@ -503,6 +505,12 @@ pub mod tests {
         assert_eq!(get(agent(), &at, &[("key", "abc")]).unwrap().body_mut().read_to_string().unwrap(), "ok");
         let asked = asked.join().unwrap();
         assert!(asked[1].starts_with("get /b?c=1 ") && asked[1].contains("key: abc"), "{asked:?}");
+        // Another server learns which part of the file is wanted, and nothing else.
+        let (other, asked) = answers(vec![DONE.into()]);
+        let (at, _) = answers(vec![format!("HTTP/1.1 302 X\r\nLocation: {other}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")]);
+        assert_eq!(get(agent(), &at, &[("key", "abc"), ("Range", "bytes=5-")]).unwrap().status(), 200);
+        let asked = asked.join().unwrap();
+        assert!(asked[0].contains("range: bytes=5-") && !asked[0].contains("abc"), "{asked:?}");
     }
 
     /// Every kind of it, an address without its server, several after each other, and one that never ends.

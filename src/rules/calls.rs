@@ -113,6 +113,7 @@ const RULES: &[Rule] = &[
             ("crates/system/src/linux/kwin.rs", 1, "a script that is removed at once"),
             ("crates/system/src/linux/trash.rs", 1, "opens a file to move it"),
             ("extras.rs", 2, "working files for an upload"),
+            ("fetch.rs", 1, "a part of a download, which goes on in it"),
             ("gifrec.rs", 4, "a working file, and recordings, whose half ones are removed"),
             ("gifrec/room.rs", 1, "ends a GIF after its last whole picture"),
             ("imgtools.rs", 1, "`make_beside` itself: under another name first"),
@@ -142,7 +143,7 @@ const RULES: &[Rule] = &[
             ("ui/lifecycle.rs", 3, "pictures of the pages for tests"),
             ("ui/pages/compare_page.rs", 1, ONLY_TRIED),
             ("ui/pages/destinations.rs", 1, "a working file, which is uploaded as a test"),
-            ("updates.rs", 4, "a download that counts only with its checksum, and notes that can be made again"),
+            ("updates.rs", 3, "the checksum of a download, which counts only with it, and notes that can be made again"),
         ],
         wrong: &[
             "fn a() { std::fs::write(&to, bytes); }",
@@ -370,7 +371,7 @@ const RULES: &[Rule] = &[
         known: &[
             ("analyze.rs", 1, "an answer that can take minutes: it has its own limits, and follows no redirect"),
             ("cloud.rs", 1, "this is the one way itself"),
-            ("updates.rs", 2, "the check for updates and its download with limits of their own, sent through `cloud::get`"),
+            ("updates.rs", 1, "the check for updates, which has to be quick, sent through `cloud::get`"),
         ],
         wrong: &["fn a() { ureq::get(url).call(); }", "use ureq::post; fn a() { post(url); }", "use ureq::{self as web}; fn a() { web::put(url); }", "use ureq::Agent; fn a() { Agent::new_with_defaults(); }", "fn a() { ureq\n    ::get(url); }"],
         right: &["fn a() { crate::cloud::get(agent, url, &[]); map.get(key); }"],

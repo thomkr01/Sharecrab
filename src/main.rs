@@ -93,6 +93,7 @@ mod release_check {
 use install::associations;
 mod extras;
 mod faults;
+mod fetch;
 mod folders;
 mod frames;
 mod frozen;
@@ -163,6 +164,7 @@ mod stats;
 mod stats_filter;
 mod stepnumbers;
 mod style;
+mod sums;
 mod sys;
 mod sharex_import;
 mod takeover;
