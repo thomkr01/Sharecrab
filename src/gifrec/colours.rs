@@ -288,7 +288,10 @@ pub(super) struct Mapper {
     exact: std::collections::HashMap<u32, u8>,
 }
 
-/// Answers kept for one thread: colour → (index, second index, how many of 64 places get the second).
+/// So many bits of answers: 1 MB for each thread while a GIF is written.
+const KEPT: u32 = 17;
+
+/// Answers kept for one thread and one palette: colour → (index, second index, how many of 64 places get the second).
 pub(super) struct Cache(Vec<(u32, u8, u8, u8)>);
 
 impl Mapper {
@@ -299,13 +302,13 @@ impl Mapper {
     }
 
     pub(super) fn cache(&self) -> Cache {
-        Cache(vec![(u32::MAX, 0, 0, 0); 1 << 15])
+        Cache(vec![(u32::MAX, 0, 0, 0); 1 << KEPT])
     }
 
     #[inline]
     pub(super) fn pick(&self, cache: &mut Cache, c: [u8; 3], x: usize, y: usize) -> u8 {
         let key = u32::from_le_bytes([c[0], c[1], c[2], 0]);
-        let slot = &mut cache.0[(key.wrapping_mul(0x9E37_79B1) >> 17) as usize];
+        let slot = &mut cache.0[(key.wrapping_mul(0x9E37_79B1) >> (32 - KEPT)) as usize];
         if slot.0 != key {
             let (a, b, t) = self.mix(c, key);
             *slot = (key, a, b, t);
@@ -319,32 +322,52 @@ impl Mapper {
         if let Some(i) = self.exact.get(&key) {
             return (*i, *i, 0);
         }
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.mix_avx2(c) };
+        }
+        self.mix_any(c)
+    }
+
+    /// The same code, built for processors that do eight numbers at a time.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn mix_avx2(&self, c: [u8; 3]) -> (u8, u8, u8) {
+        self.mix_any(c)
+    }
+
+    #[inline(always)]
+    fn mix_any(&self, c: [u8; 3]) -> (u8, u8, u8) {
         let p = space(c.map(|v| v as f32));
         let (a, best) = self.near.find(p);
         // Less than about two steps of a channel away: no need.
         if !self.dither || best < 6e-5 {
             return (a as u8, a as u8, 0);
         }
-        let n = &self.near;
-        let o = [n.x[a], n.y[a], n.z[a]];
+        let n = self.near.x.len().min(256);
+        let (x, y, z) = (&self.near.x[..n], &self.near.y[..n], &self.near.z[..n]);
+        let o = [x[a], y[a], z[a]];
         let e = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
-        let (mut pick, mut share, mut cost) = (a, 0f32, best);
-        for i in 0..n.x.len() {
-            let d = [n.x[i] - o[0], n.y[i] - o[1], n.z[i] - o[2]];
+        // (All of them without a branch, and the best one after that: then several are done at once.)
+        let (mut shares, mut costs) = ([0f32; 256], [f32::MAX; 256]);
+        let (shares, costs) = (&mut shares[..n], &mut costs[..n]);
+        let price = self.cost;
+        for i in 0..n {
+            let d = [x[i] - o[0], y[i] - o[1], z[i] - o[2]];
             let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            if dd <= 0.0 {
-                continue;
-            }
-            let t = ((e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / dd).clamp(0.0, 0.5);
-            if t <= 0.0 {
-                continue;
-            }
-            let left = (e[0] - t * d[0]).powi(2) + (e[1] - t * d[1]).powi(2) + (e[2] - t * d[2]).powi(2);
-            let k = left + self.cost * t * (1.0 - t) * dd;
-            if k < cost {
-                (pick, share, cost) = (i, t, k);
-            }
+            // (Not a number for the colour itself, which then costs too much.)
+            let t = (e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / dd;
+            let t = if t > 0.5 { 0.5 } else { t };
+            let left = [e[0] - t * d[0], e[1] - t * d[1], e[2] - t * d[2]];
+            let k = left[0] * left[0] + left[1] * left[1] + left[2] * left[2] + price * t * (1.0 - t) * dd;
+            shares[i] = t;
+            costs[i] = if t > 0.0 && dd > 0.0 { k } else { f32::MAX };
         }
-        (a as u8, pick as u8, (share * 64.0).round() as u8)
+        let least = costs.iter().fold(best, |a, b| if *b < a { *b } else { a });
+        match costs.iter().position(|k| *k == least && least < best) {
+            Some(pick) => (a as u8, pick as u8, (shares[pick] * 64.0).round() as u8),
+            None => (a as u8, a as u8, 0),
+        }
     }
 }

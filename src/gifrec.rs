@@ -641,26 +641,44 @@ impl GifRecorder {
         // The recording's pictures (B,G,R) and what the GIF shows (a colour, or NOTHING).
         let mut picture = vec![0u8; self.w * self.h * 3];
         let mut shown = vec![NOTHING; self.w * self.h];
-        let cs = |t: i64| (t + 50_000) / 100_000;
+        let lasting = self.lasting(end);
+        // A picture that is left out: what changed in it waits for the next one.
+        let mut waiting: Option<(Rect, Vec<u8>)> = None;
+        let mut written = 0;
+        // The picture before is taken away when its time is over.
+        let mut goes = self.frames[0].cleared;
+        // What each thread found out about the colours of palette `known_of`.
+        let (mut known, mut known_of) = (Vec::new(), 0);
         let mut batch: Vec<(gif::Frame<'static>, Option<Vec<u8>>)> = Vec::new();
         for (i, m) in self.frames.iter().enumerate() {
             self.goes_on(i)?;
             let mut packed = vec![0u8; m.len as usize];
             src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
-            let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
-            let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
+            let delta = lz4_flex::block::decompress(&packed, (m.rect.w * m.rect.h) as usize * 3).map_err(|e| e.to_string())?;
+            let (mut rect, delta) = match waiting.take() {
+                Some(before) => both_changes(before, (m.rect, delta)),
+                None => (m.rect, delta),
+            };
+            let Some(mut lasts) = lasting[i] else {
+                waiting = Some((rect, delta));
+                continue;
+            };
+            // (Those that are left out after this one count for it too.)
+            let next = lasting[i + 1..].iter().position(Option::is_some).map_or(i, |n| i + 1 + n);
+            let cleared = |from: usize, to: usize| self.frames[from..=to].iter().any(|m| m.cleared);
+            let (rw, rh) = (rect.w as usize, rect.h as usize);
             let which = of_scene[m.scene];
             let map = &mappers[which];
             let clear = (palettes[which].len().min(COLOURS)) as u8;
             let mut idx = vec![0u8; rw * rh];
             let mut idx_clear = vec![0u8; rw * rh];
-            let whole = i == 0;
-            if m.cleared {
+            let whole = written == 0;
+            if goes {
                 shown.fill(NOTHING);
             }
             // Rows are independent: spread them over the processor's cores when there's much to do.
             let rows_per = if rw * rh < 60_000 { rh } else { rh.div_ceil(cores) }.max(1);
-            let (x0, y0, w) = (m.rect.x as usize, m.rect.y as usize, self.w);
+            let (x0, y0, w) = (rect.x as usize, rect.y as usize, self.w);
             let all_same = std::sync::atomic::AtomicBool::new(true);
             {
                 let pic_rows = &mut picture[y0 * w * 3..(y0 + rh) * w * 3];
@@ -673,8 +691,12 @@ impl GifRecorder {
                     dx > 0.0 && dy > 0.0 && dx.hypot(dy) > round
                 };
                 let hole = |x: usize, y: usize| m.holes.as_ref().is_some_and(|h| h[(y * w + x) / 8] >> ((y * w + x) % 8) & 1 != 0);
-                let work = |k: usize, pic: &mut [u8], shown: &mut [u32], idx: &mut [u8], idx_clear: &mut [u8]| {
-                    let mut cache = map.cache();
+                if known_of != which {
+                    known.clear();
+                    known_of = which;
+                }
+                known.resize_with(rh.div_ceil(rows_per).max(known.len()), || map.cache());
+                let work = |k: usize, cache: &mut colours::Cache, pic: &mut [u8], shown: &mut [u32], idx: &mut [u8], idx_clear: &mut [u8]| {
                     let mut same = true;
                     for y in 0..idx.len() / rw {
                         let delta = &delta[(k * rows_per + y) * rw * 3..][..rw * 3];
@@ -693,7 +715,7 @@ impl GifRecorder {
                                 (idx[x], idx_clear[x]) = (clear, clear);
                                 continue;
                             }
-                            let n = map.pick(&mut cache, [p[2], p[1], p[0]], x0 + x, py);
+                            let n = map.pick(cache, [p[2], p[1], p[0]], x0 + x, py);
                             let colour = map.rgb[n as usize];
                             idx[x] = n;
                             if !changed && colour != shown[x] {
@@ -713,27 +735,25 @@ impl GifRecorder {
                     }
                 };
                 if rows_per >= rh {
-                    work(0, pic_rows, shown_rows, &mut idx, &mut idx_clear);
+                    work(0, &mut known[0], pic_rows, shown_rows, &mut idx, &mut idx_clear);
                 } else {
                     std::thread::scope(|s| {
                         let parts = pic_rows
                             .chunks_mut(rows_per * w * 3)
                             .zip(shown_rows.chunks_mut(rows_per * w))
                             .zip(idx.chunks_mut(rows_per * rw).zip(idx_clear.chunks_mut(rows_per * rw)));
-                        for (k, ((p, sh), (a, b))) in parts.enumerate() {
+                        for ((k, cache), ((p, sh), (a, b))) in known.iter_mut().enumerate().zip(parts) {
                             let work = &work;
-                            s.spawn(move || work(k, p, sh, a, b));
+                            s.spawn(move || work(k, cache, p, sh, a, b));
                         }
                     });
                 }
             }
-            let until = self.frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
             // Writing unchanged pixels again (when that gives exactly the same picture) sometimes
             // compresses better than leaving them out: both are tried, the smaller one is kept.
             let mut other = (!whole && all_same.into_inner()).then_some(idx);
-            let mut rect = m.rect;
             // The next one has see-through pixels where this one is seen: after its time all of the picture goes.
-            let goes = self.frames.get(i + 1).is_some_and(|n| n.cleared);
+            goes = next > i && cleared(i + 1, next);
             if goes {
                 idx_clear = placed(&idx_clear, rect, self.whole(), clear);
                 other = other.map(|o| placed(&o, rect, self.whole(), clear));
@@ -748,9 +768,6 @@ impl GifRecorder {
                 palette: (which != 0).then(|| table(&palettes[which])),
                 ..Default::default()
             };
-            // GIF delays are in hundredths of a second: both ends are rounded on the
-            // recording's own clock, so the GIF keeps its real length.
-            let mut lasts = (cs(until) - cs(m.time)).max(2);
             let mut pixels = (idx_clear, other);
             loop {
                 // A picture stands for at most 655 s: a longer one goes on with one that changes nothing.
@@ -764,18 +781,53 @@ impl GifRecorder {
                     break;
                 }
             }
+            written += 1;
             if batch.len() >= cores {
                 write_batch(&mut enc, &mut batch)?;
                 let file = enc.get_mut();
                 file.flush().map_err(|e| e.to_string())?;
-                *safe = (i as u64 + 1, file.get_mut().file.stream_position().map_err(|e| e.to_string())?);
+                *safe = (written, file.get_mut().file.stream_position().map_err(|e| e.to_string())?);
             }
         }
         write_batch(&mut enc, &mut batch)?;
         let mut file = enc.into_inner().map_err(|e| e.to_string())?;
         file.flush().map_err(|e| e.to_string())?;
-        Ok(self.frames.len() as u64)
+        Ok(written)
     }
+
+    /// How long the GIF shows each picture, in hundredths of a second. Programs play a time below two of them
+    /// far too slowly, so a picture that has less borrows from the next one. One that nothing is left for is
+    /// left out (None): the GIF keeps the recording's own clock, never more than a hundredth behind.
+    fn lasting(&self, end: i64) -> Vec<Option<i64>> {
+        const LEAST: i64 = 2;
+        let cs = |t: i64| (t + 50_000) / 100_000;
+        let mut at = self.frames.first().map_or(0, |m| cs(m.time));
+        let next = self.frames.iter().skip(1).map(|m| Some(m.time)).chain([None]);
+        let lasts = |(m, next): (&Meta, Option<i64>)| {
+            let left = cs(next.unwrap_or(end.max(m.time + LEAST * 100_000))) - at;
+            // (The last one always stays.)
+            (left > 0 || next.is_none()).then(|| {
+                let lasts = left.max(LEAST);
+                at += lasts;
+                lasts
+            })
+        };
+        self.frames.iter().zip(next).map(lasts).collect()
+    }
+}
+
+/// What changed in two pictures, one after the other, as one change.
+fn both_changes((a, first): (Rect, Vec<u8>), (b, second): (Rect, Vec<u8>)) -> (Rect, Vec<u8>) {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let all = Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y };
+    let mut both = vec![0u8; (all.w * all.h) as usize * 3];
+    for (part, change) in [(a, first), (b, second)] {
+        for (row, from) in change.chunks_exact(part.w as usize * 3).enumerate() {
+            let at = ((part.y - y) as usize + row) * all.w as usize + (part.x - x) as usize;
+            both[at * 3..][..from.len()].iter_mut().zip(from).for_each(|(to, v)| *to ^= v);
+        }
+    }
+    (all, both)
 }
 
 impl Drop for GifRecorder {
@@ -897,6 +949,31 @@ mod tests {
 
     fn noise(x: u32, y: u32, s: u32) -> u8 {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
+    }
+
+    /// 60 and 100 pictures a second are more than a GIF can show: some are left out, and it's as long as the
+    /// recording. Every picture comes at its time, and the last one is there.
+    #[test]
+    fn a_quick_recording_keeps_its_speed() {
+        for fps in [10u32, 25, 30, 50, 60, 75, 100] {
+            // (A square that moves, so that each picture changes in another place.)
+            let picture = |i: u32| -> Vec<u8> { (0..64 * 40).flat_map(|p| { let (x, y) = (p % 64, p / 64); [if x / 4 == i % 16 && y > 9 { 255 } else { 40 }, (i / 2) as u8, 90, 255] }).collect() };
+            let pictures: Vec<Vec<u8>> = (0..fps * 2).map(picture).collect();
+            let shown = play(&record(&pictures, 64, 40, fps));
+            let long: u32 = shown.iter().map(|(_, cs)| cs).sum();
+            // (The last one stays for 2 hundredths too, however late it comes.)
+            assert!(long.abs_diff(200) <= 2, "{fps}: {long}");
+            assert!(shown.iter().all(|(_, cs)| *cs >= 2));
+            assert!((2 * fps.min(50)..=2 * fps.min(50) + u32::from(fps > 50)).contains(&(shown.len() as u32)), "{fps}: {}", shown.len());
+            let which = |p: &[u8]| pictures.iter().position(|q| q.chunks(4).zip(p.chunks(4)).all(|(q, p)| [q[2], q[1], q[0]] == p[..3])).unwrap() as f32;
+            let mut at = 0;
+            for (p, cs) in &shown {
+                let late = at as f32 / 100.0 - which(p) / fps as f32;
+                assert!((-0.011..0.021).contains(&late), "{fps}: {late} at {at}");
+                at += cs;
+            }
+            assert_eq!(which(&shown.last().unwrap().0) as u32, fps * 2 - 1);
+        }
     }
 
     /// A picture that stands longer than a GIF can say of one, here for half an hour, keeps its time.
