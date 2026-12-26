@@ -415,18 +415,28 @@ const STEP_REACH: f32 = 0.75;
 /// How round the background of a text is, as a share of its size: as a label in the window.
 const BACK_ROUND: f32 = ROUND_SMALL / BODY;
 
-/// Lighter than this (0 black, 1 white), letters are read better on dark. White is then at least three times as
-/// light as those on it, as large letters need.
+/// Lighter than this (0 black, 1 white), a colour goes with dark. White is then at least three times as light as
+/// those that go with it, as large letters need.
 const LIGHT: f32 = 0.3;
 
 /// What letters of this colour are easy to read on.
 pub(super) fn back_color(letters: Color32) -> Color32 {
+    if goes_with_dark(letters) { LABEL_BACK } else { Color32::WHITE }
+}
+
+/// The digits on a step of this colour.
+pub(super) fn step_text_color(step: Color32) -> Color32 {
+    if goes_with_dark(step) { Color32::BLACK } else { Color32::WHITE }
+}
+
+/// Whether this colour is easier to read together with a dark one than with white.
+fn goes_with_dark(c: Color32) -> bool {
     let light = |c: u8| {
         let c = c as f32 / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
-    let [r, g, b, _] = letters.to_srgba_unmultiplied();
-    if 0.2126 * light(r) + 0.7152 * light(g) + 0.0722 * light(b) > LIGHT { LABEL_BACK } else { Color32::WHITE }
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
+    0.2126 * light(r) + 0.7152 * light(g) + 0.0722 * light(b) > LIGHT
 }
 
 /// The edge of a box with round corners, turned about its middle.
@@ -558,9 +568,4 @@ pub fn arrow_parts(pts: &[Pos2], width: f32) -> (Vec<Pos2>, [Pos2; 3]) {
 fn highlight_color(c: Color32) -> Color32 {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(r, g, b, (90 * a as u32 / 255) as u8)
-}
-
-fn step_text_color(c: Color32) -> Color32 {
-    let lum = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
-    if lum > 160.0 { Color32::BLACK } else { Color32::WHITE }
 }

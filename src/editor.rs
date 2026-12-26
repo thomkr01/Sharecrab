@@ -2465,17 +2465,21 @@ mod tests {
         assert!(on(&sign).bounds().contains_rect(sign.bounds()));
     }
 
-    /// White on white, yellow on white: every colour can be read on what is put behind it, as large letters need it.
+    /// White on white, yellow on white: letters of every colour can be read on what is put behind them, and the
+    /// digits on a step of every colour, as large letters need it.
     #[test]
-    fn every_colour_is_read_on_its_background() {
+    fn every_colour_is_read_with_its_other() {
         let light = |c: Color32| {
             let part = |c: u8| if c <= 10 { c as f32 / 255.0 / 12.92 } else { ((c as f32 / 255.0 + 0.055) / 1.055).powf(2.4) };
             0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b()) + 0.05
         };
         let grays = (0..=255).map(Color32::from_gray);
-        for c in COLORS.into_iter().chain(grays) {
-            let (a, b) = (light(c), light(back_color(c)));
-            assert!(a.max(b) / a.min(b) >= 3.0, "{c:?} on {:?}", back_color(c));
+        let mixed = (0..18 * 18 * 18).map(|i| Color32::from_rgb((i % 18 * 15) as u8, (i / 18 % 18 * 15) as u8, (i / 324 * 15) as u8));
+        for c in COLORS.into_iter().chain(grays).chain(mixed) {
+            for other in [back_color(c), step_text_color(c)] {
+                let (a, b) = (light(c), light(other));
+                assert!(a.max(b) / a.min(b) >= 3.0, "{c:?} with {other:?}");
+            }
         }
     }
 
