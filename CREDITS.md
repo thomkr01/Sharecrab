@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (607)
+## Libraries (615)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -27,6 +27,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [anyhow](https://github.com/dtolnay/anyhow) | 1.0.105 | MIT OR Apache-2.0 | The authors of anyhow |
 | [arboard](https://github.com/1Password/arboard) | 3.7.0 | MIT OR Apache-2.0 | Copyright (c) 2022 The Arboard contributors |
 | [arc-swap](https://github.com/vorner/arc-swap) | 1.9.5 | MIT OR Apache-2.0 | Copyright (c) 2017 arc-swap developers |
+| [array-init](https://github.com/Manishearth/array-init/) | 2.1.0 | MIT OR Apache-2.0 | Copyright (c) 2017-2020 The array-init developers |
 | [arrayref](https://github.com/droundy/arrayref) | 0.3.9 | BSD-2-Clause | Copyright (c) 2015 David Roundy |
 | [arrayvec](https://github.com/bluss/arrayvec) | 0.7.8 | MIT OR Apache-2.0 | Copyright (c) Ulrik Sverdrup "bluss" 2015-2023 |
 | [as-raw-xcb-connection](https://github.com/psychon/as-raw-xcb-connection) | 1.0.1 | MIT OR Apache-2.0 | Copyright (c) 2019 as-raw-xcb-connection Contributers |
@@ -201,9 +202,11 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [hashlink](https://github.com/djc/hashlink) | 0.12.2 | MIT OR Apache-2.0 | The authors of hashlink |
 | [heapless](https://github.com/rust-embedded/heapless) | 0.9.4 | MIT OR Apache-2.0 | Copyright (c) 2017 Jorge Aparicio |
 | [heck](https://github.com/withoutboats/heck) | 0.5.0 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
-| [heifer](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
-| [heifer-hevc-dec](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
-| [heifer-isobmff](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer](https://github.com/HarpeLm/Heifer) | 1.10.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-av1-dec](https://github.com/HarpeLm/Heifer) | 1.10.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-core](https://github.com/HarpeLm/Heifer) | 1.0.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-hevc-dec](https://github.com/HarpeLm/Heifer) | 1.10.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-isobmff](https://github.com/HarpeLm/Heifer) | 1.10.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
 | [hex](https://github.com/KokaKiwi/rust-hex) | 0.4.3 | MIT OR Apache-2.0 | Copyright (c) 2013-2014 The Rust Project Developers; Copyright (c) 2015-2020 The rust-hex Developers |
 | [hkdf](https://github.com/RustCrypto/KDFs) | 0.13.0 | MIT OR Apache-2.0 | Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers |
 | [hmac](https://github.com/RustCrypto/MACs) | 0.13.0 | MIT OR Apache-2.0 | Copyright (c) 2017 Artyom Pavlov |
@@ -241,6 +244,10 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | 0.7.1 | (MIT OR Apache-2.0) AND IJG | Copyright (c) 2021 Volker Ströbel |
+| [jxl](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
+| [jxl_macros](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
+| [jxl_simd](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
+| [jxl_transforms](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
 | [kamadak-exif](https://github.com/kamadak/exif-rs) | 0.6.2 | BSD-2-Clause | Copyright (c) 2016-2023 KAMADA Ken'ichi |
 | [khronos-egl](https://github.com/timothee-haudebourg/khronos-egl) | 6.0.0 | MIT OR Apache-2.0 | The authors of khronos-egl |
 | [ksni](https://github.com/iovxw/ksni) | 0.3.9 | Unlicense | The authors of ksni |
@@ -300,6 +307,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [num-bigint](https://github.com/rust-num/num-bigint) | 0.4.8 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num-bigint-dig](https://github.com/dignifiedquire/num-bigint) | 0.9.1 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num-complex](https://github.com/rust-num/num-complex) | 0.4.6 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
+| [num-derive](https://github.com/rust-num/num-derive) | 0.4.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num-integer](https://github.com/rust-num/num-integer) | 0.1.47 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num-iter](https://github.com/rust-num/num-iter) | 0.1.46 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num-rational](https://github.com/rust-num/num-rational) | 0.4.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |

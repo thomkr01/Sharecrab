@@ -265,6 +265,8 @@ pub fn of_link(link: &str, content_type: &str) -> (String, String) {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/jxl" => "jxl",
         "image/heic" | "image/heif" => "heic",
         "video/mp4" => "mp4",
         "text/plain" => "txt",

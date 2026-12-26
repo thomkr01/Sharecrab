@@ -294,7 +294,7 @@ struct Picture {
 
 impl Picture {
     fn open(path: &Path) -> Result<Picture, String> {
-        if crate::imgtools::is_photo(path) {
+        if crate::ownreaders::kind(path).is_some() {
             return crate::imgtools::open(path).map(|i| Picture::from(i.into()));
         }
         Ok(Picture::from(decoded(path)?))

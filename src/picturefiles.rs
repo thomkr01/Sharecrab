@@ -1,6 +1,7 @@
 //! Reads picture files, for the window and for others that need the pixels.
 
-use crate::imgtools::{is_photo, on_screen, photo, profile, read, LIMIT};
+use crate::colours::{on_screen, profile, LIMIT};
+use crate::imgtools::read;
 use gpui::RenderImage;
 use image::{AnimationDecoder, Frame};
 use moxcms::ColorProfile;
@@ -40,8 +41,8 @@ fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
             .map(BufReader::new)
             .map_err(|e| e.to_string())
     };
-    if is_photo(path) {
-        return Ok(vec![Frame::new(photo(path)?)]);
+    if let Some(kind) = crate::ownreaders::kind(path) {
+        return kind.frames(path, most);
     }
     match crate::plaintext::extension(path).as_str() {
         "svg" => {

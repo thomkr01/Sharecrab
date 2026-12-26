@@ -43,8 +43,11 @@ down before you save, your cuts come back when you open the video again.
 
 ## File types
 
-**Pictures:** JPEG, PNG, APNG, GIF, WebP, BMP, TIFF, ICO, SVG, TGA, PNM, QOI, OpenEXR, HDR, DDS and farbfeld. Sharecrab
-does not load other files that an SVG names. Very large pictures and animations have memory limits.
+**Pictures:** JPEG, PNG, APNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF, ICO, SVG, TGA, PNM, QOI, OpenEXR, HDR, DDS and
+farbfeld. Sharecrab does not load other files that an SVG names. Very large pictures and animations have memory limits.
+
+**AVIF and JPEG XL:** Sharecrab opens these pictures, but does not write them. The editor saves an edited one as a new
+picture. A tool saves the result as JPEG, or as PNG if a part of the picture is transparent.
 
 **iPhone photos (HEIC):** on Windows, you need two parts from the Microsoft Store. **HEIF Image Extension** is free.
 **HEVC Video Extensions** costs about one dollar. Sharecrab tells you which one is missing. The converter saves these photos as PNG, JPEG,

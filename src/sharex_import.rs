@@ -46,7 +46,7 @@ pub struct Location {
     pub bytes: u64,
 }
 
-const MEDIA: [&str; 10] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "webm", "mkv", "tif"];
+const MEDIA: [&str; 12] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "avif", "jxl", "mp4", "webm", "mkv", "tif"];
 
 fn is_media(p: &Path) -> bool {
     p.extension()

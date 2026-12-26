@@ -1,15 +1,15 @@
 //! iPhone photos (HEIC). The system reads them where it can. Where it can't, Sharecrab does it itself
 //! when it was built with `--features heic`: the format is patented, so a build can leave that out.
 
+use crate::ownreaders::heif;
 use image::DynamicImage;
 use moxcms::ColorProfile;
 use std::path::Path;
 
 /// Whether a file that starts like this is such a photo, whatever its name says.
 pub fn is_photo(start: &[u8]) -> bool {
-    let kinds = start.get(..8).filter(|s| s[4..] == *b"ftyp").map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize);
     // (The first is the main one. AVIF files can start with the same general kinds.)
-    let mut kinds = kinds.and_then(|len| start.get(8..len.min(start.len()))).unwrap_or_default().chunks_exact(4);
+    let mut kinds = heif::brands(start);
     match kinds.next() {
         Some(b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx") => true,
         Some(b"mif1" | b"msf1") => !kinds.any(|k| k == b"avif" || k == b"avis"),
@@ -29,11 +29,12 @@ pub fn read(path: &Path, most: u64) -> Result<(DynamicImage, Option<ColorProfile
 
 #[cfg(feature = "heic")]
 mod own {
+    use crate::ownreaders::heif;
     use heifer::{HeifFile, Options, Region};
     use heifer_hevc_dec::{nal::NalUnit, params::ParameterSets};
-    use heifer_isobmff::boxes::{ColorInfo, Property};
+    use heifer_isobmff::boxes::Property;
     use image::{DynamicImage, Rgb32FImage, RgbaImage};
-    use moxcms::{CicpColorPrimaries, CicpProfile, ColorProfile, MatrixCoefficients, TransferCharacteristics};
+    use moxcms::{ColorProfile, TransferCharacteristics};
     use std::io::Read;
     use std::path::Path;
 
@@ -55,11 +56,13 @@ mod own {
             return Err("Image exceeds the decoded size limit".into());
         }
         let parts = HeifFile::parse(file).map_err(|e| format!("This photo is damaged ({e})"))?;
-        if !tiles_fit(&parts) {
+        if !heif::tiles_fit(&parts) {
             return Err("This photo is damaged (its tiles don't fit)".into());
         }
         let profile = parts.icc_profile(parts.primary_id).ok().flatten().and_then(|c| ColorProfile::new_from_slice(c).ok());
-        let (primaries, light) = said_colours(&parts, profile.is_none()).unwrap_or((1, false));
+        // (A photo without a profile can say it only inside the packed picture.)
+        let packed = profile.is_none();
+        let (primaries, light) = heif::said_colours(&parts, |parts, id| if packed { in_the_picture(parts, id) } else { None }).map_or((1, false), |(primaries, curve)| (primaries, [16, 18].contains(&curve)));
         // (In one piece, an HDR photo takes twice the room while it's read.)
         let tiles = tile_rows(&parts, &about);
         // (Light values take three times the room. Above 33 megapixels an HDR photo is read as any other.)
@@ -75,23 +78,12 @@ mod own {
         } else {
             // (The curve is taken as the screen's, as everywhere: the one that some phones name is a
             // video's, and would make the photo pale.)
-            let colours = profile.or_else(|| [9, 11, 12].contains(&primaries).then(|| in_primaries(primaries, TransferCharacteristics::Srgb)));
+            let colours = profile.or_else(|| [9, 11, 12].contains(&primaries).then(|| heif::in_primaries(primaries, TransferCharacteristics::Srgb)));
             (heifer::decode_rgba8(file, &how), colours)
         };
         let got = got.map_err(not_read)?;
         let img = RgbaImage::from_raw(got.width, got.height, got.data).ok_or("This photo is damaged")?;
         Ok((img.into(), colours))
-    }
-
-    /// Whether each tile of a photo is needed for its size. Without this, a small file that names a
-    /// great many tiles makes the reader ask for gigabytes.
-    fn tiles_fit(parts: &HeifFile) -> bool {
-        parts.items.iter().filter(|i| i.item_type.0 == *b"grid").all(|i| {
-            let tile = parts.referenced_items(i.id, b"dimg").first().and_then(|t| parts.image_size(*t).ok()?);
-            let (Ok(grid), Some((w, h))) = (parts.grid(i.id), tile) else { return false };
-            let needed = |tiles: u16, tile: u32, all: u32| (tiles as u64).saturating_sub(1) * (tile as u64) < all as u64;
-            needed(grid.columns, w, grid.output_width) && needed(grid.rows, h, grid.output_height)
-        })
     }
 
     /// So many pixels of an HDR photo are read at once.
@@ -118,7 +110,7 @@ mod own {
 
     /// An HDR photo's light in the screen's red, green and blue, read in strips of so many rows.
     pub fn light_values(file: &[u8], (w, h): (u32, u32), strip: u32, primaries: u16, most: u64) -> Result<Rgb32FImage, heifer::Error> {
-        let to_screen = in_primaries(primaries, TransferCharacteristics::Linear).transform_matrix(&ColorProfile::new_srgb()).v.map(|row| row.map(|v| v as f32));
+        let to_screen = heif::in_primaries(primaries, TransferCharacteristics::Linear).transform_matrix(&ColorProfile::new_srgb()).v.map(|row| row.map(|v| v as f32));
         let how = Options::new().with_max_pixels(most);
         let mut light = Vec::new();
         for y in (0..h).step_by(strip as usize) {
@@ -137,25 +129,6 @@ mod own {
         Rgb32FImage::from_raw(w, h, light).ok_or(heifer::Error::Invalid("its size is wrong"))
     }
 
-    /// Which red, green and blue a photo says it's in, and whether it's an HDR photo (PQ or HLG). A
-    /// photo of many tiles can say it in the first one, and a photo without a profile (`packed`) only
-    /// inside the packed picture.
-    fn said_colours(parts: &HeifFile, packed: bool) -> Option<(u16, bool)> {
-        let mut id = parts.primary_id;
-        // (An overlay of photos of many tiles is the deepest there is.)
-        for _ in 0..4 {
-            let named = parts.item_properties(id).ok()?.find_map(|p| match p {
-                Property::Color(ColorInfo::Nclx { primaries, transfer, .. }) => Some((*primaries, *transfer)),
-                _ => None,
-            });
-            if let Some((primaries, transfer)) = named.or_else(|| packed.then(|| in_the_picture(parts, id)).flatten()) {
-                return Some((primaries, [16, 18].contains(&transfer)));
-            }
-            id = *parts.referenced_items(id, b"dimg").first()?;
-        }
-        None
-    }
-
     /// The primaries and the curve that the packed picture itself names.
     fn in_the_picture(parts: &HeifFile, id: u32) -> Option<(u16, u16)> {
         let mut sets = ParameterSets::default();
@@ -165,20 +138,6 @@ mod own {
         let said = sets.sps.iter().flatten().find_map(|s| s.vui.as_ref())?;
         // (2: it doesn't say.)
         (said.colour_primaries != 2 && said.transfer_characteristics != 2).then_some((said.colour_primaries.into(), said.transfer_characteristics.into()))
-    }
-
-    fn in_primaries(primaries: u16, curve: TransferCharacteristics) -> ColorProfile {
-        ColorProfile::new_from_cicp(CicpProfile {
-            color_primaries: match primaries {
-                9 => CicpColorPrimaries::Bt2020,
-                11 => CicpColorPrimaries::Smpte431,
-                12 => CicpColorPrimaries::Smpte432,
-                _ => CicpColorPrimaries::Bt709,
-            },
-            transfer_characteristics: curve,
-            matrix_coefficients: MatrixCoefficients::Identity,
-            full_range: true,
-        })
     }
 }
 
@@ -290,7 +249,7 @@ mod tests {
     fn its_own_reader_gives_the_same() {
         keeps_its_light(own::photo(HDR, 1 << 24).unwrap());
         let (img, colours) = own::photo(TURNED, 1 << 24).unwrap();
-        let got = crate::imgtools::on_screen(img, colours.as_ref());
+        let got = crate::colours::on_screen(img, colours.as_ref());
         assert_eq!(got.dimensions(), (96, 64));
         assert!((0..3).all(|c| got.get_pixel(24, 16)[c].abs_diff([217, 42, 52][c]) <= 3));
         // Too large for light values: the screen's colours, white still nearly white.
@@ -360,7 +319,7 @@ mod tests {
         let photo = file("named.heic", include_bytes!("../assets/test/named-p3.heic"));
         let (img, colours) = own::read(&photo, 1 << 24).unwrap();
         let _ = std::fs::remove_file(&photo);
-        let got = crate::imgtools::on_screen(img, colours.as_ref());
+        let got = crate::colours::on_screen(img, colours.as_ref());
         for (at, want) in [((32, 16), [217, 42, 52]), ((96, 16), [0, 183, 49]), ((32, 48), [60, 60, 208]), ((96, 48), [60, 60, 60])] {
             let p = got.get_pixel(at.0, at.1);
             assert!((0..3).all(|c| p[c].abs_diff(want[c]) <= 3), "{at:?}: {p:?} for {want:?}");

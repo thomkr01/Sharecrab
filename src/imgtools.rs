@@ -2,9 +2,9 @@
 //! icons, metadata, checksums and folder lists. Nothing here overwrites a file: results get a new
 //! name next to the original.
 
+use crate::colours::{from_light, on_screen, profile, LIMIT};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
-use moxcms::ColorProfile;
 use std::path::{Path, PathBuf};
 
 /// The grey behind the last picture for `see_through`.
@@ -137,9 +137,6 @@ fn copy(from: &Path, to: &Path, look: &crate::movie::Look) -> std::io::Result<()
 /// How the names of `make_beside`'s working files begin.
 pub const MADE: &str = "sharecrab-made-";
 
-/// The most a decoded picture may take.
-pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
-
 /// A GIF, with a limit on what one picture of it may take. (The library has none of its own, and 43
 /// bytes can ask for 17 GB.)
 pub(crate) fn gif(path: &Path) -> Result<image::codecs::gif::GifDecoder<std::io::BufReader<std::fs::File>>, String> {
@@ -156,19 +153,6 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
     crate::picturefiles::still(path)
 }
 
-/// Whether a file is an iPhone photo, whatever its name says.
-pub(crate) fn is_photo(path: &Path) -> bool {
-    use std::io::Read;
-    let mut start = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut start)).is_ok() && crate::photos::is_photo(&start)
-}
-
-/// An iPhone photo as `open` gives it.
-pub(crate) fn photo(path: &Path) -> Result<RgbaImage, String> {
-    let (img, colours) = crate::photos::read(path, LIMIT)?;
-    Ok(if matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)) { from_light(img) } else { on_screen(img, colours.as_ref()) })
-}
-
 /// `open`, in this program and for the kinds the picture library knows.
 pub(crate) fn read(path: &Path) -> Result<RgbaImage, String> {
     let e = |e: image::ImageError| e.to_string();
@@ -182,70 +166,6 @@ pub(crate) fn read(path: &Path) -> Result<RgbaImage, String> {
     let mut img = DynamicImage::from_decoder(decoder).map_err(e)?;
     img.apply_orientation(upright);
     Ok(if light { from_light(img) } else { on_screen(img, colours.as_ref()) })
-}
-
-/// The colours a picture file says it has, when they aren't plainly the screen's.
-pub(crate) fn profile(decoder: &mut impl ImageDecoder) -> Option<ColorProfile> {
-    ColorProfile::new_from_slice(&decoder.icc_profile().ok()??).ok()
-}
-
-/// Makes the rows of a picture from those of another one that is as high, on all cores.
-fn from_rows<A: Sync, B: Send>(from: &[A], to: &mut [B], row: (usize, usize), f: impl Fn(&[A], &mut [B]) + Sync) {
-    crate::cores::rows(to, row.1, |first, to| f(&from[first * row.0..][..to.len() / row.1.max(1) * row.0], to));
-}
-
-/// A picture's own colours as the screen's (sRGB).
-pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> RgbaImage {
-    use moxcms::{DataColorSpace, Layout};
-    let Some(from) = colours else { return img.into_rgba8() };
-    let (w, h) = (img.width(), img.height());
-    let (to, how) = (ColorProfile::new_srgb(), Default::default());
-    let (n, layout) = match from.color_space {
-        DataColorSpace::Rgb => (4, Layout::Rgba),
-        DataColorSpace::Gray if !img.color().has_color() => (2, Layout::GrayAlpha),
-        _ => return img.into_rgba8(),
-    };
-    let row = (w as usize * n, w as usize * 4);
-    let mut out = RgbaImage::new(w, h);
-    // More than 8 bits a colour: rounded only at the end.
-    if img.color().bytes_per_pixel() / img.color().channel_count() > 1 {
-        let Ok(t) = from.create_transform_16bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
-        let px = if n == 4 { img.into_rgba16().into_raw() } else { img.into_luma_alpha16().into_raw() };
-        from_rows(&px, &mut out, row, |a, b| {
-            let mut deep = vec![0u16; b.len()];
-            let _ = t.transform(a, &mut deep);
-            for (b, d) in b.iter_mut().zip(deep) {
-                *b = ((d as u32 + 128) / 257) as u8;
-            }
-        });
-    } else {
-        let Ok(t) = from.create_transform_8bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
-        let px = if n == 4 { img.into_rgba8().into_raw() } else { img.into_luma_alpha8().into_raw() };
-        from_rows(&px, &mut out, row, |a, b| {
-            let _ = t.transform(a, b);
-        });
-    }
-    out
-}
-
-/// Light values (1 is white) as the screen's colours. What's brighter keeps its detail.
-fn from_light(img: DynamicImage) -> RgbaImage {
-    let (w, h) = (img.width(), img.height());
-    // (Without transparency it stays so: a large photo has no room for more.)
-    let (light, step) = match img {
-        DynamicImage::ImageRgb32F(img) => (img.into_raw(), 3),
-        img => (img.into_rgba32f().into_raw(), 4),
-    };
-    let peak = light.chunks_exact(step).flat_map(|p| [p[0], p[1], p[2]]).filter(|v| v.is_finite()).fold(1.0, f32::max);
-    let tone = crate::gpu::Tone::picture(peak);
-    let mut out = RgbaImage::new(w, h);
-    from_rows(&light, &mut out, (w as usize * step, w as usize * 4), |a, b| {
-        for (a, b) in a.chunks_exact(step).zip(b.chunks_exact_mut(4)) {
-            let [r, g, b2] = tone.apply([a[0], a[1], a[2]].map(|v| v.min(peak)));
-            b.copy_from_slice(&[r, g, b2, a.get(3).map_or(1.0, |a| *a)].map(|v| (v * 255.0).round() as u8));
-        }
-    });
-    out
 }
 
 /// Save as the file name's kind says: png, jpg, webp, bmp, gif or ico.
@@ -588,10 +508,16 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(f64, RgbaImage), String>
 
 /// The endings of the pictures `strip` takes.
 pub const STRIPPED: &[&str] = &[
-    "png", "jpg", "jpeg", "webp",
+    "png", "jpg", "jpeg", "webp", "avif", "jxl",
     #[cfg(any(windows, feature = "heic"))] "heic",
     #[cfg(any(windows, feature = "heic"))] "heif",
 ];
+
+/// The kind that a picture is saved as when its own can't be written, for iPhone photos, AVIF and JPEG XL: JPEG,
+/// because as PNG a photo is many times larger. One that is see-through somewhere stays so, as PNG.
+pub fn written_as(img: &RgbaImage) -> &'static str {
+    if img.pixels().all(|p| p[3] == 255) { "jpg" } else { "png" }
+}
 
 /// Camera data that only says which way up a picture is, when the file says so.
 fn only_turn(path: &Path) -> Option<[u8; 26]> {
@@ -603,11 +529,12 @@ fn only_turn(path: &Path) -> Option<[u8; 26]> {
 }
 
 /// The picture again without anything but its pixels and which way up it is (no camera data, places,
-/// comments). An iPhone photo becomes a JPEG.
+/// comments). Kinds that Sharecrab only reads become another one (`written_as`).
 pub fn strip(path: &Path) -> Result<PathBuf, String> {
-    if is_photo(path) {
-        let out = beside(path, "no metadata", "jpg");
-        save(&open(path)?, &out, 100)?;
+    if crate::ownreaders::kind(path).is_some() {
+        let img = open(path)?;
+        let out = beside(path, "no metadata", written_as(&img));
+        save(&img, &out, 100)?;
         return Ok(out);
     }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -745,7 +672,7 @@ fn strip_webp(d: &[u8], turn: Option<[u8; 26]>) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A picture's size the way it's shown, without unpacking it. (Not an iPhone photo's.)
+/// A picture's size the way it's shown, without unpacking it. (Not of the kinds in ownreaders.rs.)
 pub fn size(path: &Path) -> Option<(u32, u32)> {
     use image::metadata::Orientation::{Rotate270, Rotate270FlipH, Rotate90, Rotate90FlipH};
     let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
@@ -763,7 +690,7 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             v.push(("Changed".into(), crate::history::local_time_text(t)));
         }
     }
-    let size = if is_photo(path) { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
+    let size = if crate::ownreaders::kind(path).is_some() { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
     if let Some((w, h)) = size {
         v.push(("Picture".into(), format!("{w} × {h}")));
     }

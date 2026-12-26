@@ -203,6 +203,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "array-init"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2161,25 +2167,39 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heifer"
-version = "1.9.0"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fd596f749713357287ec2ede6f2888d415afc2f5e5c8cbbf5b23517b273014d"
+checksum = "e4ed6b3d253d0229c2c84737d658da9b362cafa73b79480a80ff13114d88eefb"
 dependencies = [
+ "heifer-av1-dec",
+ "heifer-core",
  "heifer-hevc-dec",
  "heifer-isobmff",
 ]
 
 [[package]]
-name = "heifer-hevc-dec"
-version = "1.9.0"
+name = "heifer-av1-dec"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0c87e635644afe6377db42f058c229c99725aa128a3aa123cc623ce8c4bf4b7"
+checksum = "e6f19059bdd48324c63106267ed821d236c7c7d0414b852a7095d31978336760"
+
+[[package]]
+name = "heifer-core"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e17bb0a63bdfa5a72a62f62dd3ae77171adf07b7e437e24e59bf527c8b78537"
+
+[[package]]
+name = "heifer-hevc-dec"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "48d35285e69c24ac0490c2ec86ae1e6574f8ff855169c77819b4ae70e18405bb"
 
 [[package]]
 name = "heifer-isobmff"
-version = "1.9.0"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1375363a85dc34bb6da467d07d532f05f5396ed4d56ee0ff1871966ddbe99e91"
+checksum = "5bb15b870be8300f15a35d973165febb2379dbd2ea7bed264470e0a6b2fe6d95"
 
 [[package]]
 name = "hermit-abi"
@@ -2609,6 +2629,48 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jxl"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8379fc83d79477900c9aed78cb8370a556d834081bebcb771c6010381c4e230"
+dependencies = [
+ "array-init",
+ "byteorder",
+ "jxl_macros",
+ "jxl_simd",
+ "jxl_transforms",
+ "num-derive",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "jxl_macros"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb27c06a9957bd9c8e65d0aeea0db6a555a9e1c85597e284f8304015c410c87"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jxl_simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a645451b4d34b4017caf24110a14eb737e275b5d3d121bc754e67727ee65af0e"
+
+[[package]]
+name = "jxl_transforms"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21c4b7f8957f5ba578b2e28cd5ebbc97dad58a3ad5ff26765da61e8dab8f1cad"
+dependencies = [
+ "jxl_simd",
 ]
 
 [[package]]
@@ -3282,6 +3344,17 @@ name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+
+[[package]]
+name = "num-derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "num-integer"
@@ -4758,16 +4831,19 @@ dependencies = [
  "ab_glyph",
  "arboard",
  "async-channel",
+ "bytemuck",
  "fast_image_resize",
  "gif",
  "gpui",
  "gpui_platform_linux",
  "gpui_platform_windows",
  "heifer",
+ "heifer-av1-dec",
  "heifer-hevc-dec",
  "heifer-isobmff",
  "image",
  "jpeg-encoder",
+ "jxl",
  "kamadak-exif",
  "libc",
  "lz4_flex",

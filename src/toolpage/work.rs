@@ -19,14 +19,14 @@ fn open(p: &Path) -> Result<RgbaImage, String> {
     it::open(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// The file's own kind where it can be written. iPhone photos become JPEG: as PNG they'd be many
-/// times larger. Everything else becomes PNG.
-fn same_kind(p: &Path) -> String {
+/// The file's own kind where it can be written. iPhone photos, AVIF and JPEG XL become what suits the picture
+/// that is made (`written_as`). Everything else becomes PNG.
+fn same_kind(p: &Path, made: &RgbaImage) -> String {
     let e = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.as_str()) {
         e
-    } else if ["heic", "heif"].contains(&e.as_str()) {
-        "jpg".into()
+    } else if ["heic", "heif", "avif", "jxl"].contains(&e.as_str()) {
+        it::written_as(made).into()
     } else {
         "png".into()
     }
@@ -52,7 +52,7 @@ impl Job {
     fn each(&self, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(&RgbaImage) -> Result<RgbaImage, String>) -> Result<(), String> {
         for p in &self.files {
             let img = f(&open(p)?)?;
-            self.save(out, &img, p, what, &ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p)))?;
+            self.save(out, &img, p, what, &ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img)))?;
         }
         Ok(())
     }
@@ -110,7 +110,7 @@ pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
 pub(super) fn split(job: &Job, out: &mut Outcome) -> Result<(), String> {
     for p in &job.files {
         for (n, part) in it::split(&open(p)?, job.with.cols, job.with.rows).iter().enumerate() {
-            job.save(out, part, p, &format!("part {}", n + 1), &same_kind(p))?;
+            job.save(out, part, p, &format!("part {}", n + 1), &same_kind(p, part))?;
         }
     }
     Ok(())

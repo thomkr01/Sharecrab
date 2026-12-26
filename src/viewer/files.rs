@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// The files it opens.
 pub const IMAGES: &[&str] = &[
     "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
-    "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
+    "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg", "avif", "jxl",
     #[cfg(any(windows, feature = "heic"))] "heic",
     #[cfg(any(windows, feature = "heic"))] "heif",
 ];

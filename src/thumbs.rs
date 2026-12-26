@@ -47,10 +47,10 @@ const MAX_ON_DISK: usize = 3000;
 fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
     let cached = cache_file(path, side);
     let video = videothumb::is_video(path.as_ref());
-    let photo = !video && crate::imgtools::is_photo(path.as_ref());
+    let own = !video && crate::ownreaders::kind(path.as_ref()).is_some();
     if let Some(c) = &cached {
-        // (A video's or an iPhone photo's counts only with its facts.)
-        if let Some(i) = (!(video || photo) || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
+        // (A video's, and one that only Sharecrab's own readers read, count only with their facts.)
+        if let Some(i) = (!(video || own) || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
             return Ok(i.to_rgba8());
         }
     }
@@ -59,7 +59,7 @@ fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
         (picture, Some(facts))
     } else {
         let picture = crate::imgtools::open(std::path::Path::new(path))?;
-        let facts = photo.then(|| Facts { seconds: 0.0, width: picture.width(), height: picture.height() });
+        let facts = own.then(|| Facts { seconds: 0.0, width: picture.width(), height: picture.height() });
         (picture, facts)
     };
     // Never bigger than the picture itself; shrunk with a good filter.

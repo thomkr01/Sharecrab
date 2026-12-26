@@ -20,7 +20,7 @@ fetch
 switches=$(offline tree --locked --target x86_64-unknown-linux-gnu -e normal --prefix none -f '{p} [{f}]' | sort -u)
 grep -q '^nanocodec .*\[.*h264' <<<"$switches" || stop "the H.264 encoder is off"
 ! grep -q '^nanocodec .*\[.*hevc' <<<"$switches" || stop "H.265 is on"
-! grep -q '^heifer' <<<"$switches" || stop "the HEIC reader is on"
+! grep -q '^heifer-hevc-dec' <<<"$switches" || stop "the HEIC reader is on"
 
 export SHARECRAB_VERSION=$version SHARECRAB_NOTES=$notes SHARECRAB_REPO=thomkr01/Sharecrab
 log=$(mktemp); trap 'rm -f "$log"' EXIT

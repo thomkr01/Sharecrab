@@ -29,12 +29,12 @@ impl Kind {
 
 /// The endings of the pictures that Sharecrab takes in, beside GIFs.
 pub const PICTURES: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "bmp",
+    "png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl",
     #[cfg(any(windows, feature = "heic"))] "heic",
     #[cfg(any(windows, feature = "heic"))] "heif",
 ];
 pub const PICTURES_AND_GIFS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    "png", "jpg", "jpeg", "webp", "bmp", "gif", "avif", "jxl",
     #[cfg(any(windows, feature = "heic"))] "heic",
     #[cfg(any(windows, feature = "heic"))] "heif",
 ];

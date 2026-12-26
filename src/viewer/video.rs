@@ -1,11 +1,12 @@
 //! A video or GIF that plays: its decoder, its clock, its sound and the picture that is shown.
 
 use super::files::is_gif;
+use crate::colours::LIMIT;
 use crate::cutlist::Levels;
 use crate::faults::{self, Code};
 use crate::frames::Follower;
 use crate::icons::{Fitted, Room};
-use crate::imgtools::{gif, LIMIT};
+use crate::imgtools::gif;
 use crate::playback::{Audio, Output, View};
 use crate::shrink::Shrink;
 use crate::speaker::Speaker;

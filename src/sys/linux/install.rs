@@ -367,6 +367,8 @@ pub mod associations {
             "exr" => &["image/x-exr"],
             "dds" => &["image/x-dds"],
             "svg" => &["image/svg+xml"],
+            "avif" => &["image/avif"],
+            "jxl" => &["image/jxl"],
             "mp4" | "m4v" => &["video/mp4"],
             "mov" => &["video/quicktime"],
             "mkv" => &["video/x-matroska"],
