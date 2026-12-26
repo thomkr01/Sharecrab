@@ -94,6 +94,14 @@ pub fn once(img: &image::RgbaImage, larger: f32) -> Answer {
     answer.and_then(Result::ok).unwrap_or_else(|| Err("the text reader stopped".into()))
 }
 
+/// The same in this process, and as the search reads it too.
+#[cfg(test)]
+pub fn read_here(img: &image::RgbaImage) -> String {
+    let reader = Reader::new().unwrap();
+    let larger = crate::ocr::prepare(img, 2.0, 10_000);
+    [(img, false), (&larger, true)].map(|(img, to_see)| reader.text(&Picture::from(img.clone().into()), to_see).unwrap()).join("\n")
+}
+
 /// Reads the pictures that weren't read yet, the newest first, one at a time. For a thread of its
 /// own; it ends when nobody can wake it any more. `wake`: something is new, or the switch was used.
 /// `may`: is now a good moment for this picture? `told`: how many are read, of how many.

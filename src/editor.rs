@@ -3,6 +3,7 @@
 //! Shapes stay editable vectors until the picture is saved; then they're drawn into it at full
 //! resolution with the same font as on screen.
 
+mod hide;
 mod paint;
 mod shapes;
 mod tools;
@@ -1009,13 +1010,13 @@ impl Editor {
         self.change_area(area, |part| RgbaImage::from_pixel(part.width(), part.height(), image::Rgba([0, 0, 0, 255])));
     }
 
-    /// The softer blur liked better (Redact for text that must be gone for certain).
+    /// (How long a text was can still be seen. Redact leaves nothing at all.)
     fn blur(&mut self, area: Area) {
-        self.change_area(area, |part| image::imageops::blur(part, (part.width().min(part.height()) as f32 / 12.0).clamp(4.0, 18.0)));
+        self.change_area(area, hide::blur);
     }
 
     fn pixelate(&mut self, area: Area) {
-        self.change_area(area, |part| pixelate(part, (part.width().min(part.height()) / 10).clamp(8, 24)));
+        self.change_area(area, hide::pixelate);
     }
 
     fn change_area(&mut self, area: Area, change: impl FnOnce(&RgbaImage) -> RgbaImage) {
@@ -2203,32 +2204,6 @@ fn nearest(moving: &[(f32, Option<u8>)], targets: &[(f32, u8)], tol: f32, held: 
     best.map(|(_, i, t)| (i, t))
 }
 
-fn pixelate(img: &RgbaImage, block: u32) -> RgbaImage {
-    let mut out = img.clone();
-    let (w, h) = img.dimensions();
-    for by in (0..h).step_by(block as usize) {
-        for bx in (0..w).step_by(block as usize) {
-            let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
-            for y in by..(by + block).min(h) {
-                for x in bx..(bx + block).min(w) {
-                    let p = img.get_pixel(x, y);
-                    r += p[0] as u64;
-                    g += p[1] as u64;
-                    b += p[2] as u64;
-                    n += 1;
-                }
-            }
-            let c = image::Rgba([(r / n) as u8, (g / n) as u8, (b / n) as u8, 255]);
-            for y in by..(by + block).min(h) {
-                for x in bx..(bx + block).min(w) {
-                    out.put_pixel(x, y, c);
-                }
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use crate::letters::*;
@@ -2256,6 +2231,31 @@ mod tests {
             Place::Area { a, b, .. } => (*a, *b),
             Place::Way(points) => (points[0], points[points.len() - 1]),
             Place::Spot { pos, .. } => (*pos, *pos),
+        }
+    }
+
+    /// What was hidden stays as it was: other drawings, undo and saving again don't hide it anew, and hiding the
+    /// same area again gives the same pixels. So copies of a picture tell no more than one of them.
+    #[test]
+    fn hidden_once_is_hidden_for_good() {
+        let img = RgbaImage::from_fn(200, 100, |x, y| image::Rgba([(x * 37 + y * 91) as u8, (x * y) as u8, 90, 255]));
+        let (a, b) = (Pos2::new(10.0, 10.0), Pos2::new(150.0, 60.0));
+        for tool in [Tool::Blur, Tool::Pixelate] {
+            let mut e = Editor::new(img.clone(), None, None);
+            e.raster_op(tool, a, b);
+            let hidden = e.flatten();
+            assert!(hidden != img && e.drawn()().0.as_ref() == &hidden, "what is seen is what is saved");
+            e.commit(words("Text", Pos2::new(20.0, 70.0), COLORS[0], 20.0));
+            assert!(e.finish() == e.finish());
+            e.undo();
+            assert!(e.finish() == hidden);
+            e.undo();
+            assert!(e.finish() == img);
+            e.redo();
+            assert!(e.finish() == hidden);
+            e.undo();
+            e.raster_op(tool, a, b);
+            assert!(e.finish() == hidden);
         }
     }
 
