@@ -4,6 +4,8 @@
 //! "Source" time is the file's own. The "line" is the pieces that weren't deleted, end to end: what a
 //! time line draws. The "result" is the part of the line between the two trim handles: what's saved.
 
+use crate::mixfirst::Layout;
+
 /// The shortest piece there is, and the shortest result.
 pub const SHORT: f64 = 0.1;
 
@@ -53,12 +55,14 @@ pub struct Gains {
     volumes: Vec<f32>,
     /// From, to, and the tracks that are silent there.
     silent: Vec<(f64, f64, u32)>,
+    /// The others are only there to choose from.
+    only_first: bool,
 }
 
 impl Gains {
     /// 1 is as it is.
     pub fn gain(&self, track: usize, at: f64) -> f32 {
-        if self.silent.iter().any(|s| at >= s.0 && at < s.1 && s.2 >> track.min(31) & 1 == 1) {
+        if self.only_first && track > 0 || self.silent.iter().any(|s| at >= s.0 && at < s.1 && s.2 >> track.min(31) & 1 == 1) {
             return 0.;
         }
         self.volumes.get(track).copied().unwrap_or(1.)
@@ -75,6 +79,8 @@ pub struct CutList {
     redo: Vec<State>,
     /// How it was when the drag that's going on began.
     held: Option<State>,
+    /// How the file's sound tracks belong together.
+    pub layout: Layout,
 }
 
 impl CutList {
@@ -87,7 +93,7 @@ impl CutList {
             rows: vec![Row { volume: 1., muted: false }; tracks],
             crop: None,
         };
-        CutList { now, undo: Vec::new(), redo: Vec::new(), held: None }
+        CutList { now, undo: Vec::new(), redo: Vec::new(), held: None, layout: Layout::Together }
     }
 
     /// What to keep of an edit that isn't saved.
@@ -118,10 +124,17 @@ impl CutList {
     }
 
     pub fn gains(&self) -> Gains {
+        let volumes: Vec<f32> = self.now.rows.iter().map(Row::heard).collect();
         Gains {
-            volumes: self.now.rows.iter().map(Row::heard).collect(),
+            only_first: self.layout.only_first(&volumes),
+            volumes,
             silent: self.now.pieces.iter().filter(|p| p.silent != 0).map(|p| (p.from, p.to, p.silent)).collect(),
         }
+    }
+
+    /// Whether the first sound is heard alone, as the others are only there to choose from.
+    pub fn only_first(&self) -> bool {
+        self.now.rows.len() > 1 && self.gains().only_first
     }
 
     /// How long the line is.
@@ -240,7 +253,7 @@ impl CutList {
         if index >= self.now.pieces.len() {
             return None;
         }
-        let mut without = CutList { now: self.now.clone(), undo: Vec::new(), redo: Vec::new(), held: None };
+        let mut without = CutList { now: self.now.clone(), undo: Vec::new(), redo: Vec::new(), held: None, layout: self.layout };
         without.now.pieces.remove(index);
         (without.length() >= SHORT).then_some(without.now)
     }
@@ -432,5 +445,17 @@ mod tests {
         assert!(l.can_redo());
         l.set_crop(None);
         assert!(!l.can_redo() && l.can_undo());
+    }
+
+    /// Of tracks to choose from the first is heard alone, until it's muted.
+    #[test]
+    fn a_muted_first_sound_lets_the_others_be_heard() {
+        let mut list = CutList::new(10., 3);
+        let heard = |list: &CutList| [0, 1, 2].map(|track| list.gains().gain(track, 1.));
+        assert_eq!((heard(&list), list.only_first()), ([1.; 3], false));
+        list.layout = Layout::First;
+        assert_eq!((heard(&list), list.only_first()), ([1., 0., 0.], true));
+        list.now.rows[0].muted = true;
+        assert_eq!((heard(&list), list.only_first()), ([0., 1., 1.], false));
     }
 }

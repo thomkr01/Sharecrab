@@ -382,6 +382,80 @@ pub fn set_marks(path: &Path, turn: u8, shape: (u32, u32)) -> Result<(), String>
     f.write_all(&matrix).map_err(e)
 }
 
+/// What a file says of one sound track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    /// It's switched on.
+    pub on: bool,
+    /// Of the tracks with the same number only one is played. 0: it goes with all others.
+    pub group: u16,
+}
+
+impl Heard {
+    pub const ALWAYS: Heard = Heard { on: true, group: 0 };
+}
+
+/// What an MP4 says of each of its sound tracks, and whether it's of a recorder that leaves all of them switched on
+/// though only one of a group is to be played. None: it's no MP4.
+pub fn heard(path: &Path) -> Option<(Vec<Heard>, bool)> {
+    let d = moov(path)?;
+    let handler = |trak| inside(inside(trak, b"mdia")?, b"hdlr")?.get(24..);
+    let recorder = tracks(&d, b"soun").all(|t| handler(t).is_some_and(|name| name.starts_with(b"OBS Audio Handler")));
+    Some((tracks(&d, b"soun").map(|t| inside(t, b"tkhd").and_then(heard_in).unwrap_or(Heard::ALWAYS)).collect(), recorder))
+}
+
+/// The same from the head of a track.
+pub fn heard_in(tkhd: &[u8]) -> Option<Heard> {
+    let group = tkhd.get(group_at(tkhd)?..)?;
+    Some(Heard { on: tkhd.get(3)? & 1 == 1, group: u16::from_be_bytes(group.get(..2)?.try_into().ok()?) })
+}
+
+/// Where the group of a track is in its head.
+fn group_at(tkhd: &[u8]) -> Option<usize> {
+    Some(matrix_at(tkhd)? - 6)
+}
+
+/// Where the highest and the average rate of an AAC track are in its box, 4 bytes each.
+fn rates_at(esds: &[u8]) -> Option<usize> {
+    // (The size of a descriptor takes one to four bytes.)
+    let opens = |at: usize, tag: u8| (*esds.get(at)? == tag).then(|| esds.get(at + 1..)?.iter().take(4).position(|b| b & 0x80 == 0).map(|n| at + 2 + n))?;
+    let track = opens(4, 3)?;
+    // (With none of the three things that could stand before the next one.)
+    let coded = opens(track + 3, 4).filter(|_| esds[track + 2] & 0xE0 == 0)?;
+    esds.get(coded + 5..coded + 13).map(|_| coded + 5)
+}
+
+/// Makes each sound track of a finished MP4 say this of itself: `heard` gets which one it is, and `states` the
+/// rate of the first and the highest of the others, for the one that the first states.
+pub fn set_heard(path: &Path, heard: impl Fn(usize) -> Heard, states: impl Fn(u32, u32) -> u32) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let e = |e: std::io::Error| e.to_string();
+    // (A virus scanner can still have a new file.)
+    let mut f = crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || std::fs::OpenOptions::new().write(true).open(path)).map_err(e)?;
+    let (moov, at) = moov_at(path).ok_or("not a readable MP4")?;
+    let place = |part: &[u8]| at + (part.as_ptr() as usize - moov.as_ptr() as usize) as u64;
+    let rates = |trak| {
+        let esds = inside(first_kind(trak, Some(b"mp4a"))?.get(28..)?, b"esds")?;
+        esds.get(rates_at(esds)?..)?.get(..8)
+    };
+    let highest = |rates: &[u8]| u32_at(rates, 0).max(u32_at(rates, 4)).unwrap_or(0);
+    // (Where one of them says nothing, a number of ours could be wrong.)
+    let all: Option<Vec<&[u8]>> = tracks(&moov, b"soun").map(rates).collect();
+    let first = all.as_ref().and_then(|r| r.split_first()).map(|(own, others)| states(highest(own), others.iter().map(|r| highest(r)).max().unwrap_or(0)));
+    // (Nothing is written before all of them are known to be whole.)
+    let mut new: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (n, trak) in tracks(&moov, b"soun").enumerate() {
+        let tkhd = inside(trak, b"tkhd").ok_or("no sound track")?;
+        let (heard, group) = (heard(n), group_at(tkhd).filter(|g| tkhd.len() >= g + 2).ok_or("no sound track")?);
+        new.push((place(tkhd) + 3, vec![tkhd[3] & !1 | u8::from(heard.on)]));
+        new.push((place(tkhd) + group as u64, heard.group.to_be_bytes().to_vec()));
+        if let (0, Some(first), Some(rates)) = (n, first, rates(trak)) {
+            new.push((place(rates), [first.to_be_bytes(); 2].concat()));
+        }
+    }
+    new.iter().try_for_each(|(at, d)| f.seek(SeekFrom::Start(*at)).and_then(|_| f.write_all(d))).map_err(e)
+}
+
 /// How `trak`'s pictures become upright (see `Marks`).
 fn track_turn(trak: &[u8]) -> Option<u8> {
     let tkhd = inside(trak, b"tkhd")?;

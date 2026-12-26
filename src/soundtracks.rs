@@ -1,8 +1,9 @@
 //! All the sound tracks of a video, read through Windows' reader. Sharecrab's recordings have one
-//! for what the computer plays and one for the microphone: playing and saving take both.
+//! for what the computer plays and one for the microphone: playing and saving take both, and mix them themselves.
 
 use crate::sound::{Converter, Follows, RATE};
 use crate::mf;
+use crate::mixfirst::Layout;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::HSTRING;
@@ -43,11 +44,16 @@ pub struct Tracks {
 
 impl Tracks {
     /// Every sound track of `reader` (of the file at `path`) that Windows can read, in the file's
-    /// order, which needn't be the reader's. They are selected for reading.
-    pub unsafe fn open(reader: &IMFSourceReader, path: &Path) -> Tracks {
+    /// order, which needn't be the reader's. They are selected for reading. The mix isn't one of them, and with
+    /// `only_first` neither are those after the first.
+    pub unsafe fn open(reader: &IMFSourceReader, path: &Path, layout: Layout, only_first: bool) -> Tracks {
         let late = crate::mp4meta::sound_starts(path);
         let mut tracks = Vec::new();
         for (nth, stream) in in_file_order(reader, path, MFMediaType_Audio).into_iter().enumerate() {
+            if nth < layout.left_out() || only_first && !tracks.is_empty() {
+                let _ = reader.SetStreamSelection(stream, false);
+                continue;
+            }
             if let Some((converter, float)) = mf::sound_reader(reader, stream) {
                 tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), follows: Follows::default() });
             }
@@ -88,7 +94,7 @@ pub fn every_sound(path: &Path, stop: &AtomicBool, opened: impl FnOnce(usize), m
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(e)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(e)?;
-        let mut audio = Tracks::open(&reader, path);
+        let mut audio = Tracks::open(&reader, path, Layout::of(path), false);
         opened(audio.count());
         let mut open = audio.count();
         while open > 0 && !stop.load(Ordering::Relaxed) {

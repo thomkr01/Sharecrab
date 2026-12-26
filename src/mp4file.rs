@@ -4,6 +4,8 @@
 //! A recording is written in parts (`live`): a crash can come at any moment, and what is in the file by then
 //! plays. At its end it becomes a file like the others, in which the heads of the parts mean nothing any more.
 
+use crate::mixfirst::Layout;
+use crate::mp4meta::Heard;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
@@ -49,6 +51,7 @@ pub struct Piece {
 
 struct Track {
     holds: Holds,
+    heard: Heard,
     /// Bytes of each picture or packet.
     sizes: Vec<u32>,
     /// How long each stays, one entry for a run of the same.
@@ -117,12 +120,13 @@ fn one_less<A: Copy>(runs: &mut Vec<A>, count: fn(&mut A) -> &mut u32) -> Option
 impl Track {
     /// One that nothing is known of but what it holds.
     fn of(holds: Holds) -> Track {
-        Track { holds, sizes: Vec::new(), times: Vec::new(), moved: Vec::new(), keys: Vec::new(), runs: Vec::new(), begins: 0, waits: 0, length: 0, ends: 0, next: Next::default() }
+        Track { holds, heard: Heard::ALWAYS, sizes: Vec::new(), times: Vec::new(), moved: Vec::new(), keys: Vec::new(), runs: Vec::new(), begins: 0, waits: 0, length: 0, ends: 0, next: Next::default() }
     }
 
     /// One that was read, with where its data is.
     fn again(from: &crate::mp4read::Track) -> Track {
         let mut t = Track::of(Holds::Copied(Copied { sound: from.sound, clock: from.clock, entries: from.entries.clone(), seen: from.seen.clone(), plain: None }));
+        t.heard = from.heard;
         let mut ends = 0;
         for s in &from.samples {
             match t.runs.last_mut().filter(|_| s.at == ends) {
@@ -337,6 +341,19 @@ impl<W: Output> Mp4<W> {
         Ok(Mp4 { file, piece: Vec::new(), broken: None, at: (head.len() + OPEN.len() + HEAD) as u64, start: head.len() as u64, tracks: tracks.into_iter().map(Track::of).collect(), last: usize::MAX, live: Some(Live::of(every)) })
     }
 
+    /// The sound tracks belong together like this.
+    pub fn sounds(mut self, layout: Layout) -> Self {
+        let sounds = self.tracks.iter_mut().filter(|t| matches!(t.holds, Holds::Aac { .. }));
+        for (n, t) in sounds.enumerate() {
+            t.heard = layout.heard(n);
+            // (All have the same rate here.)
+            if let (0, Holds::Aac { bits, .. }) = (n, &mut t.holds) {
+                *bits = layout.states(*bits, *bits);
+            }
+        }
+        self
+    }
+
     /// The next picture or packet of a track, and how long it stays in the track's own time.
     pub fn add(&mut self, track: usize, data: &[u8], stays: u32, key: bool) -> io::Result<()> {
         self.take(track, data, Piece { stays, key, moved: 0, kind: 0 })
@@ -430,7 +447,7 @@ impl<W: Output> Mp4<W> {
     /// Of a file in parts: what its tracks hold goes to its beginning, when that is new.
     fn say_what_is_in_it(&mut self) -> io::Result<()> {
         let Some(live) = self.live.as_mut().filter(|_| self.tracks.iter().all(|t| t.holds.known())) else { return Ok(()) };
-        let tracks: Vec<Vec<u8>> = self.tracks.iter().enumerate().map(|(i, t)| Track::of(t.holds.clone()).told(i as u32 + 1)).collect();
+        let tracks: Vec<Vec<u8>> = self.tracks.iter().enumerate().map(|(i, t)| Track::of(t.holds.clone()).told(i as u32 + 1, t.heard)).collect();
         let mut head = open_head(&tracks);
         // (More than there is room for: then the file only plays once it's finished.)
         if head == live.head || head.len() + 8 > HEAD {
@@ -537,7 +554,9 @@ impl<W: Output> Mp4<W> {
         let tracks = || self.tracks.iter().filter(|t| !t.sizes.is_empty());
         let long = tracks().map(Track::plays).max().unwrap_or(0);
         let mut moov = vec![movie_head(long, tracks().count() as u32 + 1)];
-        moov.extend(tracks().enumerate().map(|(i, t)| t.told(i as u32 + 1)));
+        // (Without their mix, the sounds are for themselves.)
+        let first = self.tracks.iter().find(|t| t.holds.sound()).is_some_and(|t| !t.sizes.is_empty());
+        moov.extend(tracks().enumerate().map(|(i, t)| t.told(i as u32 + 1, if first { t.heard } else { Heard::ALWAYS })));
         let moov: Vec<&[u8]> = moov.iter().map(Vec::as_slice).collect();
         sized(b"moov", &moov)
     }
@@ -619,15 +638,16 @@ fn pair(a: u32, b: u32) -> [u8; 8] {
 }
 
 impl Track {
-    fn told(&self, id: u32) -> Vec<u8> {
+    fn told(&self, id: u32, heard: Heard) -> Vec<u8> {
         let plays = self.plays();
         let (sound, seen) = match &self.holds {
             Holds::Video { size, .. } => (false, upright(*size)),
             Holds::Aac { .. } => (true, upright((0, 0))),
             Holds::Copied(c) => (c.sound, c.seen.clone()),
         };
-        let loud: [u8; 8] = [0, 0, 0, u8::from(sound), if sound { 1 } else { 0 }, 0, 0, 0];
-        let head = sized(b"tkhd", &[&[1, 0, 0, 3], &[0; 16], &id.to_be_bytes(), &[0; 4], &plays.to_be_bytes(), &[0; 8], &loud, &seen]);
+        let [group, of_it] = heard.group.to_be_bytes();
+        let loud: [u8; 8] = [0, 0, group, of_it, if sound { 1 } else { 0 }, 0, 0, 0];
+        let head = sized(b"tkhd", &[&[1, 0, 0, 2 | u8::from(heard.on)], &[0; 16], &id.to_be_bytes(), &[0; 4], &plays.to_be_bytes(), &[0; 8], &loud, &seen]);
         let edits = self.edits(plays);
         let clock = sized(b"mdhd", &[&[1, 0, 0, 0], &[0; 16], &self.clock().to_be_bytes(), &self.length.to_be_bytes(), &[0x55, 0xC4, 0, 0]]);
         let (kind, name): (&[u8; 4], &[u8]) = if sound { (b"soun", b"Sound\0") } else { (b"vide", b"Video\0") };
@@ -719,6 +739,10 @@ impl Holds {
     /// Whether a player could already begin with it.
     fn known(&self) -> bool {
         !matches!(self, Holds::Video { config, .. } if config.is_empty())
+    }
+
+    fn sound(&self) -> bool {
+        matches!(self, Holds::Aac { .. } | Holds::Copied(Copied { sound: true, .. }))
     }
 
     /// What a player needs to know before the first picture or packet.

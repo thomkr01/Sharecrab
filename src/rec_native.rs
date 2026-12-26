@@ -2214,7 +2214,7 @@ pub mod tests {
         }
     }
 
-    /// Desktop sound and microphone each become their own track, and .wav files when asked.
+    /// Desktop sound and microphone each become their own track behind their mix, and .wav files when asked.
     /// Uses the real microphone, so only when asked for (cargo test -- --ignored).
     #[test]
     #[ignore]
@@ -2230,9 +2230,9 @@ pub mod tests {
         rec.finish().unwrap();
         let bytes = std::fs::read(&out).unwrap();
         let count = |tag: &[u8]| bytes.windows(4).filter(|w| *w == tag).count();
-        // Each track has a handler box naming its kind: one picture, two sounds.
+        // Each track has a handler box naming its kind: one picture, two sounds and their mix.
         assert_eq!(count(b"vide"), 1, "one video track");
-        assert_eq!(count(b"soun"), 2, "two sound tracks");
+        assert_eq!(count(b"soun"), 3, "the mix, and two sound tracks");
         for name in ["clip (desktop sound).wav", "clip (microphone).wav"] {
             let w = std::fs::read(dir.join(name)).unwrap();
             assert_eq!(&w[..4], b"RIFF");

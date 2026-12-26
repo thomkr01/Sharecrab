@@ -5,6 +5,7 @@ use super::video::{last_time, Shown};
 use super::{Media, Viewer};
 use crate::convert::Format;
 use crate::faults::{self, Code};
+use crate::mixfirst::Layout;
 use crate::videoedit::{VideoEdit, SHORTEST, SMALL};
 use gpui::{div, prelude::*, Context, Window};
 
@@ -14,7 +15,7 @@ impl Viewer {
         let path = self.path.clone();
         let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            move || crate::mf::facts(&path).filter(|f| f.0 > SHORTEST)
+            move || crate::mf::facts(&path).filter(|f| f.0 > SHORTEST).map(|f| (f, Layout::of(&path)))
         });
         cx.spawn_in(window, async move |this, cx| {
             let facts = job.await.flatten();
@@ -25,11 +26,12 @@ impl Viewer {
                 }
                 let Media::Video(video) = &mut view.media else { return };
                 match facts {
-                    Some((length, sounds, step)) => {
+                    Some(((length, sounds, step), layout)) => {
                         let at = if video.ended { 0. } else { video.time().min(last_time(length)) };
                         let size = video.frame.as_ref().map_or((16, 9), Shown::size);
                         let mut edit = VideoEdit::new(path.clone(), length, sounds, size.0 as f32 / size.1.max(1) as f32, step);
                         edit.head = at;
+                        edit.belong(layout);
                         // (Only taken now that they have an editor to go into.)
                         if let Some(kept) = crate::keptedits::take(&crate::settings::data_dir(), &path) {
                             edit.go_on(kept);

@@ -186,6 +186,7 @@ mod traymenu;
 mod ui;
 mod updates;
 mod movie;
+mod mixfirst;
 mod mp4file;
 #[cfg(windows)]
 mod reading;

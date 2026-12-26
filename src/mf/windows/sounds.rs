@@ -1,6 +1,6 @@
-//! What Windows' encoders of sound take and make.
+//! What Windows' encoders of sound take and make, and how a video gets its sound.
 
-use super::{buffer, Codec};
+use super::{buffer, Codec, Writer};
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
@@ -47,6 +47,48 @@ pub unsafe fn take_sound(writer: &IMFSinkWriter, stream: u32) -> Result<(), Stri
     input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).map_err(|e| e.to_string())?;
     input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).map_err(|e| e.to_string())?;
     writer.SetInputMediaType(stream, &input, None).map_err(|e| format!("The sound encoder doesn't accept the sound: {e}"))
+}
+
+impl Writer {
+    /// A piece of sound number `n`: interleaved 48 kHz stereo 16-bit samples starting at frame `start` of the
+    /// recording.
+    pub fn write_audio(&self, n: usize, start: u64, samples: &[i16]) -> Result<(), String> {
+        self.first.borrow_mut().put(n, start, samples, |track, start, samples| self.into_track(track, start, samples))
+    }
+
+    /// The next samples of a sound track of the file.
+    fn into_track(&self, track: usize, start: u64, samples: &[i16]) -> Result<(), String> {
+        if let Some(live) = &self.live {
+            return live.sound(track, start, samples);
+        }
+        let Some(&stream) = self.audio.get(track) else { return Ok(()) };
+        if samples.is_empty() {
+            return Ok(());
+        }
+        unsafe { sound_sample(start, samples).and_then(|s| self.put(stream, &s)).map_err(|e| e.to_string()) }
+    }
+
+    /// No more of sound number `n` comes: the pictures after it don't wait for any.
+    pub fn sound_ends(&self, n: usize) -> Result<(), String> {
+        let track = self.first.borrow().track(n);
+        self.track_ends(track)?;
+        self.ended.set(self.ended.get() + 1);
+        // (The mix ends with the last of them.)
+        if track > n && self.ended.get() + 1 == self.audio.len() {
+            self.end_mix()?;
+            self.track_ends(0)?;
+        }
+        Ok(())
+    }
+
+    fn track_ends(&self, track: usize) -> Result<(), String> {
+        self.audio.get(track).map_or(Ok(()), |&stream| unsafe { self.writer.NotifyEndOfSegment(stream) }).map_err(|e| e.to_string())
+    }
+
+    /// What's left of the mix.
+    pub(super) fn end_mix(&self) -> Result<(), String> {
+        self.first.borrow_mut().end(|track, start, samples| self.into_track(track, start, samples))
+    }
 }
 
 /// The best Windows Media Audio type the encoder offers for 48 kHz stereo.

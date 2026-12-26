@@ -14,6 +14,7 @@ pub use transcode::transcode;
 use reader::{Next, Picture, Reader};
 use crate::sound::{Chunk, Mixer, Unbroken, RATE};
 use crate::icons::Room;
+use crate::mixfirst::{Layout, MixFirst};
 use crate::mp4file::{Holds, Mp4, PART};
 use crate::keeper::Keeper;
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
@@ -41,9 +42,11 @@ pub struct Setup {
     pub codec: Codec,
     /// For a recording: what is in the file by then plays, however Sharecrab or the computer ends.
     pub live: bool,
+    /// What an MP4 with several sounds gets.
+    pub sounds: Layout,
 }
 
-pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 }, live: false };
+pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 }, live: false, sounds: Layout::Mix };
 /// (The encoders here always take less for easy pictures.)
 pub const RECORDING: Setup = Setup { live: true, ..OURS };
 
@@ -64,7 +67,7 @@ struct Writing {
 }
 
 enum To {
-    Mp4 { file: Mp4<File>, sounds: Vec<(Voice, Unbroken)> },
+    Mp4 { file: Mp4<File>, sounds: Vec<(Voice, Unbroken)>, first: MixFirst },
     /// `end`: when its last picture ends (100 ns).
     WebM { file: WebM, end: i64 },
 }
@@ -151,7 +154,7 @@ impl Writer {
         Writer::set_up(path, w, h, fps, bitrate_kbps, audio, OURS)
     }
 
-    /// `audio`: how many sound tracks the file gets.
+    /// `audio`: how many sounds go into the file.
     pub fn set_up(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Answer<Writer> {
         let coder = coder::best(setup.codec, w, h, fps, bitrate_kbps.clamp(100, 200_000))?;
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
@@ -160,11 +163,12 @@ impl Writer {
         if setup.codec == Codec::Vp9 {
             return with(To::WebM { file: WebM::new(file, (w, h), audio)?, end: 0 });
         }
-        let sounds: Vec<_> = (0..audio).map(|_| (Voice::new(), Unbroken::default())).collect();
+        let first = MixFirst::of(audio, setup.sounds, setup.live);
+        let sounds: Vec<_> = (0..first.track(audio)).map(|_| (Voice::new(), Unbroken::default())).collect();
         let mut tracks = vec![video((b"avc1", Vec::new()), (w, h))];
         tracks.extend(sounds.iter().map(|s| s.0.holds()));
-        let file = if setup.live { Mp4::live(file, tracks, PART) } else { Mp4::new(file, tracks) }.map_err(|e| e.to_string())?;
-        with(To::Mp4 { file, sounds })
+        let file = if setup.live { Mp4::live(file, tracks, PART) } else { Mp4::new(file, tracks) }.map_err(|e| e.to_string())?.sounds(first.layout());
+        with(To::Mp4 { file, sounds, first })
     }
 
     pub fn encoder_name(&self) -> String {
@@ -184,19 +188,15 @@ impl Writer {
         now.put(done)
     }
 
-    /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
+    /// A piece of sound number `track`: interleaved 48 kHz stereo 16-bit samples starting at
     /// frame `start` of the recording.
     pub fn write_audio(&self, track: usize, start: u64, samples: &[i16]) -> Answer<()> {
         let mut now = self.0.borrow_mut();
-        let (file, sounds) = match &mut now.to {
-            To::Mp4 { file, sounds, .. } => (file, sounds),
+        let (file, sounds, first) = match &mut now.to {
+            To::Mp4 { file, sounds, first } => (file, sounds, first),
             To::WebM { file, .. } => return file.sound(track, start, samples),
         };
-        let Some((voice, whole)) = sounds.get_mut(track) else { return Ok(()) };
-        whole.put(start, samples, |_, piece| {
-            voice.put(piece)?;
-            voice.give(track + 1, file)
-        })
+        first.put(track, start, samples, |track, start, samples| into_track(file, sounds, track, start, samples))
     }
 
     pub fn finish(self) -> Answer<()> {
@@ -208,10 +208,11 @@ impl Writer {
         let mut now = self.0.into_inner();
         let (done, why) = now.coder.rest();
         let why = now.put(done).err().or(why);
-        let (mut file, sounds) = match now.to {
-            To::Mp4 { file, sounds, .. } => (file, sounds),
+        let (mut file, mut sounds, mut first) = match now.to {
+            To::Mp4 { file, sounds, first } => (file, sounds, first),
             To::WebM { file, end } => return Ok(file.finish(end)?.or(why)),
         };
+        let _ = first.end(|track, start, samples| into_track(&mut file, &mut sounds, track, start, samples));
         for (i, (mut voice, _)) in sounds.into_iter().enumerate() {
             // (The file itself knows when it takes no more.)
             let _ = voice.end(i + 1, &mut file);
@@ -221,6 +222,15 @@ impl Writer {
         let (_, short) = file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
         Ok(short.map(|e| e.to_string()).or(why))
     }
+}
+
+/// The next samples of a sound track of the file.
+fn into_track(file: &mut Mp4<File>, sounds: &mut [(Voice, Unbroken)], track: usize, start: u64, samples: &[i16]) -> Answer<()> {
+    let Some((voice, whole)) = sounds.get_mut(track) else { return Ok(()) };
+    whole.put(start, samples, |_, piece| {
+        voice.put(piece)?;
+        voice.give(track + 1, file)
+    })
 }
 
 pub fn video((coded, config): (&'static [u8; 4], Vec<u8>), (w, h): (u32, u32)) -> Holds {
@@ -398,6 +408,8 @@ fn play_from(view: &View, path: &Path, start: f64, Kept { reader, silent }: &mut
         let (width, height, bgra) = p.pixels_for(&view.room)?;
         Answer::Ok(Output::Picture { width, height, bgra, whole: p.whole_size() })
     };
+    // (While it's edited, `levels` says which are heard.)
+    let count = if view.levels.is_none() && reader.layout.only_first(&[]) { reader.sounds().min(1) } else { reader.sounds() };
     let mut mix: Option<Mixer> = None;
     let (mut sounds, times) = (Waiting::default(), Times::of(path));
     let mut shown = false;
@@ -445,6 +457,7 @@ fn play_from(view: &View, path: &Path, start: f64, Kept { reader, silent }: &mut
                     return Ok(());
                 }
             }
+            Next::Sound { track, .. } if track >= count => {}
             Next::Sound { track, start: first, mut samples } => {
                 if sounds.is_alone(&times) {
                     // (The picture that stays meanwhile comes first.)
@@ -468,7 +481,6 @@ fn play_from(view: &View, path: &Path, start: f64, Kept { reader, silent }: &mut
                         samples.iter_mut().for_each(|v| *v = (f32::from(*v) * loud).round() as i16);
                     }
                 }
-                let count = reader.sounds();
                 let mix = mix.get_or_insert_with(|| Mixer::starting(count, first));
                 let now = first + samples.len() as u64 / 2;
                 // (Nothing is played before the next sound's time.)

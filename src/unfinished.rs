@@ -293,6 +293,7 @@ fn webm(film: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::mf::{self, Session, Setup, Writer};
+    use crate::mixfirst::Layout;
     use std::process::Command;
     use std::time::Instant;
 
@@ -310,13 +311,13 @@ mod tests {
         let _s = Session::start().unwrap();
         let setup = Setup { live: std::env::var_os("SHARECRAB_KILL_NOT_LIVE").is_none(), ..mf::RECORDING };
         let (w, h) = (320, 180);
-        let writer = Writer::set_up(Path::new(&film), w, h, 30, 2000, 1, setup).unwrap();
+        let writer = Writer::set_up(Path::new(&film), w, h, 30, 2000, 2, setup).unwrap();
         let begun = Instant::now();
         for i in 0..30 * 60 {
             let px: Vec<u8> = (0..w * h * 4).map(|p| ((p * (i + 7)) >> 6) as u8).collect();
             writer.write(&px, i64::from(i) * 333_333, 333_333).unwrap();
             let tone: Vec<i16> = (0..1600).flat_map(|n| [((n as f32 * 0.13).sin() * 16_000.) as i16; 2]).collect();
-            writer.write_audio(0, u64::from(i) * 1600, &tone).unwrap();
+            (0..2).for_each(|n| writer.write_audio(n, u64::from(i) * 1600, &tone).unwrap());
             if i == 30 * 6 {
                 // (Not `println`, which the test program keeps to itself.)
                 std::io::Write::write_all(&mut std::io::stdout(), b"\nfar enough\n").unwrap();
@@ -359,6 +360,9 @@ mod tests {
         let long = crate::vidtools::length(&film).unwrap();
         assert!((last..last + 10_000_000).contains(&((long * 1e7) as i64)), "{long} s, and the last picture at {last}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Its sounds and their mix are still told apart.
+        let mixed = (Layout::of(&film), mf::facts(&film).unwrap().1);
+        assert_eq!(mixed, if crate::movie::WEBM_ONLY { (Layout::Together, 1) } else { (Layout::Mix, 2) });
         // Once more changes nothing.
         let whole = std::fs::read(&film).unwrap();
         assert!(super::film(&film).unwrap().is_some());

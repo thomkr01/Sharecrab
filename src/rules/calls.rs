@@ -127,7 +127,7 @@ const RULES: &[Rule] = &[
             ("mf/windows.rs", 1, "a place that `make_beside` gives"),
             ("mf/windows/live.rs", 1, "a recording, written while it goes on"),
             ("movefiles.rs", 1, "under another name first"),
-            ("mp4meta.rs", 2, "changes some bytes in a file that was made just now"),
+            ("mp4meta.rs", 3, "changes some bytes in a file that was made just now"),
             ("namecount.rs", 1, "under another name first"),
             ("os/linux/files.rs", 4, "what opens a file for the others, and locks"),
             ("os/windows/files.rs", 2, "what opens a file for the others"),

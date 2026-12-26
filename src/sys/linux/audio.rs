@@ -1,7 +1,7 @@
 //! Sound from the desktop's sound server for recordings, and to it for videos.
 
 use crate::audio::{Hearing, Source, Track};
-use crate::mf::webm::LATEST;
+use crate::sound::Mixer;
 use crate::sound::{Limiter, Resampler};
 pub use crate::sound::RATE;
 use sharecrab_linux::{sound, Listen, Sensed};
@@ -74,7 +74,7 @@ pub fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> R
                     t.send(&sound);
                 }
                 // Nothing comes: keep the track in step, with room for sound that is on its way.
-                Ok(Sensed::Nothing) => t.fill_silence(if anew { LATEST } else { behind + RATE as u64 / 10 }),
+                Ok(Sensed::Nothing) => t.fill_silence(if anew { Mixer::LATEST } else { behind + RATE as u64 / 10 }),
                 Ok(Sensed::AnotherIsChosen) => break Ok(()),
                 Err(e) => break Err(format!("{e:#}")),
             }
@@ -97,7 +97,7 @@ pub fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> R
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
             if !t.clock.paused() {
-                t.fill_silence(LATEST);
+                t.fill_silence(Mixer::LATEST);
             }
         };
         anew = true;

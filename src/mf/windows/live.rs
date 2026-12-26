@@ -6,6 +6,7 @@ use super::sounds::{aac_type, sound_sample, take_sound};
 use super::{Setup, Target, Writer};
 use crate::keeper::Keeper;
 use crate::locks::Mutex;
+use crate::mixfirst::{Layout, MixFirst};
 use crate::mp4file::{video_time, Holds, Mp4, PART};
 use crate::sound::Unbroken;
 use crate::units::{avc_config, hevc_config, units_with_lengths, Sets};
@@ -42,12 +43,12 @@ struct Joined {
 }
 
 impl Joined {
-    fn new(file: File, size: (u16, u16), sounds: usize) -> io::Result<Joined> {
+    fn new(file: File, size: (u16, u16), sounds: usize, layout: Layout) -> io::Result<Joined> {
         let sound = || Holds::Aac { config: vec![0x11, 0x90], rate: crate::sound::RATE, channels: 2, bits: 192_000 };
         // (What the pictures are is known with the first one.)
         let picture = Holds::Video { coded: b"avc1", config: Vec::new(), size };
         let tracks = std::iter::once(picture).chain((0..sounds).map(|_| sound())).collect();
-        let file = Mp4::live(file, tracks, PART)?;
+        let file = Mp4::live(file, tracks, PART)?.sounds(layout);
         Ok(Joined { file, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), broken: None })
     }
 
@@ -191,10 +192,10 @@ struct Sound {
 
 impl Live {
     /// The file with so many sound tracks.
-    fn open(path: &Path, (w, h): (u32, u32), sounds: usize) -> Result<Live, String> {
+    fn open(path: &Path, (w, h): (u32, u32), sounds: usize, layout: Layout) -> Result<Live, String> {
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
         let _keeper = Keeper::of(path);
-        let file = Joined::new(file, (w as u16, h as u16), sounds).map_err(|e| e.to_string())?;
+        let file = Joined::new(file, (w as u16, h as u16), sounds, layout).map_err(|e| e.to_string())?;
         let mut live = Live { file: Shared(Arc::new(Mutex::new(Some(file)))), sounds: Vec::new(), sinks: RefCell::default(), _keeper };
         for track in 1..=sounds {
             let sound = live.sound_writer(track)?;
@@ -282,12 +283,14 @@ impl Writer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn live(path: &Path, w: u32, h: u32, fps: u32, kbps: u32, gpu: Option<(ID3D11Device, IMFDXGIDeviceManager)>, sounds: usize, setup: Setup) -> Result<Writer, String> {
         let plain = Setup { live: false, ..setup };
-        let made = Live::open(path, (w, h), sounds).and_then(|live| {
+        let first = MixFirst::of(sounds, setup.sounds, true);
+        let made = Live::open(path, (w, h), first.track(sounds), first.layout()).and_then(|live| {
             let writer = Self::with(Target::Live(&live), w, h, fps, kbps, gpu.clone(), 0, setup);
             match writer {
                 Ok(mut writer) => {
                     live.listen(&writer.writer);
                     writer.live = Some(live);
+                    writer.first = first.into();
                     Ok(writer)
                 }
                 Err(e) => {
@@ -314,12 +317,18 @@ impl Writer {
     /// Finishes a recording: when no more could be written, what's before that is saved. Then this says why.
     pub fn end(mut self) -> Result<Option<String>, String> {
         self.finished = true;
+        let rest = self.end_mix();
         // (Each of them, also after one that fails.)
         let ended: Vec<_> = self.writers().map(|writer| unsafe { writer.Finalize() }).collect();
         let ended = ended.into_iter().collect::<Result<(), _>>().map_err(|e| format!("Couldn't finish the video: {e}"));
         match &self.live {
-            Some(live) => live.end().map(|short| short.or(ended.err())),
-            None => ended.map(|()| None),
+            Some(live) => live.end().map(|short| short.or(ended.err()).or(rest.err())),
+            None => {
+                ended?;
+                // (Without the marks its sounds would play twice.)
+                let marked = self.marked.as_ref().map_or(Ok(()), |path| self.first.borrow().layout().mark(path));
+                Ok(rest.and(marked).err())
+            }
         }
     }
 }
@@ -361,7 +370,7 @@ mod tests {
 
     fn joined(what: &str) -> (std::path::PathBuf, Joined) {
         let to = own_place(what);
-        (to.clone(), Joined::new(File::create(to).unwrap(), (640, 360), 1).unwrap())
+        (to.clone(), Joined::new(File::create(to).unwrap(), (640, 360), 1, Layout::Together).unwrap())
     }
 
     /// A recording that is stopped at once has one picture, which stays for a moment.

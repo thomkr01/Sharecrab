@@ -3,6 +3,7 @@
 use super::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
 use super::reader::{Next, Picture, Reader};
 use crate::sound::{Chunk, Mixer, RATE};
+use crate::mixfirst::Layout;
 use crate::movie::begins;
 use crate::mf::has_room;
 use std::io::{BufWriter, Write};
@@ -109,7 +110,11 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     // Even sizes (the encoders need them), never wider than asked.
     let (ow, oh) = if width > 0 && width < w { (width, (u64::from(h) * u64::from(width) / u64::from(w)) as u32) } else { (w, h) };
     let (ow, oh) = ((ow & !1).max(2), (oh & !1).max(2));
-    let count = reader.sounds();
+    let layout = reader.layout;
+    let only_first = layout.only_first(&edit.volumes);
+    // (A kind with one track gets only what is heard.)
+    let count = if only_first && matches!(kind, Kind::WebM(_)) { reader.sounds().min(1) } else { reader.sounds() };
+    let sounds = if only_first { layout } else { Layout::Mix };
     let mut kbps = 0;
     let whole = facts.map_or(0, |f| f.length);
     let until = if end > start { end.min(whole) } else { whole };
@@ -118,8 +123,8 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
         Kind::Windows(codec, bpp) => {
             kbps = ((f64::from(ow) * f64::from(oh) * f64::from(fps) * bpp / 1000.0).round() as u32).clamp(300, 200_000);
             // (With 192 kbps of sound.)
-            has_room(from, to, long as f64 / whole.max(1) as f64, Some((f64::from(kbps + 192 * count as u32) * long as f64 / 80_000.) as u64))?;
-            (Sink::Mp4(Writer::set_up(to, ow, oh, fps, kbps, count, Setup { codec, ..OURS })?), count)
+            has_room(from, to, long as f64 / whole.max(1) as f64, Some((f64::from(kbps + 192 * sounds.tracks(count) as u32) * long as f64 / 80_000.) as u64))?;
+            (Sink::Mp4(Writer::set_up(to, ow, oh, fps, kbps, count, Setup { codec, sounds, ..OURS })?), count)
         }
         Kind::WebM(quality) => {
             let file = BufWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
@@ -127,9 +132,10 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
             (Sink::WebM { movie, w: ow as usize, h: oh as usize }, count.min(1))
         }
     };
-    let mut sounds = Sounds { edit, parts: &parts, mix: (count > tracks).then(|| Mixer::new(count)) };
+    let mut sounds = Sounds { edit, parts: &parts, mix: (count > tracks).then(|| Mixer::new(count).waiting(Mixer::APART)) };
     // (The first picture was read only for its size.)
     drop(first);
+    (count..reader.sounds()).for_each(|track| reader.leave_sound(track));
     reader.jump(start)?;
     let frame = 10_000_000 / i64::from(fps);
     // Where what's saved begins, in the source and in its parts, once there is a picture. (Where sound comes before

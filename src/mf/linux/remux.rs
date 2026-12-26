@@ -2,6 +2,8 @@
 
 use super::reader::{key_place, stored, time_of, Kind};
 use crate::mp4file::{aac_entry, upright, video_entry, Copied, Holds, Mp4, Piece, CLOCK};
+use crate::mixfirst::Layout;
+use crate::mp4meta::Heard;
 use crate::mp4read::{Sample, Track};
 use crate::playback;
 use std::collections::VecDeque;
@@ -94,6 +96,7 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     if parts.iter().all(|p| p.from.sound) {
         return Err("There is no picture in that part.".into());
     }
+    let first_sound = tracks.iter().find(|t| t.sound).is_some_and(|first| parts.iter().any(|p| std::ptr::eq(p.from, first)));
     let holds = parts.iter().map(Part::holds).collect();
     let e = |e: std::io::Error| e.to_string();
     let mut out = Mp4::new(File::create(to).map_err(|e| format!("Couldn't create the file: {e}"))?, holds).map_err(e)?;
@@ -122,6 +125,10 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     let length = out.length();
     let (_, short) = out.finish().map_err(|e| format!("Couldn't finish the file: {e}"))?;
     short.map_or(Ok(()), |e| Err(format!("Couldn't finish the file: {e}")))?;
+    // (A sound that has nothing in this part isn't in it. Without the first, the others are for themselves.)
+    if first_sound {
+        Layout::of(from).mark(to)?;
+    }
     // (Other players don't look for the shape of pixels in the pictures themselves.)
     let (marks, kept) = (crate::marks::of(from), crate::marks::of(to));
     let shape = marks.shape.or_else(|| said_shape(pictures.entries.first()?)).unwrap_or((1, 1));
@@ -145,7 +152,7 @@ fn indexed(path: &Path) -> Answer<Vec<Track>> {
     let mut kinds: Vec<(Option<Kind>, TimeBase)> = Vec::new();
     for t in reader.tracks() {
         let (Some(says), Some(base)) = (&t.codec_params, t.time_base) else { continue };
-        let mut track = Track { id: t.id, sound: false, clock: CLOCK, entries: Vec::new(), samples: Vec::new(), begins: 0, waits: 0, seen: upright((0, 0)) };
+        let mut track = Track { id: t.id, sound: false, clock: CLOCK, entries: Vec::new(), samples: Vec::new(), begins: 0, waits: 0, heard: Heard::ALWAYS, seen: upright((0, 0)) };
         if let Some(v) = says.video().filter(|_| kinds.iter().all(|k| k.0.is_none())) {
             let size = (v.width.unwrap_or(0), v.height.unwrap_or(0));
             let config = v.extra_data.first().filter(|_| v.codec == CODEC_ID_H264).ok_or(NOT_SO)?;

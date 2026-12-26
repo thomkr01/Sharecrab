@@ -1,7 +1,7 @@
 //! The index of an MP4 or MOV file: where each picture and piece of sound is, when it is shown and
 //! which pictures need no earlier one. Also of files in parts (`moof`).
 
-use crate::mp4meta::{boxes, inside};
+use crate::mp4meta::{boxes, inside, Heard};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -34,6 +34,8 @@ pub struct Track {
     pub begins: i64,
     #[cfg_attr(windows, allow(dead_code))]
     pub waits: i64,
+    /// Whether it's played with the others.
+    pub heard: Heard,
     /// How its pictures are turned, and their size, as the file has it (44 bytes).
     pub seen: Vec<u8>,
 }
@@ -86,6 +88,7 @@ fn track(trak: &[u8], movie: u32, room: &mut usize) -> Option<Track> {
     let tkhd = Table(inside(trak, b"tkhd")?);
     let id = tkhd.u32(if *tkhd.0.first()? == 1 { 20 } else { 12 })?;
     let seen = tkhd.0.get(if tkhd.0[0] == 1 { 52 } else { 40 }..)?.get(..44)?.to_vec();
+    let heard = crate::mp4meta::heard_in(tkhd.0)?;
     let mdia = inside(trak, b"mdia")?;
     let sound = match inside(mdia, b"hdlr")?.get(8..12)? {
         b"vide" => false,
@@ -105,7 +108,7 @@ fn track(trak: &[u8], movie: u32, room: &mut usize) -> Option<Track> {
     *room -= samples.len();
     let (begins, waits) = edits(trak).unwrap_or_default();
     let waits = (i128::from(waits) * 10_000_000 / i128::from(movie.max(1))).min(LATEST.into()) as i64;
-    (!entries.is_empty()).then_some(Track { id, sound, clock, entries, samples, begins, waits, seen })
+    (!entries.is_empty()).then_some(Track { id, sound, clock, entries, samples, begins, waits, heard, seen })
 }
 
 /// Where the file begins in a track, in the track's own time, and how long it waits before that, in the

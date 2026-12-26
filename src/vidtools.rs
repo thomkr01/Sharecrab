@@ -544,7 +544,7 @@ mod tests {
     }
 
     /// A video with a tone on each of two sound tracks, as a recording with a microphone has:
-    /// played, saved and trimmed, both are still there.
+    /// played, saved and trimmed, both are still there, behind their mix.
     #[test]
     #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
     fn both_sound_tracks_are_played_and_kept() {
@@ -579,8 +579,8 @@ mod tests {
         let both = |file: &Path, secs: f64| {
             let tracks = std::fs::read(file).unwrap().windows(4).filter(|b| *b == b"soun").count();
             let got = heard(file, 0.0);
-            assert_eq!(in_order(file), [(true, false), (false, true)], "{}", file.display());
-            assert!(tracks == 2 && got.0 && got.1 && (got.2 - secs).abs() < 0.2, "{}: {tracks} tracks, heard {got:?}", file.display());
+            assert_eq!(in_order(file), [(true, true), (true, false), (false, true)], "{}", file.display());
+            assert!(tracks == 3 && got.0 && got.1 && (got.2 - secs).abs() < 0.2, "{}: {tracks} tracks, heard {got:?}", file.display());
         };
         both(&src, 3.0);
         let got = heard(&src, 2.0);

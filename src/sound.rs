@@ -53,6 +53,10 @@ pub struct Mixer {
 
 impl Mixer {
     pub const WAIT: u64 = RATE as u64 / 5;
+    /// Sound of a recording comes at most so many frames after it was heard.
+    pub const LATEST: u64 = RATE as u64 * 3 / 2;
+    /// The sounds of a file are stored at most so many frames apart.
+    pub const APART: u64 = RATE as u64 * 10;
 
     pub fn new(tracks: usize) -> Mixer {
         Mixer::starting(tracks, 0)
@@ -64,7 +68,6 @@ impl Mixer {
     }
 
     /// One that waits for so many frames.
-    #[cfg(target_os = "linux")]
     pub fn waiting(self, wait: u64) -> Mixer {
         Mixer { wait, ..self }
     }

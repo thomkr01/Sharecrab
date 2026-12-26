@@ -1,13 +1,10 @@
 //! A recording as a WebM file: VP9 pictures and one Opus track. For builds without the H.264 encoder.
 
 use super::coder::Coded;
-use crate::sound::{Chunk, Mixer, RATE};
+use crate::sound::{Chunk, Mixer};
 use rusty_webm::CodedMovie;
 use std::fs::File;
 use std::io::{self, BufWriter};
-
-/// Sound comes at most so many samples after it was heard.
-pub const LATEST: u64 = RATE as u64 * 3 / 2;
 
 type Answer<T> = Result<T, String>;
 
@@ -29,7 +26,7 @@ impl WebM {
         let same = file.try_clone().map_err(|e| e.to_string())?;
         let movie = CodedMovie::new(BufWriter::new(file), w as usize, h as usize, sounds > 0).map_err(|e| e.to_string())?;
         // (A track of its own may have sound that comes late, so the mix waits for that as well.)
-        let mix = (sounds > 0).then(|| Mixer::new(sounds).waiting(LATEST));
+        let mix = (sounds > 0).then(|| Mixer::new(sounds).waiting(Mixer::LATEST));
         Ok(WebM { movie: Some(movie), file: same, begun: false, mix, broken: None })
     }
 
@@ -87,7 +84,7 @@ mod tests {
 
     /// Pictures at 30 a second; the first one comes a little after the beginning.
     fn film(file: &std::path::Path, seconds: i64) -> Answer<()> {
-        let writer = Writer::set_up(file, 320, 180, 30, 8000, 2, Setup { codec: Codec::Vp9, live: true })?;
+        let writer = Writer::set_up(file, 320, 180, 30, 8000, 2, Setup { codec: Codec::Vp9, live: true, ..crate::mf::OURS })?;
         let mut written = Ok(());
         for i in 0..seconds * 30 {
             let px: Vec<u8> = (0..320 * 180 * 4i64).map(|p| (p * (i + 7) >> 6) as u8).collect();

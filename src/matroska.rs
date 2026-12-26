@@ -44,6 +44,12 @@ pub fn length(path: &Path) -> Option<f64> {
     Some(end.at() as f64 * step).filter(|_| end.any && blocks.failed.is_none())
 }
 
+/// Whether each sound track is one that is played when nobody chooses. None: it's no such file.
+pub fn sounds_on(path: &Path) -> Option<Vec<bool>> {
+    let tracks = first(path, &[], |id, _| id == TRACKS, 64 << 20)?;
+    Some(elements(&tracks).filter(|e| e.0 == 0xAE && uint(e.1, 0x83) == Some(2)).map(|e| uint(e.1, 0x88) != Some(0)).collect())
+}
+
 /// The time of the first thing in a file, in seconds. A piece of a longer video can keep its times.
 pub fn begins(path: &Path) -> Option<f64> {
     let mut blocks = Blocks::open(path)?;

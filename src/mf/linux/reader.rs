@@ -5,6 +5,7 @@ use crate::sound::{Converter, Follows, RATE};
 use crate::gpu::Yuv;
 use crate::icons::Room;
 use crate::marks::Marks;
+use crate::mixfirst::Layout;
 use crate::mp4read::{Sample, Track};
 use crate::playback::{self, eight, Timed, Times};
 use nanocodec::{av1, common::{BitDepths, ChromaFormat, ShownPicture}, vp9, PlaneIndex};
@@ -673,6 +674,8 @@ pub struct Reader {
     source: Source,
     pictures: Option<Pictures>,
     sounds: Vec<Sound>,
+    /// How the file's sounds belong together.
+    pub layout: Layout,
     ready: VecDeque<Next>,
     /// Only packets after a picture that needs no earlier one can be decoded: that one was read.
     keyed: bool,
@@ -727,10 +730,15 @@ impl Reader {
         };
         // The sound tracks that can be decoded get their numbers in the file's order.
         let mut source = source;
+        let layout = Layout::of(path);
+        // (The mix isn't one of them: they are mixed here.)
         let mut voices = Vec::new();
-        let mut number = |id: u32, number: &mut usize| {
+        let mut number = |id: u32, number: &mut usize, skip: bool| {
             if *number == 0 {
                 return true;
+            }
+            if skip {
+                return false;
             }
             let says = names.iter().find(|n| n.0 == id && sounds).and_then(|n| n.1.as_ref());
             let Some(voice) = says.and_then(|says| Sound::new(says)) else { return false };
@@ -739,11 +747,14 @@ impl Reader {
             true
         };
         match &mut source {
-            Source::Mp4 { tracks, .. } => tracks.retain_mut(|t| number(t.track.id, &mut t.number)),
-            Source::Other { tracks, .. } => tracks.retain_mut(|t| number(t.id, &mut t.number)),
+            Source::Mp4 { tracks, .. } => tracks.retain_mut(|t| number(t.track.id, &mut t.number, layout.leaves_out(t.track.heard))),
+            Source::Other { tracks, .. } => {
+                let mix = tracks.iter().find(|t| t.number > 0).filter(|_| layout.left_out() > 0).map(|t| t.id);
+                tracks.retain_mut(|t| number(t.id, &mut t.number, mix == Some(t.id)));
+            }
         }
         let pictures = if pictures { Some(Pictures::new(kinds, &crate::marks::of(path), said)?) } else { None };
-        Ok(Reader { source, pictures, sounds: voices, ready: VecDeque::new(), keyed: true, over: false, from: 0, end, times: Times::of(path) })
+        Ok(Reader { source, pictures, sounds: voices, layout, ready: VecDeque::new(), keyed: true, over: false, from: 0, end, times: Times::of(path) })
     }
 
     /// How many sound tracks it reads.
@@ -856,7 +867,9 @@ pub fn facts(path: &Path) -> Option<Facts> {
         let length = tracks.iter().map(Track::length).max()?;
         let pictures = tracks.iter().find(|t| !t.sound);
         let stays = pictures.and_then(|t| most(t.samples.iter().map(|s| t.from_clock(s.stays.into())))).unwrap_or(0);
-        return Some(Facts { length, sounds: tracks.iter().filter(|t| t.sound).count(), stays });
+        let layout = Layout::of(path);
+        let sounds = tracks.iter().filter(|t| t.sound && !layout.leaves_out(t.heard)).count();
+        return Some(Facts { length, sounds, stays });
     }
     let mut reader = playback::reader(path).ok()?;
     let sounds = reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count();

@@ -182,7 +182,7 @@ pub(super) fn sound_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> D
     div()
         .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays, in recordings. Replay always keeps it.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v).children(instead(Hardware::Speakers, s, here)))
         .children(desktop)
-        .child(card_below("\u{E720}", "Microphone", crate::movie::by_kind("In recordings, its own track in the MP4 beside the desktop sound.", "In recordings, mixed with the desktop sound."), col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)).children(instead(Hardware::Microphone, s, here)))
+        .child(card_below("\u{E720}", "Microphone", crate::movie::by_kind("In recordings, heard with the desktop sound. The MP4 also keeps each on its own track, to change later.", "In recordings, mixed with the desktop sound."), col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)).children(instead(Hardware::Microphone, s, here)))
         .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
 }
 

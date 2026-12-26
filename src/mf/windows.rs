@@ -10,6 +10,7 @@ mod sounds;
 pub use crate::movie::*;
 pub use play::*;
 use crate::gpu::cut;
+use crate::mixfirst::{Layout, MixFirst};
 use crate::reading::Reader;
 use sounds::{add_sound, sound_sample};
 pub use crate::soundtracks::every_sound;
@@ -70,8 +71,14 @@ pub struct Writer {
     h: u32,
     /// Where a recording goes that plays however it ends: it has the sound tracks then.
     live: Option<live::Live>,
-    /// Sound tracks (AAC), in the order of the recording's sources.
+    /// Its sound tracks (AAC). A recording's are in `live`.
     audio: Vec<u32>,
+    /// Makes them out of the recording's sources.
+    first: std::cell::RefCell<MixFirst>,
+    /// How many sources ended.
+    ended: std::cell::Cell<usize>,
+    /// The file, when it has to be marked at its end.
+    marked: Option<std::path::PathBuf>,
     /// The kind of video, in words.
     name: &'static str,
     /// Turns pictures from memory into video pictures on the graphics card.
@@ -199,15 +206,17 @@ pub struct Setup {
     pub keys: bool,
     /// For a recording: what is in the file by then plays, however Sharecrab or the PC ends.
     pub live: bool,
+    /// What an MP4 with several sounds gets.
+    pub sounds: Layout,
 }
 
 /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
 /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
-pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false };
+pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false, sounds: Layout::Mix };
 pub const RECORDING: Setup = Setup { saves: true, keys: true, live: true, ..OURS };
 /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
 /// profile and low latency, through the same Windows encoder.
-pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false };
+pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false, keys: false, live: false, sounds: Layout::Mix };
 
 /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
 /// measuring.
@@ -405,14 +414,18 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
         let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
         let (.., w, h) = part;
         let parts = edit.saved(start, end);
-        let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
         // Even sizes (the encoders need them), never wider than asked.
         let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
         ow = (ow & !1).max(2);
         oh = (oh & !1).max(2);
         let separate = matches!(kind, Kind::Windows(codec, _) if codec != Codec::Wmv);
+        let layout = Layout::of(from);
+        let only_first = layout.only_first(&edit.volumes);
+        // (A kind with one track gets only what is heard.)
+        let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from, layout, only_first && !separate) } else { Default::default() };
+        let sounds = if only_first { layout } else { Layout::Mix };
         let tracks = if separate { audio.count() } else { audio.count().min(1) };
-        let mut mix = (audio.count() > tracks).then(|| crate::sound::Mixer::new(audio.count()));
+        let mut mix = (audio.count() > tracks).then(|| crate::sound::Mixer::new(audio.count()).waiting(crate::sound::Mixer::APART));
         let mut kbps = 0;
         let length = length_of(&reader, from).unwrap_or(0);
         let until = if end > start { end.min(length) } else { length };
@@ -421,8 +434,8 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
             Kind::Windows(codec, bpp) => {
                 kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
                 // (With 192 kbps of sound.)
-                super::has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long as f64 / 80_000.) as u64))?;
-                let setup = Setup { codec, tuned: true, card, ..OURS };
+                super::has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * sounds.tracks(tracks) as u32) * long as f64 / 80_000.) as u64))?;
+                let setup = Setup { codec, tuned: true, card, sounds, ..OURS };
                 let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
                 let to = to.map_err(Fault::Writer)?;
                 Sink::Windows(to, (0..tracks).map(|_| Default::default()).collect())
@@ -779,7 +792,9 @@ fn play_with(open: &mut Open, view: &crate::playback::View, path: &std::path::Pa
             // (It was left out at the end of the file, as each stream is.)
             reader.SetStreamSelection(vs, true).map_err(e)?;
         }
-        let mut audio = crate::soundtracks::Tracks::open(reader, path);
+        // (While it's edited, `levels` says which are heard.)
+        let layout = Layout::of(path);
+        let mut audio = crate::soundtracks::Tracks::open(reader, path, layout, view.levels.is_none() && layout.only_first(&[]));
         if has_sound && audio.count() == 0 && !emit(start, Output::SilentTrack) {
             return Ok(true);
         }
@@ -1132,12 +1147,7 @@ impl Writer {
         }
     }
 
-    /// No more sound comes in `track`: the pictures after it don't wait for any.
-    pub fn sound_ends(&self, track: usize) -> Result<(), String> {
-        self.audio.get(track).map_or(Ok(()), |&stream| unsafe { self.writer.NotifyEndOfSegment(stream) }).map_err(|e| e.to_string())
-    }
-
-    /// `audio`: how many sound tracks the file gets.
+    /// `audio`: how many sounds go into the file.
     pub fn new(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Result<Writer, String> {
         Self::set_up(path, w, h, fps, bitrate_kbps, audio, OURS)
     }
@@ -1168,19 +1178,6 @@ impl Writer {
         Self::with(to, w, h, fps, bitrate_kbps, Some((device, mgr)), audio, OURS)
     }
 
-    /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
-    /// frame `start` of the recording.
-    pub fn write_audio(&self, track: usize, start: u64, samples: &[i16]) -> Result<(), String> {
-        if let Some(live) = &self.live {
-            return live.sound(track, start, samples);
-        }
-        let Some(&stream) = self.audio.get(track) else { return Ok(()) };
-        if samples.is_empty() {
-            return Ok(());
-        }
-        unsafe { sound_sample(start, samples).and_then(|s| self.put(stream, &s)).map_err(|e| e.to_string()) }
-    }
-
     pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
         unsafe {
             sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
@@ -1202,11 +1199,11 @@ impl Writer {
         fps: u32,
         bitrate_kbps: u32,
         gpu: Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)>,
-        audio_tracks: usize,
+        sounds: usize,
         setup: Setup,
     ) -> Result<Writer, String> {
         if let (Target::File(path), true) = (to, setup.live) {
-            return Self::live(path, w, h, fps, bitrate_kbps, gpu, audio_tracks, setup);
+            return Self::live(path, w, h, fps, bitrate_kbps, gpu, sounds, setup);
         }
         // (First, so that it's last to go when the encoder can't start.)
         let trim = gpu.as_ref().map(|g| Trim(g.0.clone()));
@@ -1269,20 +1266,19 @@ impl Writer {
             // other settings still count.)
             if setup.saves && (takes.is_err() || !encoder_of(&writer, stream, name).starts_with("NVIDIA")) {
                 drop(writer);
-                return Self::with(to, w, h, fps, bitrate_kbps, gpu, audio_tracks, Setup { saves: false, ..asked });
+                return Self::with(to, w, h, fps, bitrate_kbps, gpu, sounds, Setup { saves: false, ..asked });
             }
             takes
                 // (Not every maker's encoder knows them. One that puts pictures out of order then can't write a recording
                 // that is open: see `live`.)
                 .or_else(|e| if params.is_some() && !setup.live { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
                 .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
-            let mut audio = Vec::new();
-            for _ in 0..audio_tracks {
-                audio.push(add_sound(&writer, setup.codec)?);
-            }
+            let first = MixFirst::of(sounds, setup.sounds, setup.live);
+            let audio = (0..first.track(sounds)).map(|_| add_sound(&writer, setup.codec)).collect::<Result<_, _>>()?;
+            let marked = if let Target::File(path) = to { Some(path.to_path_buf()) } else { None };
             writer.BeginWriting().map_err(|e| e.to_string())?;
             let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
+            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, first: first.into(), ended: Default::default(), marked, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
         }
     }
 
@@ -1693,6 +1689,7 @@ pub fn facts(path: &std::path::Path) -> Option<(f64, usize, f64)> {
             stream += 1;
         }
         let fps = (rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64;
+        let sounds = sounds - Layout::of(path).left_out().min(sounds);
         (length > 0.).then_some((length, sounds, 1. / if (1. ..=240.).contains(&fps) { fps } else { 30. }))
     }
 }
@@ -1918,6 +1915,7 @@ fn remux_with(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64
             put(&writer, &stuck, out, &s).map_err(e)?;
         }
         writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
+        Layout::of(from).mark(to)?;
         // (Windows' writer keeps the mark of a turned picture, but not all others.)
         let (kept, shape) = (crate::marks::of(to), pixel_shape(&reader, picture, &marks));
         if kept.turn != marks.turn || !crate::marks::alike(kept.shape.unwrap_or((1, 1)), shape) {

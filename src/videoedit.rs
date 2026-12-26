@@ -3,6 +3,7 @@
 //! work (split, delete, undo). It doesn't play anything: it says where the player should be.
 
 use crate::style::*;
+use crate::mixfirst;
 use crate::cutlist::{CutList, Levels, Row, State, SHORT};
 use crate::icons::{geo::*, pad, pal, At, Brush, Press, Touch};
 use crate::strip::Strip;
@@ -141,6 +142,12 @@ impl VideoEdit {
             note: String::new(),
             drawn: Default::default(),
         }
+    }
+
+    /// The file's sound tracks belong together like this.
+    pub fn belong(&mut self, layout: mixfirst::Layout) {
+        self.list.layout = layout;
+        self.changed();
     }
 
     /// Go on with an edit that Windows ended Sharecrab over.
@@ -351,6 +358,10 @@ impl VideoEdit {
         self.changed();
     }
 
+    fn only_first(&self) -> String {
+        format!("Only {} is heard. Mute it to hear the others.", name(0, self.list.rows().len(), self.list.layout))
+    }
+
     /// What it says under the time line.
     pub fn status(&self) -> String {
         if !self.note.is_empty() {
@@ -364,10 +375,13 @@ impl VideoEdit {
                 let goes = if self.list.pieces().len() > 1 { "Delete removes it and the rest closes up." } else { "Split (S) makes more pieces." };
                 format!("Piece {} selected, {}.  {goes}", i + 1, clock(p.to - p.from))
             }
+            // (A voice that is silenced here is still in the first one.)
+            Some((_, Some(track), _)) if track > 0 && self.list.only_first() => self.only_first(),
             Some((i, Some(track), p)) => {
                 let silent = p.silent >> track & 1 == 1;
-                format!("{} in piece {}.  Delete {}.", name(track, self.list.rows().len()), i + 1, if silent { "brings its sound back" } else { "silences it" })
+                format!("{} in piece {}.  Delete {}.", name(track, self.list.rows().len(), self.list.layout), i + 1, if silent { "brings its sound back" } else { "silences it" })
             }
+            None if self.list.only_first() => format!("New length {}  {}", clock(self.list.length()), self.only_first()),
             None => format!("New length {}", clock(self.list.length())),
         }
     }
@@ -422,7 +436,7 @@ impl VideoEdit {
             window.request_animation_frame();
         }
         let (head, trimmed, selected) = (self.list.line_of(self.head), self.list.trimmed(), self.selected);
-        let drawn = self.drawn.clone();
+        let (drawn, belong) = (self.drawn.clone(), self.list.layout);
         let paint = move |b: &mut Brush, all: Rect, _: bool| {
             drawn.set(Some(all));
             let layout = Layout { all, tracks };
@@ -437,7 +451,7 @@ impl VideoEdit {
             name_at(b, pictures, pictures.center().y, "Video");
             for (track, row) in rows.iter().enumerate() {
                 let r = layout.row(Some(track));
-                name_at(b, r, r.top() + 12., &name(track, tracks));
+                name_at(b, r, r.top() + 12., &name(track, tracks, belong));
                 let (button, slider) = layout.controls(track);
                 b.icon(button.center(), if row.muted { "\u{E74F}" } else { "\u{E767}" }, BUTTON, pal().text);
                 let y = slider.center().y;
@@ -503,8 +517,10 @@ impl VideoEdit {
 }
 
 /// What a sound row is called. Sharecrab records what the computer plays first, the microphone second.
-fn name(track: usize, tracks: usize) -> String {
+fn name(track: usize, tracks: usize, layout: mixfirst::Layout) -> String {
     match (tracks, track) {
+        // (Another program chose what the first one holds.)
+        _ if layout == mixfirst::Layout::First => format!("Sound {}", track + 1),
         (1, _) => "Sound".into(),
         (2, 0) => "PC sound".into(),
         (2, 1) => "Microphone".into(),
