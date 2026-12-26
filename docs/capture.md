@@ -14,6 +14,10 @@ adds no row twice. **Reverse** starts automatic scrolling in the other direction
 Use **Capture region and draw**, or press **D** in the area picker. The tools of the editor open beside the region.
 Press **Enter** when you are done.
 
+## Capture with a command
+
+On Windows, use `Sharecrab.exe --capture region`, for example in a script or on a key of a keypad. The words are the same as on Linux.
+
 ## Recording
 
 Set the pictures per second to 24, 30 or 60 in **Settings › Screen recording › Frame rate**. GIFs have a frame rate of

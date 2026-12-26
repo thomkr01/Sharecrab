@@ -37,7 +37,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("icons.rs", 4, "measures of the setup, which is a window only on Windows"),
     ("imgtools.rs", 3, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
     ("logreport.rs", 1, "what a line of the report says about the computer"),
-    ("main.rs", 26, "which modules there are, how each system installs, and the program that runs a model on the graphics card"),
+    ("main.rs", 25, "which modules there are, how each system installs, and the program that runs a model on the graphics card"),
     ("marks.rs", 4, "H.264 between start codes, which only the encoders of Windows give"),
     ("mf.rs", 4, "each system reads and writes videos its own way, in src/mf"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),

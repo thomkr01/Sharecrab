@@ -381,14 +381,15 @@ fn main() -> Ended {
         i += 1;
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(says) = native::unknown_word(&args) {
-            return Err(says);
-        }
-        // A key of the desktop: no window comes with it.
-        minimized |= native::by_key(&args);
+    if let Some(says) = action::unknown_word(&args) {
+        // (There is no console to print it to.)
+        #[cfg(windows)]
+        sys::last_word(&says);
+        return Err(says);
     }
+    let asked = action::asked_action(&args);
+    // No window comes with a command.
+    minimized |= asked.is_some();
     if edit.is_some() {
         minimized = true; // Only the editor's window comes up.
     }
@@ -397,14 +398,16 @@ fn main() -> Ended {
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
     rescue::wait_for_the_old(&args);
     if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
-        if let Some(p) = &edit {
-            // That copy is still starting: the picture waits for it.
-            for _ in 0..50 {
-                if native::edit_in_running(p) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+        // That copy can still be starting: the picture or the command waits for it.
+        let told = || edit.as_ref().is_none_or(|p| native::edit_in_running(p)) && asked.is_none_or(native::run_in_running);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !told() {
+            if std::time::Instant::now() > until {
+                let says = format!("The {} that runs doesn't answer. Close it in its tray menu, or end it, and try again.", APP_NAME);
+                sys::last_word(&says);
+                return Err(says);
             }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         return Ok(());
     }
@@ -523,8 +526,7 @@ fn main() -> Ended {
         });
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());
-        #[cfg(target_os = "linux")]
-        if let Some(action) = native::asked_action(&args) {
+        if let Some(action) = asked {
             native::run(action, false);
         }
     }

@@ -196,9 +196,52 @@ pub fn commands() -> Vec<(&'static str, Action)> {
     all.into_iter().map(|((_, command), action)| (command, action)).collect()
 }
 
+/// Where a command begins among these arguments.
+fn command_at(args: &[String]) -> Option<usize> {
+    let known = commands();
+    args.iter().position(|a| known.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
+}
+
+/// What the command asks for, also when this desktop can't do it: then that is said. `--capture` alone is a region.
+pub fn asked_action(args: &[String]) -> Option<Action> {
+    let at = command_at(args)?;
+    let what = args.get(at + 1).map_or("region", String::as_str);
+    let asked = format!("sharecrab {} {what}", args[at]);
+    commands().into_iter().find(|c| c.0 == asked).map(|c| c.1)
+}
+
+/// What to say when no command has this word: nothing would come of it.
+pub fn unknown_word(args: &[String]) -> Option<String> {
+    let at = command_at(args)?;
+    if asked_action(args).is_some() {
+        return None;
+    }
+    let words: Vec<_> = commands().into_iter().map(|c| c.0.split(' ').skip(1)).filter_map(|mut c| (c.next()? == args[at]).then(|| c.next())?).collect();
+    let wrong = args.get(at + 1).map(|a| format!(", not \u{201C}{a}\u{201D}")).unwrap_or_default();
+    Some(format!("{} takes one of these{wrong}: {}.", args[at], words.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_is_asked_for_by_its_words() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(asked_action(&args("--capture region")) == Some(Action::Region));
+        assert!(asked_action(&args("--capture")) == Some(Action::Region));
+        assert!(asked_action(&args("--capture nothing")).is_none());
+        assert!(asked_action(&args("--minimized")).is_none());
+        // A word that is wrong or missing is said, with the right ones.
+        for known in ["--capture region", "--capture", "--pin", "--window on-top", "--minimized", "--edit a.png"] {
+            assert_eq!(unknown_word(&args(known)), None, "{known}");
+        }
+        assert_eq!(unknown_word(&args("--window ontop")).unwrap(), "--window takes one of these, not \u{201C}ontop\u{201D}: on-top, borderless.");
+        assert!(unknown_word(&args("--capture regoin")).unwrap().contains("region, draw, screen, live-region"));
+        assert!(unknown_word(&args("--show")).unwrap().starts_with("--show takes one of these: toolbar"));
+        // (Also where the desktop can't do it: `do_action` says so.)
+        assert!(asked_action(&args("--window on-top")) == Some(Action::TopMost));
+    }
 
     #[test]
     fn each_command_is_its_own() {

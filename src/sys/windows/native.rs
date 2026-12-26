@@ -119,6 +119,8 @@ pub fn waits(of: &[u32]) -> Option<bool> {
 
 /// Marks the message that carries a picture's path to the running Sharecrab.
 const EDIT_FILE: usize = 0x5343_4544;
+/// And the message with the name of an action to run.
+const COMMAND: usize = 0x5343_434D;
 /// And the message with the file type the video editor saved in, for the settings.
 const EDITOR_FORMAT: usize = 0x5343_5646;
 
@@ -126,16 +128,26 @@ const EDITOR_FORMAT: usize = 0x5343_5646;
 pub fn edit_in_running(p: &std::path::Path) -> bool {
     let path = std::path::absolute(p).unwrap_or_else(|_| p.into());
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    send_running(EDIT_FILE, path.as_os_str())
+    send_running(EDIT_FILE, path.as_os_str(), 0)
+}
+
+/// Run a command in the running Sharecrab (another version can count the actions in another way, so by its
+/// name). False when none is running.
+pub fn run_in_running(action: Action) -> bool {
+    static ONCE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::naming::random_u64() as usize | 1);
+    // (The picker comes to the front.)
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    action.info().command.is_some_and(|(_, words)| send_running(COMMAND, words.as_ref(), *ONCE))
 }
 
 /// Have the running Sharecrab keep this in its settings. False when none is running.
 pub fn format_to_running(name: &str) -> bool {
-    send_running(EDITOR_FORMAT, name.as_ref())
+    send_running(EDITOR_FORMAT, name.as_ref(), 0)
 }
 
-/// Hand a text to the running Sharecrab. Whether it took it.
-fn send_running(what: usize, text: &std::ffi::OsStr) -> bool {
+/// Hand a text to the running Sharecrab. Whether it took it. No: it can still take it later. So something that must
+/// not happen twice has a number, the same each time it's sent.
+fn send_running(what: usize, text: &std::ffi::OsStr, number: usize) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
     let text: Vec<u16> = text.encode_wide().collect();
@@ -146,7 +158,7 @@ fn send_running(what: usize, text: &std::ffi::OsStr) -> bool {
         }
         let data = COPYDATASTRUCT { dwData: what, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
         let mut taken = 0;
-        SendMessageTimeoutW(h, WM_COPYDATA, 0, &data as *const _ as LPARAM, SMTO_ABORTIFHUNG, 5000, &mut taken) != 0 && taken == 1
+        SendMessageTimeoutW(h, WM_COPYDATA, number, &data as *const _ as LPARAM, SMTO_ABORTIFHUNG, 5000, &mut taken) != 0 && taken == 1
     }
 }
 const AUTO_TIMER: usize = 77;
@@ -158,7 +170,7 @@ const DELAY_TIMER: usize = 79;
 const REPLAY_TIMER: usize = 80;
 /// Sharecrab's tray menu is open; a hotkey pressed meanwhile waits until it has closed.
 static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PENDING_HOTKEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static AFTER_MENU: crate::locks::Mutex<Vec<Action>> = crate::locks::Mutex::new(Vec::new());
 /// The hotkeys Windows took for Sharecrab, to know them in reported key presses: (row, key,
 /// modifier bits).
 static COMBOS: crate::locks::Mutex<Vec<(usize, u32, u8)>> = crate::locks::Mutex::new(Vec::new());
@@ -212,9 +224,24 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 /// Ask the helper thread to run an action. `from_ui` hides the main window first.
 pub fn run(action: Action, from_ui: bool) {
-    let h = HOST_HWND.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe { PostMessageW(h as HWND, WM_RUN, number_of(action), from_ui as isize) };
+    tell_once_up(WM_RUN, number_of(action), from_ui as isize);
+}
+
+/// The helper may still be starting: then it's told as soon as it's there.
+fn tell_once_up(msg: u32, wp: WPARAM, lp: LPARAM) {
+    let tell = move || {
+        let h = HOST_HWND.load(Ordering::SeqCst);
+        h != 0 && unsafe { PostMessageW(h as HWND, msg, wp, lp) } != 0
+    };
+    if !tell() {
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if tell() {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -540,19 +567,15 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 })
             });
             if let Some(a) = action {
-                if IN_TRAY_MENU.load(Ordering::SeqCst) {
-                    // Inside the tray menu's own loop: close the menu, run it right after.
-                    PENDING_HOTKEY.store(number_of(a) + 1, Ordering::SeqCst);
-                    EndMenu();
-                } else {
-                    act(a, false);
-                }
+                act_after_menu(a);
             }
             0
         }
         WM_RUN => {
-            if let Some(a) = action_of(wp) {
-                act(a, lp != 0);
+            match action_of(wp) {
+                Some(a) if lp != 0 => act(a, true),
+                Some(a) => act_after_menu(a),
+                None => {}
             }
             0
         }
@@ -616,11 +639,19 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             use std::os::windows::ffi::OsStringExt;
             let data = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
             let shared = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone()));
-            let Some(shared) = shared.filter(|_| matches!(data.dwData, EDIT_FILE | EDITOR_FORMAT) && !data.lpData.is_null()) else { return 0 };
+            let Some(shared) = shared.filter(|_| matches!(data.dwData, EDIT_FILE | EDITOR_FORMAT | COMMAND) && !data.lpData.is_null()) else { return 0 };
             let text: Vec<u16> = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             let text = std::ffi::OsString::from_wide(&text);
             if data.dwData == EDIT_FILE {
                 shared.send(Event::EditFile(text.into()));
+            } else if data.dwData == COMMAND {
+                let words = text.to_string_lossy();
+                let Some((_, action)) = crate::action::commands().into_iter().find(|c| c.0 == words) else { return 0 };
+                static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if LAST.swap(wp, Ordering::SeqCst) != wp {
+                    // (Not in here: the program that asks waits for this.)
+                    run(action, false);
+                }
             } else {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.editor_format = text.to_string_lossy().into_owned();
@@ -1006,11 +1037,9 @@ unsafe fn tray_menu(hwnd: HWND) {
     IN_TRAY_MENU.store(false, Ordering::SeqCst);
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    let pending = PENDING_HOTKEY.swap(0, Ordering::SeqCst);
-    if pending != 0 {
-        if let Some(a) = action_of(pending - 1) {
-            act(a, false);
-        }
+    let pending = std::mem::take(&mut *AFTER_MENU.lock().unwrap());
+    if !pending.is_empty() {
+        pending.into_iter().for_each(|a| act(a, false));
         return;
     }
     if cmd == 2000 {
@@ -1218,17 +1247,7 @@ const EARLY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3);
 /// games that read the keyboard themselves). One window per program receives them; the window
 /// system asks for them too when it starts, so this is asked again once it runs.
 pub fn listen_keys() {
-    // The helper may still be starting: it's asked as soon as it's there.
-    std::thread::spawn(|| {
-        for _ in 0..100 {
-            let h = HOST_HWND.load(Ordering::SeqCst);
-            if h != 0 {
-                unsafe { PostMessageW(h as HWND, WM_LISTEN_KEYS, 0, 0) };
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    });
+    tell_once_up(WM_LISTEN_KEYS, 0, 0);
 }
 
 unsafe fn register_raw_keys(hwnd: HWND) {
@@ -1504,6 +1523,18 @@ fn action_of(number: usize) -> Option<Action> {
 fn act(action: Action, from_ui: bool) {
     if let Some(shared) = shared() {
         do_action(shared, action, from_ui);
+    }
+}
+
+/// The same from outside Sharecrab's windows, where the tray menu can be open.
+fn act_after_menu(action: Action) {
+    if IN_TRAY_MENU.load(Ordering::SeqCst) {
+        // Inside the menu's own loop: close it, run this right after.
+        AFTER_MENU.lock().unwrap().push(action);
+        // SAFETY: on the helper thread, which shows that menu.
+        unsafe { EndMenu() };
+    } else {
+        act(action, false);
     }
 }
 

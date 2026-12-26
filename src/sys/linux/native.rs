@@ -230,6 +230,11 @@ pub fn end_running() -> bool {
     }
 }
 
+/// A running Sharecrab gets the command with the arguments of the new start (`signal_existing_instance`).
+pub fn run_in_running(_: Action) -> bool {
+    true
+}
+
 /// What later starts asked for while this one was still starting.
 static EARLY: Mutex<Vec<Vec<std::ffi::OsString>>> = Mutex::new(Vec::new());
 
@@ -244,7 +249,7 @@ fn started_again(args: &[std::ffi::OsString]) {
     let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if args.iter().any(|a| a == "--quit") {
         exit_now();
-    } else if let Some(action) = asked_action(&args) {
+    } else if let Some(action) = crate::action::asked_action(&args) {
         run(action, false);
     } else if let Some(p) = file {
         if let Some(shared) = SHARED.get() {
@@ -264,31 +269,6 @@ fn started_again(args: &[std::ffi::OsString]) {
     } else if !args.iter().any(|a| a == "--minimized" || a == "--tray") {
         ask(Ask::ShowMain);
     }
-}
-
-/// Whether a key of the desktop started this: no window comes with it.
-pub fn by_key(args: &[String]) -> bool {
-    let known = crate::action::commands();
-    args.iter().any(|a| known.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
-}
-
-/// What the command asks for, also when this desktop can't do it: then that is said. `--capture` alone is a region.
-pub fn asked_action(args: &[String]) -> Option<Action> {
-    let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
-    let what = args.get(at + 1).map_or("region", String::as_str);
-    let asked = format!("sharecrab {} {what}", args[at]);
-    crate::action::commands().into_iter().find(|c| c.0 == asked).map(|c| c.1)
-}
-
-/// What to say when no command has this word: nothing would come of it.
-pub fn unknown_word(args: &[String]) -> Option<String> {
-    let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
-    if asked_action(args).is_some() {
-        return None;
-    }
-    let words: Vec<_> = crate::action::commands().into_iter().map(|c| c.0.split(' ').skip(1)).filter_map(|mut c| (c.next()? == args[at]).then(|| c.next())?).collect();
-    let wrong = args.get(at + 1).map(|a| format!(", not \u{201C}{a}\u{201D}")).unwrap_or_default();
-    Some(format!("{} takes one of these{wrong}: {}.", args[at], words.join(", ")))
 }
 
 pub struct Alone {
@@ -1231,24 +1211,6 @@ mod tests {
             let hk = Hotkey { action: Action::Region, ctrl: false, alt: false, shift: false, win: false, key };
             assert!(press_of(&hk).is_some(), "{}", crate::settings::key_name(key));
         }
-    }
-
-    #[test]
-    fn an_action_is_asked_for_by_its_words() {
-        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert!(asked_action(&args("--capture region")) == Some(Action::Region));
-        assert!(asked_action(&args("--capture")) == Some(Action::Region));
-        assert!(asked_action(&args("--capture nothing")).is_none());
-        assert!(asked_action(&args("--minimized")).is_none());
-        // A word that is wrong or missing is said, with the right ones.
-        for known in ["--capture region", "--capture", "--pin", "--window on-top", "--minimized", "--edit a.png"] {
-            assert_eq!(unknown_word(&args(known)), None, "{known}");
-        }
-        assert_eq!(unknown_word(&args("--window ontop")).unwrap(), "--window takes one of these, not \u{201C}ontop\u{201D}: on-top, borderless.");
-        assert!(unknown_word(&args("--capture regoin")).unwrap().contains("region, draw, screen, live-region"));
-        assert!(unknown_word(&args("--show")).unwrap().starts_with("--show takes one of these: toolbar"));
-        // (Here no desktop runs that could do it, and `do_action` says so.)
-        assert!(asked_action(&args("--window on-top")) == Some(Action::TopMost));
     }
 
     /// Here no window can lie over the others. Settings from another desktop, or a command, can still ask for one.
