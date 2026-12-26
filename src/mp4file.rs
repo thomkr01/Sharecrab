@@ -284,7 +284,7 @@ pub fn mend(file: &mut File) -> io::Result<()> {
     let mut tracks = crate::mp4read::read(file).ok_or(wrong("it doesn't say what is in it"))?;
     for t in &mut tracks {
         // The last ones can be missing: the drive has a file's length before it has all that is in it.
-        if let Some(gone) = t.samples.iter().position(|s| s.at + UNSURE > end && !is_there(file, s, end)) {
+        if let Some(gone) = t.samples.iter().position(|s| s.at.saturating_add(UNSURE) > end && !is_there(file, s, end)) {
             t.samples.truncate(gone);
         }
         // (One can have stayed longer than its part said.)

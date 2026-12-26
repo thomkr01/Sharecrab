@@ -43,6 +43,8 @@ const LARGEST: u64 = 256 << 20;
 /// More pictures and pieces of sound than any video has (10 hours at 144 a second and their sound are
 /// half as many). A few bytes can name four thousand million.
 const MOST_SAMPLES: usize = 1 << 24;
+/// A time further away than this is damage, whatever it is counted in. Two of them can still be added.
+const LATEST: i64 = i64::MAX / 4;
 
 struct Table<'a>(&'a [u8]);
 
@@ -102,7 +104,7 @@ fn track(trak: &[u8], movie: u32, room: &mut usize) -> Option<Track> {
     let samples = samples(table, sound.then(|| plain_sound(entries.first()?)).flatten(), *room).unwrap_or_default();
     *room -= samples.len();
     let (begins, waits) = edits(trak).unwrap_or_default();
-    let waits = (i128::from(waits) * 10_000_000 / i128::from(movie.max(1))) as i64;
+    let waits = (i128::from(waits) * 10_000_000 / i128::from(movie.max(1))).min(LATEST.into()) as i64;
     (!entries.is_empty()).then_some(Track { id, sound, clock, entries, samples, begins, waits, seen })
 }
 
@@ -113,9 +115,9 @@ fn edits(trak: &[u8]) -> Option<(i64, i64)> {
     let wide = *list.0.first()? == 1;
     let mut waits = 0i64;
     for e in list.0.get(8..)?.chunks_exact(if wide { 20 } else { 12 }).map(Table) {
-        let (long, from) = if wide { (e.u64(0)? as i64, e.u64(8)? as i64) } else { (e.u32(0)?.into(), (e.u32(4)? as i32).into()) };
+        let (long, from) = if wide { (i64::try_from(e.u64(0)?).unwrap_or(i64::MAX), e.u64(8)? as i64) } else { (e.u32(0)?.into(), (e.u32(4)? as i32).into()) };
         if from >= 0 {
-            return Some((from, waits));
+            return Some((from.min(LATEST), waits));
         }
         waits = waits.saturating_add(long);
     }
@@ -182,7 +184,7 @@ fn samples(table: &[u8], plain: Option<u32>, room: usize) -> Option<Vec<Sample>>
             });
             all.push(Sample { at, size, decoded, shown, stays, key, kind });
             decoded += i64::from(stays);
-            at += u64::from(size);
+            at = at.checked_add(size.into())?;
             here -= many;
         }
     }
@@ -255,7 +257,7 @@ fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track], room: &mut
         }
         let mut decoded = track.samples.last().map_or(0, |s| s.decoded + i64::from(s.stays));
         if let Some(t) = inside(traf, b"tfdt").map(Table) {
-            decoded = if *t.0.first()? == 1 { t.u64(4)? as i64 } else { t.u32(4)?.into() };
+            decoded = if *t.0.first()? == 1 { i64::try_from(t.u64(4)?).ok().filter(|t| *t < LATEST)? } else { t.u32(4)?.into() };
         }
         let mut place = base;
         for run in boxes(traf).filter(|b| b.0 == b"trun").map(|b| Table(b.1)) {
@@ -285,10 +287,11 @@ fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track], room: &mut
                 if stays == 0 && size == 0 && flags & 0xF00 == 0 {
                     break;
                 }
+                let after = place.checked_add(size.into())?;
                 *room = room.checked_sub(1)?;
                 track.samples.push(Sample { at: place, size, decoded, shown: decoded + i64::from(moved), stays, key: how & 0x1_0000 == 0, kind });
                 decoded += i64::from(stays);
-                place += u64::from(size);
+                place = after;
             }
         }
     }
@@ -300,7 +303,7 @@ pub fn read(file: &mut File) -> Option<Vec<Track>> {
     let length = file.metadata().ok()?.len();
     let mut index: Option<Index> = None;
     let mut at = 0;
-    while at + 8 <= length {
+    while length.saturating_sub(at) >= 8 {
         let mut head = [0u8; 16];
         file.seek(SeekFrom::Start(at)).ok()?;
         file.read_exact(&mut head[..8]).ok()?;
@@ -355,7 +358,7 @@ impl Track {
     pub fn from_clock(&self, time: i64) -> i64 {
         // (To the nearest, so that a picture at 1/30 s is found again by its own time.)
         let (time, clock) = (i128::from(time) * 10_000_000, i128::from(self.clock));
-        ((time + clock / 2).div_euclid(clock)) as i64
+        (time + clock / 2).div_euclid(clock).clamp((-LATEST).into(), LATEST.into()) as i64
     }
 
     /// When a sample is shown, from where the file starts to play (100 ns).

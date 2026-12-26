@@ -6,6 +6,8 @@ use crate::playback::{Output, View};
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::{audio::well_known::CODEC_ID_AAC, video::well_known::CODEC_ID_H264, CodecParameters};
 
+mod damaged;
+
 /// A box: what MP4 files are made of.
 pub fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     [&((body.len() + 8) as u32).to_be_bytes(), &kind[..], body].concat()

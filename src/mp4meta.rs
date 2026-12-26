@@ -480,7 +480,8 @@ fn start_of(trak: &[u8]) -> i64 {
             let t = if wide { i64::from_be_bytes(e[8..16].try_into().ok()?) } else { i32::from_be_bytes(e[4..8].try_into().ok()?) as i64 };
             (t >= 0).then_some(t)
         })?;
-        (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128) as i64)
+        // (A quarter of what fits: later times are damage, and what is added to it still fits.)
+        (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128).min(i128::from(i64::MAX / 4)) as i64)
     };
     of().unwrap_or(0)
 }
@@ -526,14 +527,14 @@ pub fn clean_file(path: &Path) -> Result<usize, String> {
         let mut head = [0u8; 16];
         f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
         f.read_exact(&mut head[..8]).map_err(|e| e.to_string())?;
-        let mut size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        let (mut size, mut least) = (u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64, 8);
         if size == 1 {
             f.read_exact(&mut head[8..16]).map_err(|e| e.to_string())?;
-            size = u64::from_be_bytes(head[8..16].try_into().unwrap_or([0; 8]));
+            (size, least) = (u64::from_be_bytes(head[8..16].try_into().unwrap_or([0; 8])), 16);
         } else if size == 0 {
             size = len - at;
         }
-        if size < 8 || at + size > len {
+        if size < least || size > len - at {
             return Err("not a readable MP4".into());
         }
         if &head[4..8] == b"uuid" && size <= 64 * 1024 {
