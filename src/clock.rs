@@ -25,6 +25,8 @@ struct At {
     away: Duration,
     /// When it was last asked for the time, or went on after a pause.
     asked: Option<Instant>,
+    /// The recording is over: it stands still for good.
+    ended: bool,
 }
 
 impl At {
@@ -38,6 +40,13 @@ impl At {
         }
         self.since.unwrap_or(now).saturating_duration_since(start).saturating_sub(self.away)
     }
+
+    fn stand_still(&mut self) {
+        // (A sleep just before is left out here, as nobody asks during one.)
+        let now = Instant::now();
+        self.elapsed(now);
+        self.since.get_or_insert(now);
+    }
 }
 
 impl RecClock {
@@ -46,7 +55,7 @@ impl RecClock {
         let Ok(mut a) = self.at.lock() else { return };
         if a.start.is_none() {
             let now = Instant::now();
-            *a = At { start: Some(now), since: a.since.map(|_| now), away: Duration::ZERO, asked: Some(now) };
+            *a = At { start: Some(now), since: a.since.map(|_| now), asked: Some(now), ..At::default() };
         }
     }
 
@@ -73,17 +82,25 @@ impl RecClock {
         self.paused.load(Ordering::Relaxed)
     }
 
+    /// The recording's end, as `ticks`: its pictures and its sound both end here, however long the rest takes.
+    pub fn end(&self) -> i64 {
+        if let Ok(mut a) = self.at.lock() {
+            a.stand_still();
+            a.ended = true;
+        }
+        self.ticks()
+    }
+
+    pub fn ended(&self) -> bool {
+        self.at.lock().is_ok_and(|a| a.ended)
+    }
+
     /// Pause or go on.
     pub fn set_paused(&self, on: bool) {
         let Ok(mut a) = self.at.lock() else { return };
         match (on, a.since) {
-            (true, None) => {
-                // (A sleep just before the pause is left out here, as nobody asks during one.)
-                let now = Instant::now();
-                a.elapsed(now);
-                a.since = Some(now);
-            }
-            (false, Some(t)) => {
+            (true, None) => a.stand_still(),
+            (false, Some(t)) if !a.ended => {
                 a.away += t.elapsed();
                 a.since = None;
                 a.asked = Some(Instant::now());

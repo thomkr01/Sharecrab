@@ -159,7 +159,11 @@ impl Track {
         (self.clock.elapsed().as_secs_f64() * RATE as f64) as u64
     }
 
-    pub fn send(&mut self, samples: &[f32]) {
+    pub fn send(&mut self, mut samples: &[f32]) {
+        if self.clock.ended() {
+            // Only what is left up to the recording's end.
+            samples = &samples[..samples.len().min(self.due().saturating_sub(self.written) as usize * 2)];
+        }
         if samples.is_empty() {
             return;
         }
@@ -654,6 +658,29 @@ fn header(data: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device that closes slowly, or still has sound, makes the sound no longer than the pictures.
+    #[test]
+    fn the_sound_ends_where_the_recording_does() {
+        let clock = Arc::new(RecClock::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut track = Track { track: 0, clock: clock.clone(), written: 0, tx, wav: None, mixed: false };
+        clock.begin();
+        crate::replay::tests::until("some sound", || clock.elapsed() > Duration::from_millis(60));
+        track.send(&[0.5; 960]);
+        let end = clock.end();
+        std::thread::sleep(Duration::from_millis(50));
+        clock.set_paused(false);
+        // The last sound from before the end is kept.
+        track.send(&[0.5; 960]);
+        track.send(&vec![0.5; 96_000]);
+        track.fill_silence(0);
+        drop(track);
+        let heard: Vec<i16> = rx.iter().flat_map(|c| c.samples).collect();
+        // (The end is rounded, so it can be one frame off.)
+        assert!((heard.len() as i64 / 2 - end * i64::from(RATE) / 10_000_000).abs() < 2 && clock.ticks() == end);
+        assert!(heard.iter().all(|v| *v != 0));
+    }
 
     /// Cut off at any moment, a sound beside a recording has all but its last second.
     #[test]

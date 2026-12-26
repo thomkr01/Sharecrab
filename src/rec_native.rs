@@ -1419,7 +1419,7 @@ fn record_direct(
             count += 1;
         }
     }
-    let end = clock.ticks().max(last_time + 1);
+    let end = clock.end().max(last_time + 1);
     if let Some(x) = exact.as_mut() {
         x.end(end);
     }
@@ -1774,7 +1774,7 @@ fn capture_loop(
     }
     // Where the video ends (the last picture lasts until then), then dropping `frames` tells
     // the encoder to finish.
-    let end = clock.ticks().max(last_time + 1);
+    let end = clock.end().max(last_time + 1);
     let _ = frames.send(Frame { px: Vec::new(), time: end });
 }
 
