@@ -344,7 +344,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account, open: impl FnOnce(&str))
 
 /// A fresh access token from the kept sign-in.
 fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
-    let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: Destination settings › Sign in.", svc.short()))?;
+    let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: sign in under Settings › Destinations.", svc.short()))?;
     let (id, secret) = keys(s, k);
     let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh), ("client_id", id)];
     if !secret.is_empty() {

@@ -316,7 +316,7 @@ impl App {
             });
             return col()
                 .items_start()
-                .child(weak("No picture is open. Right-click a picture and choose \"Edit\", or use Tools › Open in image editor."))
+                .child(weak("No picture is open. Right-click a picture and choose \"Edit\", or use Tools › Image editor."))
                 .child(btn("Open a picture…").click(open))
                 .into_any_element();
         };
