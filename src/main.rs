@@ -129,6 +129,7 @@ mod rec_native;
 mod replay;
 mod safecopy;
 mod rescue;
+mod restored;
 mod savefile;
 mod record;
 #[cfg(test)]

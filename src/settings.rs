@@ -904,7 +904,7 @@ impl Settings {
     }
 
     /// A file from before updates could be installed silently doesn't say so. With downloads off there, that is off.
-    fn install_only_what_is_downloaded(&mut self, file: &str) {
+    pub fn install_only_what_is_downloaded(&mut self, file: &str) {
         self.auto_install_update &= self.auto_download_update || file.contains("\"auto_install_update\"");
     }
 
@@ -1026,134 +1026,6 @@ impl Settings {
         true
     }
 
-    /// The settings in a backup, to take the place of `here`: what an older backup doesn't know stays as it is on
-    /// this PC. Also gives what was switched off (`only_as_in`).
-    pub fn restored(text: &str, here: &Settings) -> serde_json::Result<(Settings, Vec<String>)> {
-        let mut file: serde_json::Value = serde_json::from_str(text)?;
-        let held = |s: Settings| crate::newer::value(&s.for_file());
-        let (old, new, here_now) = (held(Settings::parse("{}")?)?, held(Settings::default())?, held(here.clone())?);
-        if let (Some(file), serde_json::Value::Object(here)) = (file.as_object_mut(), here_now) {
-            for (name, value) in here {
-                // (Where an older file means something else than a new one, `load` brings it up to date.)
-                if !file.contains_key(&name) && old.get(&name) == new.get(&name) {
-                    file.insert(name, value);
-                }
-            }
-        }
-        let mut s = Settings::parse(&file.to_string())?;
-        let off = s.keep_from(here);
-        s.install_only_what_is_downloaded(text);
-        // Replay's hotkey from here doesn't take the keys of another one.
-        let used: Vec<_> = s.hotkeys.iter().filter(|h| h.action != Action::SaveReplay).map(Hotkey::combo).collect();
-        s.hotkeys.iter_mut().filter(|h| h.action == Action::SaveReplay && used.contains(&h.combo())).for_each(|h| h.key = 0);
-        Ok((s, off))
-    }
-
-    fn keep_from(&mut self, here: &Settings) -> Vec<String> {
-        // Answered questions stay answered, and what was set up once on this PC isn't set up again.
-        self.sharex_import_asked = true;
-        self.sharex_files_missing = here.sharex_files_missing;
-        (self.autostart_listed, self.print_screen_claimed) = (here.autostart_listed, here.print_screen_claimed);
-        self.search_pictures &= here.search_pictures;
-        // (Fewer would delete some that are kept here.)
-        if here.backup_cleanup {
-            self.backup_keep = self.backup_keep.max(here.backup_keep);
-        }
-        if self.editor_format.is_empty() {
-            self.editor_format = here.editor_format.clone();
-        }
-        // Its gradients are from before they were off for everybody.
-        if !std::mem::replace(&mut self.gradients_off_applied, true) {
-            self.gradients = here.gradients;
-        }
-        self.only_as_in(here)
-    }
-
-    /// Settings from a file can be somebody else's. What starts, sends, records or deletes something by itself
-    /// is on only if it is here already. Captures and links go by themselves only to where they go from here, and
-    /// the AI key only to the service here. Gives a line for each thing left out, with where to set it.
-    pub fn only_as_in(&mut self, here: &Settings) -> Vec<String> {
-        let mut off = Vec::new();
-        for a in self.actions.iter_mut().filter(|a| a.enabled) {
-            a.enabled = here.actions.iter().any(|h| h.enabled && (&h.program, &h.args) == (&a.program, &a.args));
-            if !a.enabled {
-                off.push(format!("The action \"{}\" ({}): switch it on in Settings › After capture.", a.name, a.program));
-            }
-        }
-        // (Uploads that wait for an answer here don't go by themselves.)
-        let asks = |s: &Settings| [s.before_upload_window, s.after_capture_window, s.quick_task_menu];
-        let asked = self.before_upload_window || asks(self).iter().zip(asks(here)).all(|(file, here)| *file >= here);
-        if self.upload_image && !(here.upload_image && self.uploads_to() == here.uploads_to() && asked) {
-            self.upload_image = false;
-            // Switched on again, they ask as before.
-            [self.before_upload_window, self.after_capture_window, self.quick_task_menu] = std::array::from_fn(|n| asks(self)[n] || asks(here)[n]);
-            off.push(format!("Upload every capture after it's taken ({}): switch it on in Settings › Destinations.", self.service.label()));
-        }
-        if self.share_url && !(here.share_url && self.shares_to() == here.shares_to()) {
-            self.share_url = false;
-            off.push(format!("Share the link with {}: tick it in the After upload tasks menu.", self.share_service.label()));
-        }
-        if here.record_mic.trim().is_empty() && !self.record_mic.trim().is_empty() {
-            self.set_record_mic(String::new());
-            off.push("The microphone, in recordings and replay: choose it in Settings › Screen recording.".into());
-        }
-        for (on, on_here, what) in [
-            (&mut self.run_actions, here.run_actions, "Run other programs (actions): tick it in the After capture tasks menu."),
-            (&mut self.print_image, here.print_image, "Print: tick it in the After capture tasks menu."),
-            (&mut self.analyze_image, here.analyze_image, "Analyse the picture (AI): tick it in the After capture tasks menu."),
-            (&mut self.delete_after_upload, here.delete_after_upload, "Delete the file after uploading: tick it in the After capture tasks menu."),
-            (&mut self.shorten_url, here.shorten_url, "Shorten URL (is.gd): tick it in the After upload tasks menu."),
-            (&mut self.replay, here.replay, "Replay: switch it on in Settings › Screen recording."),
-            (&mut self.replay_mic, here.replay_mic, "The microphone in replay: tick it in Settings › Screen recording."),
-            (&mut self.record_desktop_audio, here.record_desktop_audio, "Record desktop sound: switch it on in Settings › Screen recording."),
-            (&mut self.webcam, here.webcam, "The webcam in recordings: switch it on in Settings › Screen recording."),
-            (&mut self.backup_cleanup, here.backup_cleanup, "Clean up old weekly backups: switch it on in Settings › Log and backups."),
-        ] {
-            // (Only what this computer shows is named.)
-            let shown = crate::sys::shows(what.split(':').next().unwrap_or_default());
-            if std::mem::replace(on, *on && on_here) && !on_here && shown {
-                off.push(what.into());
-            }
-        }
-        // (A folder on another computer: each capture would go there.)
-        let folder = self.screenshots_folder.trim_start().replace('/', r"\");
-        if self.screenshots_folder != here.screenshots_folder && [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net)) {
-            let theirs = std::mem::replace(&mut self.screenshots_folder, here.screenshots_folder.clone());
-            off.push(format!("The screenshots folder ({theirs}): choose it in Settings › Files and folders."));
-        }
-        // (The AI key here is for the service here.)
-        if self.ai_endpoint != here.ai_endpoint {
-            let theirs = std::mem::replace(&mut self.ai_endpoint, here.ai_endpoint.clone());
-            off.push(format!("The address of the AI service ({theirs}): enter it in Settings › Text reading."));
-        }
-        if self.ffmpeg_path != here.ffmpeg_path {
-            let theirs = std::mem::replace(&mut self.ffmpeg_path, here.ffmpeg_path.clone());
-            // (Empty: found by itself.)
-            if !theirs.is_empty() && crate::sys::shows("ffmpeg") {
-                off.push(format!("The place of ffmpeg ({theirs}): choose it in Settings › Screen recording."));
-            }
-        }
-        off
-    }
-
-    /// Who gets the uploads: the service, and what of the settings chooses an account or a server there.
-    fn uploads_to(&self) -> (Service, Option<&Uploader>, &str) {
-        let (uploader, account) = match self.service {
-            Service::Custom => (Some(&self.uploader), ""),
-            // (What Imgur refuses goes to Catbox.)
-            Service::Catbox | Service::Imgur => (None, self.catbox_userhash.trim()),
-            Service::Vgyme => (None, self.vgyme_user_key.trim()),
-            // (The sign-in isn't in the settings: it is this PC's.)
-            Service::Litterbox | Service::Uguu | Service::Dropbox | Service::OneDrive | Service::GoogleDrive => (None, ""),
-        };
-        (self.service, uploader, account)
-    }
-
-    /// The same for shared links.
-    fn shares_to(&self) -> (ShareService, Option<&str>) {
-        (self.share_service, self.share_service.info().asks.map(|asks| (asks.get)(self)))
-    }
-
     /// Settings saved before new file names began with the program get that once, unless the pattern
     /// was changed.
     fn name_the_program(&mut self) -> bool {
@@ -1237,7 +1109,7 @@ impl Settings {
     }
 
     /// With replay's action in the fields of its own.
-    fn for_file(mut self) -> Settings {
+    pub fn for_file(mut self) -> Settings {
         let new = |a: Action| a == Action::SaveReplay;
         self.replay_rows = self.hotkeys.iter().cloned().enumerate().filter(|(_, h)| new(h.action)).collect();
         self.replay_buttons = self.toolbar_actions.iter().enumerate().filter(|(_, a)| new(**a)).map(|(i, _)| i).collect();
@@ -1604,27 +1476,6 @@ mod tests {
         assert!(!Settings::default().name_the_program());
     }
 
-    /// What an older version didn't know isn't in its backup, and stays as it is here.
-    #[test]
-    fn an_older_backup_leaves_newer_settings() {
-        let mut here = Settings { hotkeys: default_hotkeys(), saved_themes: vec!["{}".into()], saved_glasses: vec!["{}".into()], jpeg_quality: 70, ..Default::default() };
-        here.set_replay(true, |_| true);
-        let keys = here.hotkeys.iter().find(|h| h.action == Action::SaveReplay).unwrap().clone();
-        let own = Hotkey { action: Action::Region, ..keys.clone() };
-        let mut file = serde_json::json!({ "jpeg_quality": 61, "hotkeys": [] });
-        let read = |file: &serde_json::Value| Settings::restored(&file.to_string(), &here).unwrap().0;
-        let s = read(&file);
-        assert_eq!((s.jpeg_quality, s.replay, &s.saved_themes, &s.saved_glasses), (61, true, &here.saved_themes, &here.saved_glasses));
-        assert_eq!(s.hotkeys, [keys]);
-        // It's brought up to date as an older file is.
-        assert!(!s.text_hotkey_added && !s.lossless_default_applied);
-        file["hotkeys"] = serde_json::json!([own]);
-        file["saved_themes"] = serde_json::json!([]);
-        let s = read(&file);
-        assert!(s.saved_themes.is_empty());
-        assert_eq!(s.hotkeys.iter().map(|h| (h.action, h.key != 0)).collect::<Vec<_>>().into_iter().filter(|h| h.1).collect::<Vec<_>>(), [(Action::Region, true)]);
-    }
-
     #[test]
     fn a_backup_keeps_the_replay_key_and_button() {
         use std::io::Write;
@@ -1645,129 +1496,6 @@ mod tests {
         let (again, _) = Settings::read(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((again.hotkeys, again.toolbar_actions), (s.hotkeys, s.toolbar_actions));
-    }
-
-    /// Whoever made the backup doesn't choose which programs run here, or where captures and keys go.
-    #[test]
-    fn a_backup_switches_nothing_risky_on() {
-        let action = |program: &str| ExternalAction { program: program.into(), enabled: true, ..Default::default() };
-        let mine = Settings { run_actions: true, actions: vec![action("mine")], upload_image: true, share_url: true, ..Default::default() };
-        let mut s = mine.clone();
-        assert!(s.keep_from(&mine).is_empty(), "one's own backup changes nothing");
-        (s.ffmpeg_path, s.ai_endpoint) = ("theirs".into(), "https://theirs.example".into());
-        let off = s.keep_from(&mine);
-        assert!(off[0].contains("https://theirs.example") && off[0].contains("Settings › Text reading"));
-        assert_eq!(off.len(), 1 + crate::sys::shows("ffmpeg") as usize);
-        assert!(s.actions[0].enabled && s.upload_image && s.share_url);
-        assert_eq!((&s.ffmpeg_path, &s.ai_endpoint), (&mine.ffmpeg_path, &mine.ai_endpoint));
-
-        s.actions.extend([action("theirs"), action("another")]);
-        (s.service, s.uploader.request_url) = (Service::Custom, "https://theirs.example".into());
-        (s.share_service, s.share_custom) = (ShareService::Custom, "theirs".into());
-        let off = s.keep_from(&mine);
-        // Each one is named, with where it is switched on.
-        for (line, (what, place)) in off.iter().zip([("theirs", "Settings › After capture"), ("another", "Settings › After capture"), ("every capture", "Settings › Destinations"), ("Share the link", "After upload tasks")]) {
-            assert!(line.contains(what) && line.contains(place), "{line}");
-        }
-        assert_eq!(off.len(), 4);
-        assert_eq!(s.actions.iter().map(|a| a.enabled).collect::<Vec<_>>(), [true, false, false]);
-        assert!(!s.upload_image && !s.share_url);
-    }
-
-    /// What is off here stays off, also when it would go to the same place, and each one is named.
-    #[test]
-    fn a_backup_leaves_off_what_is_off_here() {
-        let on = |s: &Settings| [s.upload_image, s.share_url, s.run_actions, s.print_image, s.analyze_image, s.delete_after_upload, s.shorten_url, s.replay, s.replay_mic, s.webcam, !s.record_mic.is_empty(), s.record_desktop_audio, s.backup_cleanup, !s.screenshots_folder.is_empty()];
-        let all = Settings {
-            upload_image: true,
-            share_url: true,
-            run_actions: true,
-            print_image: true,
-            analyze_image: true,
-            delete_after_upload: true,
-            shorten_url: true,
-            replay: true,
-            replay_mic: true,
-            webcam: true,
-            record_mic: DEFAULT_MIC.into(),
-            record_desktop_audio: true,
-            backup_cleanup: true,
-            screenshots_folder: r"\\theirs\shots".into(),
-            ..Default::default()
-        };
-        let text = serde_json::to_string(&all.clone().for_file()).unwrap();
-        // One's own changes nothing.
-        let (own, off) = Settings::restored(&text, &all).unwrap();
-        assert!(off.is_empty() && on(&own) == [true; 14], "{off:?}");
-        let here = Settings { autostart_listed: true, print_screen_claimed: true, record_desktop_audio: false, ..Default::default() };
-        let (theirs, off) = Settings::restored(&text, &here).unwrap();
-        assert_eq!(on(&theirs), [false; 14]);
-        // (The microphone is one line, for recordings and replay.)
-        assert_eq!(off.len(), 12 + crate::sys::shows("Print") as usize, "{off:?}");
-        assert!(off.iter().all(|line| line.contains("Settings › ") || line.contains(" tasks menu")), "{off:?}");
-        // Answered here already: Sharecrab doesn't add itself to what starts with the desktop again.
-        assert!(theirs.autostart_listed && theirs.print_screen_claimed);
-        // Asked about here, in any way: it isn't sent without a question, also when it is switched on again.
-        let asks: [fn(&mut Settings) -> &mut bool; 3] = [|s| &mut s.before_upload_window, |s| &mut s.after_capture_window, |s| &mut s.quick_task_menu];
-        for ask in asks {
-            let mut asking = all.clone();
-            *ask(&mut asking) = true;
-            let mut file = all.clone();
-            assert_eq!(file.only_as_in(&asking).len(), 1);
-            assert!(!file.upload_image && *ask(&mut file));
-            // Asked about in both, or only in the file.
-            assert!(asking.clone().only_as_in(&asking).is_empty() && asking.only_as_in(&all).is_empty());
-        }
-        for net in [r"\/theirs\shots", "/\\theirs/shots", "//theirs/shots", r"\??\UNC\theirs\shots"] {
-            let mut file = Settings { screenshots_folder: net.into(), ..Default::default() };
-            assert!(file.only_as_in(&here).len() == 1 && file.screenshots_folder.is_empty(), "{net}");
-        }
-        // A folder of this computer comes along.
-        let mut local = Settings { screenshots_folder: "/pictures".into(), ..Default::default() };
-        assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == "/pictures");
-    }
-
-    /// One's own older backup: only what the chosen service uses counts.
-    #[test]
-    fn a_backup_keeps_uploading_to_the_same_place() {
-        let theirs = Uploader { request_url: "https://theirs.example".into(), ..Default::default() };
-        let stays = |service: Service, change: fn(&mut Settings)| {
-            let here = Settings { service, upload_image: true, uploader: theirs.clone(), ..Default::default() };
-            let mut s = here.clone();
-            change(&mut s);
-            let off = s.keep_from(&here);
-            assert_eq!(off.is_empty(), s.upload_image, "{off:?}");
-            s.upload_image
-        };
-        let (server, hash, key): (fn(&mut Settings), fn(&mut Settings), fn(&mut Settings)) =
-            (|s| s.uploader = Uploader::default(), |s| s.catbox_userhash = "theirs".into(), |s| s.vgyme_user_key = "theirs".into());
-        assert_eq!(Service::ALL.map(|v| stays(v, server)), Service::ALL.map(|v| v != Service::Custom));
-        assert_eq!(Service::ALL.map(|v| stays(v, hash)), Service::ALL.map(|v| ![Service::Catbox, Service::Imgur].contains(&v)));
-        assert_eq!(Service::ALL.map(|v| stays(v, key)), Service::ALL.map(|v| v != Service::Vgyme));
-        assert!(!stays(Service::Uguu, |s| s.service = Service::Litterbox));
-        // Links: another one's address of the custom service matters only where that is chosen.
-        let shares = |share_service| {
-            let here = Settings { share_service, share_url: true, ..Default::default() };
-            let mut s = Settings { share_custom: "theirs".into(), ..here.clone() };
-            s.keep_from(&here);
-            s.share_url
-        };
-        // What is off here stays off, also to the same place.
-        let here = Settings::default();
-        let mut s = Settings { upload_image: true, share_url: true, ..here.clone() };
-        assert_eq!((s.keep_from(&here).len(), s.upload_image, s.share_url), (2, false, false));
-        assert!(shares(ShareService::Email) && shares(ShareService::Pushbullet) && !shares(ShareService::Custom));
-    }
-
-    /// A backup from a copy that wasn't installed doesn't switch these on again.
-    #[test]
-    fn a_backup_leaves_what_was_set_up_on_this_pc() {
-        for (there, here) in [(false, true), (true, false)] {
-            let with = |on| Settings { autostart_listed: on, print_screen_claimed: on, backup_cleanup: true, backup_keep: if on { 30 } else { 5 }, ..Default::default() };
-            let text = serde_json::to_string(&with(there).for_file()).unwrap();
-            let s = Settings::restored(&text, &with(here)).unwrap().0;
-            assert_eq!((s.autostart_listed, s.print_screen_claimed, s.backup_keep), (here, here, 30));
-        }
     }
 
     #[test]

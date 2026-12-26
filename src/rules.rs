@@ -15,7 +15,7 @@ const LONGER: &[(&str, usize)] = &[
     ("icons.rs", 3550),
     ("oddvideos.rs", 1100),
     ("rec_native.rs", 3750),
-    ("settings.rs", 1100),
+    ("settings.rs", 950),
     ("sharex_import.rs", 1150),
     ("stats.rs", 1100),
     ("sys/linux/native.rs", 950),
