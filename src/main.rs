@@ -87,7 +87,6 @@ mod release_check {
         0
     }
 }
-use vidtools::playback;
 use install::associations;
 mod extras;
 mod faults;
@@ -122,6 +121,7 @@ mod newer;
 mod photos;
 mod picturefiles;
 mod plaintext;
+mod playback;
 mod nav;
 mod ocr;
 mod os;

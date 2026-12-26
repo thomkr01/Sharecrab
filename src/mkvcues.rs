@@ -148,7 +148,7 @@ impl MediaSource for Source {
 #[cfg(test)]
 mod tests {
     use crate::testvideos::{el, num, real, temp};
-    use crate::vidtools::playback;
+    use crate::playback;
     use symphonia::core::formats::{SeekMode, SeekTo};
     use symphonia::core::units::Timestamp;
 

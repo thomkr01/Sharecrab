@@ -22,7 +22,6 @@ const LONGER: &[(&str, usize)] = &[
     ("sys/windows/install.rs", 1600),
     ("sys/windows/native.rs", 3000),
     ("tasks.rs", 1000),
-    ("vidtools.rs", 850),
 ];
 
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
@@ -126,7 +125,7 @@ fn uses() -> BTreeMap<String, BTreeSet<String>> {
     let sources: Vec<_> = all.into_iter().filter(|(name, _)| name != "main.rs" && !of_tests.contains(name)).collect();
     let known: BTreeSet<String> = sources.iter().map(|(name, _)| module(name)).collect();
     let of_sys: BTreeSet<String> = sources.iter().filter_map(|(name, _)| name.strip_prefix("sys/")?.split_once('/').map(|(_, file)| module(file))).collect();
-    // The other short names that main.rs gives: `use vidtools::playback;` makes `crate::playback`.
+    // The other short names that main.rs gives: `use editor::photo_edit;` makes `crate::photo_edit`.
     let short: BTreeMap<&str, &str> = include_str!("main.rs").lines().filter_map(|l| l.strip_prefix("use ")?.strip_suffix(';')?.split_once("::")).map(|(from, name)| (name, from)).collect();
     let mut uses: BTreeMap<String, BTreeSet<String>> = known.iter().map(|m| (m.clone(), BTreeSet::new())).collect();
     for (name, text) in &sources {
