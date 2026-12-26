@@ -10,13 +10,25 @@ use std::time::Duration;
 const HANGS: Duration = Duration::from_secs(20);
 
 /// Gives `read` the file `whole`, then what is left of it when it was cut off or changed, at every so many bytes.
-fn damaged(whole: &[u8], ending: &str, every: usize, read: impl Fn(&Path) + Send + 'static) {
+/// (These are many thousands, so on several cores.)
+fn damaged(whole: &[u8], ending: &str, every: usize, read: fn(&Path)) {
+    let of = crate::cores::usable(crate::cores::MOST);
+    crate::cores::jobs(of, of, || (), |_, n| damaged_part(whole, ending, every, read, (n, of)));
+}
+
+/// The `n`-th of so many parts of that.
+fn damaged_part(whole: &[u8], ending: &str, every: usize, read: fn(&Path), (n, of): (usize, usize)) {
     let (tell, told) = channel();
     let (file, whole) = (temp("damaged").with_extension(ending), whole.to_vec());
     let work = std::thread::spawn({
         let file = file.clone();
         move || {
-            let give = |what: String, data: &[u8]| {
+            let mut count = 0;
+            let mut give = |what: String, data: &[u8]| {
+                count += 1;
+                if count % of != n {
+                    return;
+                }
                 std::fs::write(&file, data).unwrap();
                 tell.send(what).unwrap();
                 read(&file);
