@@ -14,6 +14,7 @@ mod cloud;
 mod clock;
 mod convert;
 mod colorpick;
+mod cores;
 #[cfg(windows)]
 mod compare;
 mod cutlist;

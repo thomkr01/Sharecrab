@@ -87,7 +87,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
             }
             let (w, h) = img.dimensions();
             let img = if width > 0 && w > width {
-                image::imageops::resize(&img, width, ((h as u64 * width as u64) / w as u64).max(1) as u32, image::imageops::FilterType::Lanczos3)
+                crate::shrink::resize(&img, width, ((h as u64 * width as u64) / w as u64).max(1) as u32, image::imageops::FilterType::Lanczos3)
             } else {
                 img
             };
@@ -209,7 +209,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         let img = RgbaImage::from_raw(w, h, crate::gpu::fit(p.bgra, (p.width, p.height), (w, h))?).ok_or("no pictures could be read")?;
         let wide = w.min(480);
         let high = ((h as u64 * wide as u64) / w as u64).max(1) as u32;
-        shots.push((image::imageops::resize(&img, wide, high, image::imageops::FilterType::Lanczos3), at));
+        shots.push((crate::shrink::resize(&img, wide, high, image::imageops::FilterType::Lanczos3), at));
     }
     let (w, h) = shots.first().map(|s| s.0.dimensions()).ok_or("no pictures could be read")?;
     let gap = 6;

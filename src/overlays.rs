@@ -43,7 +43,7 @@ pub mod preview {
         let (iw, ih) = (img.width().max(1), img.height().max(1));
         let k = (max.0 / iw as f32).min(max.1 / ih as f32).min(1.0);
         let (tw, th) = (((iw as f32 * k).round() as u32).max(1), ((ih as f32 * k).round() as u32).max(1));
-        let thumb = image::imageops::resize(img, tw, th, image::imageops::FilterType::Triangle);
+        let thumb = crate::shrink::resize(img, tw, th, image::imageops::FilterType::Triangle);
         let (w, h) = (tw + 2 * border, th + 2 * border);
         let accent = crate::icons::screen_accent();
         let mut out = vec![0u8; (w * h * 4) as usize];

@@ -189,16 +189,9 @@ pub(crate) fn profile(decoder: &mut impl ImageDecoder) -> Option<ColorProfile> {
     ColorProfile::new_from_slice(&decoder.icc_profile().ok()??).ok()
 }
 
-/// Work on a picture's rows on all cores.
-fn in_bands<A: Sync, B: Send>(from: &[A], to: &mut [B], row: (usize, usize), f: impl Fn(&[A], &mut [B]) + Sync) {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-    let rows = (from.len() / row.0.max(1)).div_ceil(cores).max(64);
-    std::thread::scope(|s| {
-        for (a, b) in from.chunks(rows * row.0.max(1)).zip(to.chunks_mut(rows * row.1.max(1))) {
-            let f = &f;
-            s.spawn(move || f(a, b));
-        }
-    });
+/// Makes the rows of a picture from those of another one that is as high, on all cores.
+fn from_rows<A: Sync, B: Send>(from: &[A], to: &mut [B], row: (usize, usize), f: impl Fn(&[A], &mut [B]) + Sync) {
+    crate::cores::rows(to, row.1, |first, to| f(&from[first * row.0..][..to.len() / row.1.max(1) * row.0], to));
 }
 
 /// A picture's own colours as the screen's (sRGB).
@@ -218,7 +211,7 @@ pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> Rg
     if img.color().bytes_per_pixel() / img.color().channel_count() > 1 {
         let Ok(t) = from.create_transform_16bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
         let px = if n == 4 { img.into_rgba16().into_raw() } else { img.into_luma_alpha16().into_raw() };
-        in_bands(&px, &mut out, row, |a, b| {
+        from_rows(&px, &mut out, row, |a, b| {
             let mut deep = vec![0u16; b.len()];
             let _ = t.transform(a, &mut deep);
             for (b, d) in b.iter_mut().zip(deep) {
@@ -228,7 +221,7 @@ pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> Rg
     } else {
         let Ok(t) = from.create_transform_8bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
         let px = if n == 4 { img.into_rgba8().into_raw() } else { img.into_luma_alpha8().into_raw() };
-        in_bands(&px, &mut out, row, |a, b| {
+        from_rows(&px, &mut out, row, |a, b| {
             let _ = t.transform(a, b);
         });
     }
@@ -246,7 +239,7 @@ fn from_light(img: DynamicImage) -> RgbaImage {
     let peak = light.chunks_exact(step).flat_map(|p| [p[0], p[1], p[2]]).filter(|v| v.is_finite()).fold(1.0, f32::max);
     let tone = crate::gpu::Tone::picture(peak);
     let mut out = RgbaImage::new(w, h);
-    in_bands(&light, &mut out, (w as usize * step, w as usize * 4), |a, b| {
+    from_rows(&light, &mut out, (w as usize * step, w as usize * 4), |a, b| {
         for (a, b) in a.chunks_exact(step).zip(b.chunks_exact_mut(4)) {
             let [r, g, b2] = tone.apply([a[0], a[1], a[2]].map(|v| v.min(peak)));
             b.copy_from_slice(&[r, g, b2, a.get(3).map_or(1.0, |a| *a)].map(|v| (v * 255.0).round() as u8));
@@ -301,7 +294,7 @@ pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
         (0, h) => ((iw as u64 * h as u64 / ih as u64).max(1) as u32, h),
         x => x,
     };
-    imageops::resize(img, w.min(20_000), h.min(20_000), FilterType::Lanczos3)
+    crate::shrink::resize(img, w.min(20_000), h.min(20_000), FilterType::Lanczos3)
 }
 
 /// Pictures one after the other, with a gap.
@@ -464,19 +457,37 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
         })
         .collect();
     let mut out = img.clone();
-    for p in out.pixels_mut() {
-        let mut c = [curve[p[0] as usize] + warm, curve[p[1] as usize], curve[p[2] as usize] - warm];
-        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        for v in &mut c {
-            *v = (y + (*v - y) * sat).clamp(0.0, 1.0);
+    crate::cores::rows(&mut out, img.width() as usize * 4, |_, part| {
+        for p in part.chunks_exact_mut(4) {
+            let mut c = [curve[p[0] as usize] + warm, curve[p[1] as usize], curve[p[2] as usize] - warm];
+            let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            for v in &mut c {
+                *v = (y + (*v - y) * sat).clamp(0.0, 1.0);
+            }
+            for i in 0..3 {
+                p[i] = (c[i] * 255.0).round() as u8;
+            }
         }
-        for i in 0..3 {
-            p[i] = (c[i] * 255.0).round() as u8;
-        }
-    }
+    });
     if a.sharpness > 0.5 {
-        out = imageops::unsharpen(&out, 1.0, (40.0 - a.sharpness * 0.38).max(1.0) as i32);
+        out = sharpened(&out, (40.0 - a.sharpness * 0.38).max(1.0) as i32);
     }
+    out
+}
+
+/// `imageops::unsharpen` for the finest detail, on all cores.
+fn sharpened(img: &RgbaImage, from: i32) -> RgbaImage {
+    // Each part is made with some rows around it: further than this the rows don't count for each other.
+    const AROUND: u32 = 8;
+    let (w, h) = img.dimensions();
+    let row = w as usize * 4;
+    let mut out = RgbaImage::new(w, h);
+    crate::cores::rows(&mut out, row, |first, to| {
+        let first = first as u32;
+        let (top, end) = (first.saturating_sub(AROUND), (first + (to.len() / row) as u32 + AROUND).min(h));
+        let done = imageops::unsharpen(&*imageops::crop_imm(img, 0, top, w, end - top), 1.0, from);
+        to.copy_from_slice(&done.as_raw()[(first - top) as usize * row..][..to.len()]);
+    });
     out
 }
 
@@ -484,11 +495,6 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
 pub fn beautify(img: &RgbaImage, pad: u32, radius: f32, a: [u8; 3], b: [u8; 3]) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     let (ow, oh) = (w + pad * 2, h + pad * 2);
-    let mut out = RgbaImage::from_fn(ow, oh, |x, y| {
-        let t = (x as f32 / ow as f32 + y as f32 / oh as f32) / 2.0;
-        let m = |k: usize| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) as u8;
-        Rgba([m(0), m(1), m(2), 255])
-    });
     // How far a point is outside the rounded picture (negative inside).
     let r = radius.min(w.min(h) as f32 / 2.0).max(0.0);
     let dist = |x: f32, y: f32| {
@@ -497,23 +503,39 @@ pub fn beautify(img: &RgbaImage, pad: u32, radius: f32, a: [u8; 3], b: [u8; 3]) 
         (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
     };
     let soft = (pad as f32 * 0.6).max(1.0);
-    for y in 0..oh {
-        for x in 0..ow {
-            let (px, py) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
-            let d = out.get_pixel_mut(x, y);
-            let s = 1.0 - (dist(px, py - soft * 0.2) / soft).clamp(0.0, 1.0);
-            let dark = s * s * 0.45;
-            for k in 0..3 {
-                d[k] = (d[k] as f32 * (1.0 - dark)) as u8;
-            }
-            let cover = (0.5 - dist(px, py)).clamp(0.0, 1.0);
-            if cover > 0.0 && x >= pad && y >= pad && x < pad + w && y < pad + h {
-                let mut p = *img.get_pixel(x - pad, y - pad);
-                p[3] = (p[3] as f32 * cover) as u8;
-                over(d, &p);
+    let edge = r.ceil() as u32 + 1;
+    let inside = |v: u32, size: u32| v >= pad + edge && v + edge < pad + size;
+    let pixel = |x: u32, y: u32| {
+        let there = (x >= pad && y >= pad && x < pad + w && y < pad + h).then(|| *img.get_pixel(x - pad, y - pad));
+        // (Most of it: nothing behind it shows.)
+        if let Some(p) = there.filter(|p| p[3] == 255 && inside(x, w) && inside(y, h)) {
+            return p;
+        }
+        let t = (x as f32 / ow as f32 + y as f32 / oh as f32) / 2.0;
+        let (px, py) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
+        let s = 1.0 - (dist(px, py - soft * 0.2) / soft).clamp(0.0, 1.0);
+        let dark = s * s * 0.45;
+        let m = |k: usize| {
+            let plain = (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) as u8;
+            (plain as f32 * (1.0 - dark)) as u8
+        };
+        let mut d = Rgba([m(0), m(1), m(2), 255]);
+        let cover = (0.5 - dist(px, py)).clamp(0.0, 1.0);
+        if let Some(mut p) = there.filter(|_| cover > 0.0) {
+            p[3] = (p[3] as f32 * cover) as u8;
+            over(&mut d, &p);
+        }
+        d
+    };
+    let mut out = RgbaImage::new(ow, oh);
+    let row = ow as usize * 4;
+    crate::cores::rows(&mut out, row, |first, part| {
+        for (y, line) in part.chunks_exact_mut(row).enumerate() {
+            for (x, p) in line.chunks_exact_mut(4).enumerate() {
+                p.copy_from_slice(&pixel(x as u32, (first + y) as u32).0);
             }
         }
-    }
+    });
     out
 }
 
@@ -523,7 +545,7 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
     for s in sizes {
         // Fit inside a transparent square.
         let k = (*s as f32 / img.width() as f32).min(*s as f32 / img.height() as f32);
-        let small = imageops::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), FilterType::Lanczos3);
+        let small = crate::shrink::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), FilterType::Lanczos3);
         let mut sq = RgbaImage::new(*s, *s);
         imageops::overlay(&mut sq, &small, ((s - small.width()) / 2) as i64, ((s - small.height()) / 2) as i64);
         let mut b = std::io::Cursor::new(Vec::new());
@@ -852,6 +874,14 @@ mod tests {
         assert!(grey.pixels().all(|p| p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1));
         let warm = adjust(&img, &Adjust { warmth: 100.0, ..Default::default() });
         assert!(warm.get_pixel(8, 0)[0] > img.get_pixel(8, 0)[0] && warm.get_pixel(8, 0)[2] < img.get_pixel(8, 0)[2]);
+    }
+
+    /// In parts on all cores it's the very picture that the library makes at once.
+    #[test]
+    fn sharpens_as_the_library_does() {
+        let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
+        let sharp = Adjust { sharpness: 80.0, ..Default::default() };
+        assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
     }
 
     fn pic(w: u32, h: u32) -> RgbaImage {

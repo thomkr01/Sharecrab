@@ -93,7 +93,7 @@ fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
         let (w, h) = frame.buffer().dimensions();
         if w.max(h) > MOST {
             let to = |side: u32| (side as u64 * MOST as u64 / w.max(h) as u64).max(1) as u32;
-            let small = image::imageops::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
+            let small = crate::shrink::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
             *frame = Frame::from_parts(small, 0, 0, frame.delay());
         }
         for p in frame.buffer_mut().pixels_mut() {

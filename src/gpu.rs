@@ -211,7 +211,7 @@ pub fn stretched(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<
         return Ok(px);
     }
     let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
-    Ok(image::imageops::resize(&img, to.0, to.1, image::imageops::FilterType::Lanczos3).into_raw())
+    Ok(crate::shrink::resize(&img, to.0, to.1, image::imageops::FilterType::Lanczos3).into_raw())
 }
 
 /// Cut 4-byte pixels to an area.

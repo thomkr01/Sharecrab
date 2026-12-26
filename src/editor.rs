@@ -973,7 +973,7 @@ impl Editor {
             return (Cow::Borrowed(img), Vec2::ZERO);
         }
         let r = self.area();
-        let cut = image::imageops::crop_imm(img, r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32).to_image();
+        let cut = crate::shrink::cut(img, (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32));
         (Cow::Owned(cut), r.min.to_vec2())
     }
 
@@ -997,9 +997,9 @@ impl Editor {
     }
 
     /// Draws the shapes in first, so nothing drawn is lost, then cuts.
-    fn crop(&mut self, (x, y, w, h): Area) {
+    fn crop(&mut self, area: Area) {
         let flat = render(&self.base, &self.shapes);
-        self.new_base(Arc::new(image::imageops::crop_imm(&flat, x, y, w, h).to_image()));
+        self.new_base(Arc::new(crate::shrink::cut(&flat, area)));
         self.shapes.clear();
         self.drop_selection();
     }
@@ -1018,10 +1018,10 @@ impl Editor {
         self.change_area(area, |part| pixelate(part, (part.width().min(part.height()) / 10).clamp(8, 24)));
     }
 
-    fn change_area(&mut self, (x, y, w, h): Area, change: impl FnOnce(&RgbaImage) -> RgbaImage) {
+    fn change_area(&mut self, area: Area, change: impl FnOnce(&RgbaImage) -> RgbaImage) {
+        let done = change(&crate::shrink::cut(&self.base, area));
         let mut img = (*self.base).clone();
-        let done = change(&image::imageops::crop_imm(&img, x, y, w, h).to_image());
-        image::imageops::replace(&mut img, &done, x as i64, y as i64);
+        crate::shrink::put(&mut img, &done, (area.0, area.1));
         self.new_base(Arc::new(img));
     }
 

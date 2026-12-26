@@ -1494,7 +1494,7 @@ impl Pic {
                     break;
                 }
             }
-            last = Some(image::imageops::resize(from, (w / 2).max(1), (h / 2).max(1), image::imageops::FilterType::Triangle));
+            last = Some(crate::shrink::resize(from, (w / 2).max(1), (h / 2).max(1), image::imageops::FilterType::Triangle));
         }
         Pic { size: [img.width(), img.height()], levels }
     }

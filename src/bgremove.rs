@@ -88,7 +88,7 @@ fn card_first(run: impl Fn(bool) -> Result<Answer, String>) -> Result<(Answer, b
 fn numbers(img: &RgbaImage, w: u32, h: u32) -> Vec<f32> {
     // Bigger models (like RMBG 1024) expect -0.5..0.5; the U²-Net family the ImageNet colours.
     let (mean, std) = if w >= 1024 { ([0.5f32; 3], [1.0f32; 3]) } else { ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) };
-    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
+    let small = crate::shrink::resize(img, w, h, image::imageops::FilterType::Triangle);
     let plane = (w * h) as usize;
     let mut data = vec![0f32; plane * 3];
     for (i, p) in small.pixels().enumerate() {

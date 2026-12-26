@@ -48,11 +48,11 @@ pub(super) fn picture(from: Source, (w, h): (f32, f32), window: &mut Window, cx:
         let made = match from {
             Source::File(i) => {
                 let path = i.path.clone();
-                faults::background(cx.background_executor(), Code::Background, move || crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(i.into(), 1600)))
+                faults::background(cx.background_executor(), Code::Background, move || crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(&i, 1600)))
             }
             Source::Image(i) => {
-                let i = image::DynamicImage::ImageRgba8(i.clone());
-                faults::background(cx.background_executor(), Code::Background, move || Some(shrunk(i, 4096)))
+                let i = i.clone();
+                faults::background(cx.background_executor(), Code::Background, move || Some(shrunk(&i, 4096)))
             }
         };
         cx.spawn(async move |this, cx| {
@@ -79,9 +79,11 @@ pub(super) fn picture(from: Source, (w, h): (f32, f32), window: &mut Window, cx:
 }
 
 /// No bigger than this across or down: the graphics card has a size limit.
-pub(super) fn shrunk(img: image::DynamicImage, most: u32) -> Pic {
-    let img = if img.width().max(img.height()) > most { img.resize(most, most, image::imageops::FilterType::Lanczos3) } else { img };
-    Pic::new(&img.to_rgba8())
+pub(super) fn shrunk(img: &image::RgbaImage, most: u32) -> Pic {
+    if img.width().max(img.height()) <= most {
+        return Pic::new(img);
+    }
+    Pic::new(&crate::shrink::within(img, most, image::imageops::FilterType::Lanczos3))
 }
 
 impl App {

@@ -219,7 +219,7 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
     let limit = s.auto_jpeg_kb as u64 * 1000;
     if s.auto_jpeg && buf.len() as u64 > limit {
         let jpg = if s.auto_jpeg_quality {
-            jpeg_auto_quality(img, limit, 2, 70, 100)?
+            jpeg_auto_quality(img, limit)?
         } else {
             jpeg_bytes(img, s.jpeg_quality)?
         };
@@ -245,23 +245,23 @@ pub fn encode_somehow(img: &RgbaImage, s: &Settings) -> Option<(Vec<u8>, &'stati
     Some(done)
 }
 
-/// Adapted from ShareX (SkiaImageHelpers.SaveJPEGAutoQuality), changed for Rust.
-fn jpeg_auto_quality(img: &RgbaImage, limit: u64, step: u8, min_q: u8, max_q: u8) -> Result<Vec<u8>, String> {
-    let step = step.clamp(1, 100) as i32;
-    let (min_q, max_q) = (min_q.min(100) as i32, max_q.min(100) as i32);
-    if min_q >= max_q {
-        return jpeg_bytes(img, min_q as u8);
-    }
-    let mut q = max_q;
-    let mut out = Vec::new();
-    while q >= min_q {
-        out = jpeg_bytes(img, q.max(1) as u8)?;
-        if out.len() as u64 <= limit {
-            break;
+/// The best quality of 100, 98 and so on that fits, or 70 when none does. Lower ones are smaller (a few
+/// bytes apart, not always), so four or five tries are enough.
+/// (The steps are those of ShareX, SkiaImageHelpers.SaveJPEGAutoQuality.)
+fn jpeg_auto_quality(img: &RgbaImage, limit: u64) -> Result<Vec<u8>, String> {
+    const LOWEST: u8 = 15;
+    let with = |step: u8| jpeg_bytes(img, 100 - 2 * step);
+    let (mut from, mut to, mut fits) = (0, LOWEST, None);
+    while from < to {
+        let middle = (from + to) / 2;
+        let done = with(middle)?;
+        if done.len() as u64 <= limit {
+            (to, fits) = (middle, Some(done));
+        } else {
+            from = middle + 1;
         }
-        q -= step;
     }
-    Ok(out)
+    fits.map_or_else(|| with(LOWEST), Ok)
 }
 
 /// A free file path in this month's folder.
@@ -420,7 +420,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
 pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<PathBuf, String> {
     let w = s.thumbnail_width.clamp(1, img.width().max(1));
     let h = ((img.height() as u64 * w as u64) / img.width().max(1) as u64).max(1) as u32;
-    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
+    let small = crate::shrink::resize(img, w, h, image::imageops::FilterType::Lanczos3);
     let stem = beside.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = beside.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
     let to = naming::named(beside.parent().unwrap_or(Path::new("")), &stem, "-thumbnail", &ext);

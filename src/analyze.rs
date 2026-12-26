@@ -18,7 +18,7 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
     }
     // Big pictures are made smaller first (the services shrink them anyway, and pay by size).
     let img = if img.width().max(img.height()) > 2048 {
-        image::DynamicImage::ImageRgba8(img.clone()).resize(2048, 2048, image::imageops::FilterType::Lanczos3).to_rgba8()
+        crate::shrink::within(img, 2048, image::imageops::FilterType::Lanczos3)
     } else {
         img.clone()
     };

@@ -39,7 +39,7 @@ pub(crate) fn prepare(img: &RgbaImage, scale: f32, max_side: u32) -> RgbaImage {
     }
     let nw = ((w * s).round() as u32).max(1);
     let nh = ((h * s).round() as u32).max(1);
-    image::imageops::resize(img, nw, nh, image::imageops::FilterType::CatmullRom)
+    crate::shrink::resize(img, nw, nh, image::imageops::FilterType::CatmullRom)
 }
 
 #[cfg(windows)]
