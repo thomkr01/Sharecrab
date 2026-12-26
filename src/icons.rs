@@ -2623,7 +2623,7 @@ struct FieldState {
     sel: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
-    scroll: Point<Pixels>,
+    scroll: ScrollHandle,
     /// Each line's first byte and its laid-out text.
     lines: Vec<(usize, Rc<WrappedLine>)>,
     /// What those lines were laid out from.
@@ -2778,7 +2778,7 @@ impl RenderOnce for Field {
                 sel: if start { 0..value.len() } else { value.len()..value.len() },
                 reversed: false,
                 marked: None,
-                scroll: Point::default(),
+                scroll: ScrollHandle::new(),
                 lines: Vec::new(),
                 laid: None,
                 bounds: Bounds::default(),
@@ -2858,8 +2858,10 @@ impl RenderOnce for Field {
         let wheel = {
             let st = st.clone();
             let multi = self.rows.is_some();
-            move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
-                if multi && st.update(cx, |s, cx| s.wheel(e.delta.pixel_delta(s.line_h).y, cx)) {
+            move |e: &ScrollEvent, w: &mut Window, cx: &mut App| {
+                let s = st.read(cx);
+                let (scroll, line, most) = (s.scroll.clone(), s.line_h, point(px(0.0), s.most_down()));
+                if multi && scroll.scroll_by_event(e, line, most, st.entity_id(), w, cx) {
                     cx.stop_propagation();
                 }
             }
@@ -3128,7 +3130,7 @@ impl FieldState {
     }
 
     fn index_at(&self, p: Point<Pixels>) -> usize {
-        let mut q = p - self.bounds.origin + self.scroll;
+        let mut q = p - self.bounds.origin - self.scroll.offset();
         if !self.multi {
             q.y = px(1.0);
         }
@@ -3139,15 +3141,8 @@ impl FieldState {
         self.lines.iter().map(|(_, l)| l.size(self.line_h).height).fold(px(0.0), |a, b| a + b)
     }
 
-    fn wheel(&mut self, dy: Pixels, cx: &mut Context<Self>) -> bool {
-        let most = (self.height() - self.bounds.size.height).max(px(0.0));
-        let y = (self.scroll.y - dy).clamp(px(0.0), most);
-        let moved = y != self.scroll.y;
-        self.scroll.y = y;
-        if moved {
-            cx.notify();
-        }
-        moved
+    fn most_down(&self) -> Pixels {
+        (self.height() - self.bounds.size.height).max(px(0.0))
     }
 
     /// Windows counts text in UTF-16.
@@ -3201,7 +3196,7 @@ impl EntityInputHandler for FieldState {
         }
     }
     fn bounds_for_range(&mut self, r: Range<usize>, b: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let p = self.place(self.byte_at(r.start)) - self.scroll;
+        let p = self.place(self.byte_at(r.start)) + self.scroll.offset();
         Some(Bounds::new(b.origin + p, size(px(1.0), self.line_h)))
     }
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -3306,16 +3301,27 @@ impl gpui::Element for FieldText {
             s.bounds = b;
             s.line_h = lh;
             let text_w = s.lines.iter().map(|(_, l)| l.width()).fold(px(0.0), |a, b| a.max(b));
-            if std::mem::take(&mut s.follow) {
+            let before = s.scroll.offset();
+            let mut at = before;
+            let follow = std::mem::take(&mut s.follow);
+            if follow {
                 let c = s.place(s.caret());
                 if s.multi {
-                    s.scroll.y = s.scroll.y.min(c.y).max(c.y + lh - b.size.height);
+                    at.y = at.y.max(-c.y).min(b.size.height - c.y - lh);
                 } else {
-                    s.scroll.x = s.scroll.x.min(c.x).max(c.x + px(2.0) - b.size.width);
+                    at.x = at.x.max(-c.x).min(b.size.width - c.x - px(2.0));
                 }
             }
-            let (most_x, most_y) = ((text_w + px(2.0) - b.size.width).max(px(0.0)), (s.height() - b.size.height).max(px(0.0)));
-            s.scroll = if s.multi { point(px(0.0), s.scroll.y.clamp(px(0.0), most_y)) } else { point(s.scroll.x.clamp(px(0.0), most_x), px(0.0)) };
+            let most_x = (text_w + px(2.0) - b.size.width).max(px(0.0));
+            at = if s.multi { point(px(0.0), at.y.clamp(-s.most_down(), px(0.0))) } else { point(at.x.clamp(-most_x, px(0.0)), px(0.0)) };
+            if follow {
+                // A glide goes on with the handle that it began with, so it can't take the caret out of view.
+                s.scroll = ScrollHandle::new();
+            }
+            // Setting it ends a glide, so only a change does.
+            if follow || at != before {
+                s.scroll.set_offset(at);
+            }
             s.lines.clone()
         })
     }
@@ -3329,7 +3335,7 @@ impl gpui::Element for FieldText {
         let lh = window.line_height();
         let (o, sel, empty, from, to, caret) = {
             let s = self.st.read(cx);
-            (b.origin - s.scroll, s.sel.clone(), s.text.is_empty(), s.place(s.sel.start), s.place(s.sel.end), s.place(s.caret()))
+            (b.origin + s.scroll.offset(), s.sel.clone(), s.text.is_empty(), s.place(s.sel.start), s.place(s.sel.end), s.place(s.caret()))
         };
         let wider = Bounds::new(b.origin - point(px(1.0), px(0.0)), size(b.size.width + px(3.0), b.size.height));
         window.with_content_mask(Some(ContentMask { bounds: wider }), |window| {
