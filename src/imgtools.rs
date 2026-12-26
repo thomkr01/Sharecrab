@@ -348,8 +348,8 @@ pub fn watermark(img: &RgbaImage, text: &str, size: f32, opacity: f32) -> Option
     let width = text.chars().count() as f32 * size * 0.55;
     let pos = crate::icons::geo::Pos2::new(img.width() as f32 - margin - width / 2.0, img.height() as f32 - margin - size / 2.0);
     let d = (size / 18.0).max(1.0);
-    crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(pos.x + d, pos.y + d), text, crate::icons::geo::Color32::BLACK, size, true);
-    crate::editor::draw_text(&mut pm, pos, text, crate::icons::geo::Color32::WHITE, size, true);
+    crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(pos.x + d, pos.y + d), text, crate::icons::geo::Color32::BLACK, size, true);
+    crate::letters::draw_text(&mut pm, pos, text, crate::icons::geo::Color32::WHITE, size, true);
     let mut out = img.clone();
     for (d, s) in out.pixels_mut().zip(pm.data().chunks_exact(4)) {
         let cover = s[3] as u32 * a as u32 / 255;

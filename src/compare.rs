@@ -835,18 +835,18 @@ pub fn charts_picture(charts: &[Chart]) -> image::RgbaImage {
     for (i, c) in charts.iter().enumerate() {
         let y = (top + row_h * i as u32) as f32;
         let hint = if c.lower_better { "smaller is better" } else { "bigger is better" };
-        crate::editor::draw_text(&mut pm, Pos2::new(16.0, y), &format!("{}  ·  {} · {hint}", c.title, c.area), white, 17.0, false);
+        crate::letters::draw_text(&mut pm, Pos2::new(16.0, y), &format!("{}  ·  {} · {hint}", c.title, c.area), white, 17.0, false);
         let max = c.sharex.max(c.sharecrab).max(1e-9);
         let better = c.better();
         for (k, (name, v, side)) in [("ShareX", c.sharex, Better::ShareX), ("Sharecrab", c.sharecrab, Better::Sharecrab)].into_iter().enumerate() {
             let by = y + 26.0 + k as f32 * 24.0;
-            crate::editor::draw_text(&mut pm, Pos2::new(16.0, by), name, weak, 15.0, false);
+            crate::letters::draw_text(&mut pm, Pos2::new(16.0, by), name, weak, 15.0, false);
             let (bx, bw) = (110.0, 620.0);
             rect(&mut pm, bx, by + 2.0, bw, 16.0, [0x33, 0x33, 0x33]);
             let len = ((v / max) as f32 * bw).max(if v > 0.0 { 3.0 } else { 0.0 });
             rect(&mut pm, bx, by + 2.0, len, 16.0, if better == side { green } else { [0x80, 0x80, 0x80] });
             let col = if better == side { Color32::from_rgb(green[0], green[1], green[2]) } else { white };
-            crate::editor::draw_text(&mut pm, Pos2::new(bx + bw + 12.0, by), &c.value(v), col, 15.0, false);
+            crate::letters::draw_text(&mut pm, Pos2::new(bx + bw + 12.0, by), &c.value(v), col, 15.0, false);
         }
     }
     // tiny-skia keeps premultiplied pixels; everything here is opaque, so they're the same.
@@ -1427,7 +1427,7 @@ fn gif_frames(w: u32, h: u32) -> Vec<Vec<u8>> {
     pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
     for i in 0..(h * 2 / 22) {
         let text = format!("{i:03}  The quick brown fox jumps over the lazy dog, line {}", i * 7919);
-        crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(16.0, (i * 22) as f32), &text, crate::icons::geo::Color32::from_rgb(225, 225, 225), 16.0, false);
+        crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(16.0, (i * 22) as f32), &text, crate::icons::geo::Color32::from_rgb(225, 225, 225), 16.0, false);
     }
     (0..45u32)
         .map(|n| {

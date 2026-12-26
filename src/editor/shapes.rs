@@ -2,7 +2,7 @@
 //! and looks like stands here: a new one is a line in `Kind`, and the compiler names each table
 //! that doesn't know it yet.
 
-use super::letters::text_rect;
+use crate::letters::text_rect;
 use crate::icons::geo::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -377,16 +377,6 @@ impl Shape {
 
 /// How far a step's circle reaches from its middle, as a share of its size.
 const STEP_REACH: f32 = 0.75;
-
-/// Turn a vector by `a` radians (clockwise on screen, where y grows downwards).
-pub fn rot(v: Vec2, a: f32) -> Vec2 {
-    let (s, c) = a.sin_cos();
-    vec2(v.x * c - v.y * s, v.x * s + v.y * c)
-}
-
-pub fn rotate_about(p: Pos2, c: Pos2, a: f32) -> Pos2 {
-    c + rot(p - c, a)
-}
 
 /// The four corners of a box turned about its middle (top-left, top-right, bottom-right, bottom-left).
 pub fn corners(r: Rect, a: f32) -> [Pos2; 4] {

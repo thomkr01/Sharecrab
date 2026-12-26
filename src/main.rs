@@ -110,6 +110,7 @@ mod keptedits;
 #[cfg(any(windows, test))]
 mod keypictures;
 mod keptthumbs;
+mod letters;
 mod kinds;
 mod logreport;
 mod monitortest;

@@ -1,7 +1,7 @@
 //! The two things shapes are drawn on: the screen, and the picture that's saved, at full size.
 
-use super::letters::{aside, draw_label, label_font, layout_text, letters, lift, Part};
-use super::shapes::{corners, rot, rotate_about, Ink, Shape, Surface};
+use crate::letters::{aside, draw_label, label_font, layout_text, letters, lift, Part};
+use super::shapes::{corners, Ink, Shape, Surface};
 use crate::icons::{geo::*, *};
 use gpui::PathBuilder;
 use image::RgbaImage;

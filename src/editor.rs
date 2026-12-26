@@ -3,7 +3,6 @@
 //! Shapes stay editable vectors until the picture is saved; then they're drawn into it at full
 //! resolution with the same font as on screen.
 
-mod letters;
 mod paint;
 mod shapes;
 mod tools;
@@ -13,10 +12,9 @@ use crate::stepnumbers::Numbering;
 use crate::style::*;
 use crate::icons::{geo::*, *};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, Window};
-use letters::{lift, text_rect};
-pub(crate) use letters::draw_text;
+use crate::letters::{lift, text_rect};
 use paint::{render, Screen};
-use shapes::{corners, norm_angle, piece, rot, rotate_about, seg_near, Can, Drawn, Kind, Place, Shape, Style};
+use shapes::{corners, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
 pub(crate) use tools::Tool;
 use tools::{Area, Does};
 use crate::imgtools::{adjust, Adjust};
@@ -2233,7 +2231,7 @@ fn pixelate(img: &RgbaImage, block: u32) -> RgbaImage {
 
 #[cfg(test)]
 mod tests {
-    use super::letters::*;
+    use crate::letters::*;
     use super::shapes::*;
     use crate::signs::Piece;
     use super::*;

@@ -104,8 +104,8 @@ pub mod preview {
         let mut pm = tiny_skia::Pixmap::new(300, 76)?;
         let back = crate::icons::screen_palette().bg;
         pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
-        crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
-        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), under, crate::icons::screen_accent(), 18.0, false);
+        crate::letters::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
+        crate::letters::draw_text(&mut pm, pos2(18.0, 40.0), under, crate::icons::screen_accent(), 18.0, false);
         RgbaImage::from_raw(300, 76, pm.take())
     }
 

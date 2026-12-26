@@ -333,3 +333,13 @@ pub fn hex(c: Color32) -> String {
         format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
     }
 }
+
+/// Turn a vector by `a` radians (clockwise on screen, where y grows downwards).
+pub fn rot(v: Vec2, a: f32) -> Vec2 {
+    let (s, c) = a.sin_cos();
+    vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+pub fn rotate_about(p: Pos2, c: Pos2, a: f32) -> Pos2 {
+    c + rot(p - c, a)
+}

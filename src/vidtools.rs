@@ -231,7 +231,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         let label = format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0);
         let mut pm = tiny_skia::Pixmap::new(out.width(), out.height()).ok_or("too big")?;
         pm.data_mut().copy_from_slice(out.as_raw());
-        crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
+        crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
         out = RgbaImage::from_raw(out.width(), out.height(), pm.data().to_vec()).ok_or("too big")?;
     }
     crate::imgtools::save(&out, to, 100)?;

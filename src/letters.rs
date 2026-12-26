@@ -1,24 +1,23 @@
 //! The letters of texts on a picture: laid out as the screen lays them, so that the saved picture
 //! shows them where the window did.
 
-use super::shapes::rotate_about;
 use crate::icons::{geo::*, *};
 use crate::signs::{Piece, Sign};
 use gpui::{px, Window};
 
 /// The editor's text font: the app's own, so the saved picture shows
 /// the same letters as the screen.
-pub(super) fn label_font() -> Option<ab_glyph::FontRef<'static>> {
+pub fn label_font() -> Option<ab_glyph::FontRef<'static>> {
     static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
     let bytes = FONT
-        .get_or_init(crate::sys::fonts::text_file)
+        .get_or_init(crate::os::fonts::text_file)
         .as_deref()?;
     ab_glyph::FontRef::try_from_slice(bytes).ok()
 }
 
 /// A line of text laid out as the screen lays it (the size is the font's em, as the original sized
 /// fonts; the baseline at the ascent from the top).
-pub(super) struct TextLayout {
+pub struct TextLayout {
     glyphs: Vec<ab_glyph::Glyph>,
     /// What the font doesn't have, and where on the letters' foot it starts.
     pub signs: Vec<(Pos2, std::sync::Arc<Sign>)>,
@@ -30,7 +29,7 @@ pub(super) struct TextLayout {
     pub ink: Rect,
 }
 
-pub(super) fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
+pub fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
     use ab_glyph::{Font, ScaleFont};
     let scale = ab_glyph::PxScale::from(size * font.height_unscaled() / font.units_per_em().unwrap_or(1.0).max(1.0));
     let sf = font.as_scaled(scale);
@@ -76,7 +75,7 @@ pub(super) fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> Te
 }
 
 /// Where a text's letters are, from where it's placed (picture pixels).
-pub(super) fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
+pub fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
     match label_font() {
         Some(font) => layout_text(&font, text, size).ink.translate(pos.to_vec2()),
         None => Rect::from_min_size(pos, vec2((text.chars().count() as f32 * size * 0.55).max(size * 0.3), size * 1.15)),
@@ -85,15 +84,15 @@ pub(super) fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
 
 /// A text's box: its letters with a little room around them, the same on every side (grows with
 /// the text). It's what's outlined when the text is selected and what lines up with guidelines.
-pub(super) fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
+pub fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
     text_ink(pos, text, size).expand(TEXT_MARGIN * size)
 }
 
 /// The room around a text's letters in its box, as a share of its size.
-pub(super) const TEXT_MARGIN: f32 = 0.15;
+pub const TEXT_MARGIN: f32 = 0.15;
 
 /// A piece of the letters' outlines; curves with their control points first.
-pub(super) enum Part {
+pub enum Part {
     Move(Pos2),
     Line(Pos2),
     Quad(Pos2, Pos2),
@@ -102,7 +101,7 @@ pub(super) enum Part {
 }
 
 /// The outlines of laid-out text whose row starts at `origin`.
-pub(super) fn letters(font: &ab_glyph::FontRef, l: &TextLayout, origin: Pos2, mut put: impl FnMut(Part)) {
+pub fn letters(font: &ab_glyph::FontRef, l: &TextLayout, origin: Pos2, mut put: impl FnMut(Part)) {
     use ab_glyph::{Font, OutlineCurve, ScaleFont};
     for g in &l.glyphs {
         let Some(outline) = font.outline(g.id) else { continue };
@@ -148,14 +147,14 @@ pub(super) fn letters(font: &ab_glyph::FontRef, l: &TextLayout, origin: Pos2, mu
 
 /// Signs with colours of their own stay upright in turned text, as the window can't turn them. How far this
 /// one is moved, in text that is turned about `c`.
-pub(super) fn aside(ink: Rect, c: Pos2, angle: f32) -> Vec2 {
+pub fn aside(ink: Rect, c: Pos2, angle: f32) -> Vec2 {
     rotate_about(ink.center(), c, angle) - ink.center()
 }
 
 /// Draw editor text into the picture exactly as the screen shows it: placed by its top-left (and
 /// turned about the middle of its letters), or (a step's number) centred on `pos`. The letters
 /// are filled as smooth outlines, so turned text is as sharp as straight text.
-pub(super) fn draw_label(pm: &mut tiny_skia::Pixmap, font: &ab_glyph::FontRef, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool, angle: f32) {
+pub fn draw_label(pm: &mut tiny_skia::Pixmap, font: &ab_glyph::FontRef, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool, angle: f32) {
     let l = layout_text(font, text, size);
     let origin = if centered { Pos2::new(pos.x - l.width / 2.0, pos.y - l.row / 2.0) } else { pos };
     let mut pb = tiny_skia::PathBuilder::new();
@@ -190,7 +189,7 @@ pub(super) fn draw_label(pm: &mut tiny_skia::Pixmap, font: &ab_glyph::FontRef, p
 
 /// How far down a line of text this big goes, in a row `row` high, for its letters to stand where
 /// the saved picture has them (the window puts them in the middle of the row).
-pub(super) fn lift(window: &Window, line: &str, size: f32, row: f32) -> f32 {
+pub fn lift(window: &Window, line: &str, size: f32, row: f32) -> f32 {
     use ab_glyph::Font;
     let Some(font) = label_font() else { return 0.0 };
     let saved = size * font.ascent_unscaled() / font.units_per_em().unwrap_or(1.0).max(1.0);
@@ -207,12 +206,12 @@ pub(super) fn lift(window: &Window, line: &str, size: f32, row: f32) -> f32 {
     saved - (row - up - down.abs()) / 2.0 - up
 }
 
-pub(super) fn font_bytes() -> Option<&'static [u8]> {
+pub fn font_bytes() -> Option<&'static [u8]> {
     static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-    FONT.get_or_init(crate::sys::fonts::drawing_file).as_deref()
+    FONT.get_or_init(crate::os::fonts::drawing_file).as_deref()
 }
 
-pub(crate) fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool) {
+pub fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool) {
     use ab_glyph::{Font, FontRef, ScaleFont};
     let Some(bytes) = font_bytes() else { return };
     let Ok(font) = FontRef::try_from_slice(bytes) else { return };
