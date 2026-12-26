@@ -1,6 +1,7 @@
 //! What happens after a capture: save, copy, upload, remember.
 
 use crate::encode::{jpeg_bytes, png_bytes};
+use crate::outgoing::{Outgoing, Way};
 use crate::faults::{self, Code, Told};
 use crate::history::{self, Item, Kind};
 use crate::locks::Mutex;
@@ -1153,16 +1154,20 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
 /// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     let used = InUse::start(Path::new(&item.path));
+    let way = Way::new();
     spawn_as(Code::Upload, move || {
         let s = shared.settings();
-        let stops = crate::upload::stops();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
+        let file = match Outgoing::open(Path::new(&item.path), &way) {
+            Ok(file) => file,
+            Err(e) => return faults::report(Code::Upload, e),
+        };
         // On a thread of its own: once everything is sent, only the server's answer is waited for, and a stop
         // doesn't wait for that.
         let (tell, told) = std::sync::mpsc::channel();
         let (to, up, with) = (shared.clone(), item.clone(), s.clone());
         faults::spawn(Code::Upload, move || {
-            let sent = crate::upload::send(&with, Path::new(&up.path));
+            let sent = crate::upload::send(&with, &file);
             // It's there all the same: its link goes into the history, so it can be deleted, and nowhere else.
             if let Err(std::sync::mpsc::SendError((Ok(sent), _used))) = tell.send((sent, used)) {
                 to.send(Event::Uploaded { item: Box::new(up), url: sent.link, key: sent.key, copied: None });
@@ -1173,7 +1178,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 Ok((sent, used)) => break (sent, Some(used)),
                 // (It broke off, and that was told.)
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(_) if crate::upload::stops() != stops => break (Err("stopped".into()), None),
+                Err(_) if way.stopped() => break (Err("stopped".into()), None),
                 Err(_) => {}
             }
         };
@@ -1215,7 +1220,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                     }
                 }
             }
-            Err(_) if crate::upload::stops() != stops => shared.send(Event::Status("Upload stopped.".into())),
+            Err(_) if way.stopped() => shared.send(Event::Status("Upload stopped.".into())),
             Err(e) => faults::report(Code::Upload, e),
         }
     });

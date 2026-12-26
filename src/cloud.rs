@@ -9,10 +9,10 @@
 use crate::faults::MAYBE_GONE;
 use crate::hosts::{Account, Service};
 use crate::locks::Mutex;
+use crate::outgoing::Outgoing;
 use crate::settings::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::MutexGuard;
 
 /// Where the services send the answer after signing in; registered with the app.
@@ -97,10 +97,10 @@ fn ok(status: u16, text: &str, what: &str) -> Result<serde_json::Value, String> 
     }
 }
 
-/// Send a file's bytes, so that Stop uploads can end it mid-way. With their length: some servers take a
-/// request without one for an empty file.
-pub fn send(to: ureq::RequestBuilder<ureq::typestate::WithBody>, data: Vec<u8>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-    to.header("Content-Length", data.len()).send(ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data)))
+/// Send a file's bytes as they are read. With their length: some servers take a request without one for an
+/// empty file.
+pub fn send(to: ureq::RequestBuilder<ureq::typestate::WithBody>, long: u64, data: impl std::io::Read + 'static) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    to.header("Content-Length", long).send(ureq::SendBody::from_owned_reader(data))
 }
 
 /// For everything sent and fetched: a server that can't be reached, or says nothing once it has
@@ -366,11 +366,9 @@ fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
 // ---------------------------------------------------------------- uploading
 
 /// Upload a file: a link anyone with it can open, and what `crate::upload::remove` deletes it with.
-pub fn upload(s: &Settings, svc: Service, k: &Account, path: &Path) -> Result<(String, String), String> {
+pub fn upload(s: &Settings, svc: Service, k: &Account, file: &Outgoing) -> Result<(String, String), String> {
     let token = access(s, svc, k)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (link, id) = (k.upload)(&format!("Bearer {token}"), &name, data)?;
+    let (link, id) = (k.upload)(&format!("Bearer {token}"), file)?;
     Ok((link, format!("{}:{id}", k.key)))
 }
 
@@ -381,14 +379,14 @@ pub fn remove(s: &Settings, svc: Service, k: &Account, id: &str) -> Result<(), S
     gone(svc.short(), st, &text)
 }
 
-pub fn dropbox(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
-    if data.len() > 150 * 1024 * 1024 {
+pub fn dropbox(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
+    if file.long > 150 * 1024 * 1024 {
         return Err("Dropbox takes up to 150 MB in one go".into());
     }
     // Strict: the same file again is a file of its own, so deleting one leaves the other.
-    let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
+    let arg = serde_json::json!({ "path": format!("/{}", file.name), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
     let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", auth).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
-    let (st, text) = answer(send(to, data))?;
+    let (st, text) = answer(send(to, file.long, file.all()?))?;
     let v = ok(st, &text, "uploading")?;
     let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
     // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
@@ -409,24 +407,24 @@ pub fn dropbox_delete(auth: &str, id: &str) -> Result<(u16, String), String> {
     answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", auth).header("Content-Type", "application/json").send(body))
 }
 
-pub fn onedrive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
+pub fn onedrive(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
     let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
-    let id = if data.len() <= 4 * 1024 * 1024 {
-        let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(name));
-        let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", auth), data))?;
+    let id = if file.long <= 4 * 1024 * 1024 {
+        let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&file.name));
+        let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", auth), file.long, file.all()?))?;
         field(&ok(st, &text, "uploading")?, &["id"])
     } else {
         // Bigger files go in pieces (multiples of 320 KiB).
-        let url = format!("{base}:/{}:/createUploadSession", enc(name));
+        let url = format!("{base}:/{}:/createUploadSession", enc(&file.name));
         let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
         let (st, text) = answer(post(&url).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
         let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
         let piece = 32 * 320 * 1024;
         let mut last = serde_json::Value::Null;
-        for (i, part) in data.chunks(piece).enumerate() {
-            let from = i * piece;
-            let range = format!("bytes {from}-{}/{}", from + part.len() - 1, data.len());
-            let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), part.to_vec()))?;
+        for from in (0..file.long).step_by(piece) {
+            let end = (from + piece as u64).min(file.long);
+            let range = format!("bytes {from}-{}/{}", end - 1, file.long);
+            let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), end - from, file.part(from, end)?))?;
             last = ok(st, &text, "uploading")?;
         }
         field(&last, &["id"])
@@ -438,8 +436,8 @@ pub fn onedrive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String
     Ok((link, id))
 }
 
-pub fn google_drive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, String), String> {
-    let meta = serde_json::json!({ "name": name }).to_string();
+pub fn google_drive(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
+    let meta = serde_json::json!({ "name": file.name }).to_string();
     let (st, text, place) = {
         let mut r = post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
             .header("Authorization", auth)
@@ -451,7 +449,7 @@ pub fn google_drive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, St
     };
     ok(st, &text, "starting the upload")?;
     let place = place.ok_or("Google Drive gave no upload address")?;
-    let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), data))?;
+    let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), file.long, file.all()?))?;
     let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
     let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
     let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
@@ -592,7 +590,7 @@ pub mod tests {
             all
         });
         let start = std::time::Instant::now();
-        let r = send(agent_waiting(std::time::Duration::from_millis(300)).post(&url), vec![7; 50_000]);
+        let r = send(agent_waiting(std::time::Duration::from_millis(300)).post(&url), 50_000, std::io::Cursor::new(vec![7; 50_000]));
         assert!(matches!(r, Err(ureq::Error::Timeout(_))), "{r:?}");
         assert!(start.elapsed().as_secs() < 5);
         drop(r);
@@ -638,8 +636,9 @@ pub mod tests {
     /// A request says how long the file is, also one of its parts.
     #[test]
     fn a_file_is_sent_with_its_length() {
-        let part = |url: &str| send(agent().put(url).header("Content-Range", "bytes 0-4/9"), b"12345".to_vec());
-        for way in [&part as &dyn Fn(&str) -> _, &|url| send(post(url), vec![b'x'; 300_000]), &|url| send(post(url), Vec::new())] {
+        let bytes = |to, bytes: Vec<u8>| send(to, bytes.len() as u64, std::io::Cursor::new(bytes));
+        let part = |url: &str| bytes(agent().put(url).header("Content-Range", "bytes 0-4/9"), b"12345".to_vec());
+        for way in [&part as &dyn Fn(&str) -> _, &|url| bytes(post(url), vec![b'x'; 300_000]), &|url| bytes(post(url), Vec::new())] {
             let (at, asked) = crate::upload::tests::serve(200, "fine");
             assert_eq!(answer(way(&at)).unwrap(), (200, "fine".into()));
             crate::upload::tests::whole(&asked.join().unwrap());

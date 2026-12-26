@@ -3,44 +3,10 @@
 //! the host's own id ("imgur:…"), or "page:" with the address of the host's delete page.
 
 use crate::hosts::{imgur_web, Sends, Service};
+use crate::outgoing::Outgoing;
 use crate::settings::{Settings, Uploader};
+use std::io::{Cursor, Read};
 use std::path::Path;
-
-/// Uploads that Stop uploads has ended: each upload notes the count when it starts.
-static STOPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// End every upload that's running (they fail with "stopped").
-pub fn stop_all() {
-    STOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Changes when the person stops the uploads.
-pub fn stops() -> u64 {
-    STOPS.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Bytes on their way up, which stop when Stop uploads is used.
-pub struct Stoppable {
-    data: std::io::Cursor<Vec<u8>>,
-    started: u64,
-}
-
-impl Stoppable {
-    pub fn new(data: Vec<u8>) -> Stoppable {
-        Stoppable { data: std::io::Cursor::new(data), started: stops() }
-    }
-}
-
-impl std::io::Read for Stoppable {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if stops() != self.started {
-            return Err(std::io::Error::other("stopped"));
-        }
-        // Small pieces, so a stop is noticed quickly.
-        let n = buf.len().min(64 * 1024);
-        self.data.read(&mut buf[..n])
-    }
-}
 
 /// A finished upload.
 pub struct Sent {
@@ -65,20 +31,20 @@ impl From<String> for Failure {
 }
 
 /// Upload a file to the chosen destination.
-pub fn send(s: &Settings, path: &Path) -> Result<Sent, String> {
-    or_catbox(s, send_to(s.service, s, path), || send_to(Service::Catbox, s, path))
+pub fn send(s: &Settings, file: &Outgoing) -> Result<Sent, String> {
+    or_catbox(s, send_to(s.service, s, file), || send_to(Service::Catbox, s, file))
 }
 
-fn send_to(service: Service, s: &Settings, path: &Path) -> Result<Sent, Failure> {
+fn send_to(service: Service, s: &Settings, file: &Outgoing) -> Result<Sent, Failure> {
     let form = match service.info().sends {
         Sends::Account(a) => {
-            let (link, key) = crate::cloud::upload(s, service, &a, path)?;
+            let (link, key) = crate::cloud::upload(s, service, &a, file)?;
             return Ok(Sent { link, key: Some(key), note: None });
         }
         Sends::Form(form) => form,
     };
     let u = (form.uploader)(s)?;
-    let text = post_file(&u, path)?;
+    let text = post_file(&u, file)?;
     let link = link_in(&u, &text)?;
     Ok(Sent { key: (form.key)(s, &u, &link, &text), link, note: None })
 }
@@ -226,13 +192,9 @@ fn foreign(text: &str, answer: bool) -> Option<&str> {
 }
 
 /// Send the file; the server's answer.
-fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    let mime = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
+    let name = &file.name;
+    let mime = match Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
@@ -246,22 +208,23 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
         _ => "application/octet-stream",
     };
     let boundary = format!("----sharecrab{:016x}", crate::naming::random_u64());
-    let mut body: Vec<u8> = Vec::with_capacity(data.len() + 512);
+    let mut head: Vec<u8> = Vec::new();
     for (k, v) in &u.arguments {
         if k.is_empty() {
             continue;
         }
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+        head.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
     }
     let field = if u.file_form_name.trim().is_empty() { "file" } else { u.file_form_name.trim() };
-    body.extend_from_slice(
+    head.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
         )
         .as_bytes(),
     );
-    body.extend_from_slice(&data);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let tail = format!("\r\n--{boundary}--\r\n").into_bytes();
+    let long = head.len() as u64 + file.long + tail.len() as u64;
+    let body = Cursor::new(head).chain(file.all()?).chain(Cursor::new(tail));
 
     let mut req = crate::cloud::agent().post(u.request_url.trim())
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
@@ -271,9 +234,9 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
             req = req.header(k.as_str(), v.as_str());
         }
     }
-    let mut resp = crate::cloud::send(req, body).map_err(|e| Failure {
+    let mut resp = crate::cloud::send(req, long, body).map_err(|e| Failure {
         status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
-        why: if stops() > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
+        why: file.way.over().unwrap_or_else(|| e.to_string()),
     })?;
     let has_it = |why: String| Failure { status: None, why: format!("the server may have the file, but its page with the link can't be read ({why}). Look there before you upload it again") };
     // The answer can be a page elsewhere: the keys go there only when it's the same server.
@@ -359,6 +322,7 @@ fn json_path(v: &serde_json::Value, path: &str) -> Option<String> {
 pub mod tests {
     use super::*;
     use crate::hosts::{Form, IMGUR_WEB_ID};
+    use crate::outgoing::Way;
 
     fn form(s: &Settings) -> Form {
         match s.service.info().sends {
@@ -404,19 +368,19 @@ pub mod tests {
         let (other, asked_other) = answers(vec![DONE.into()]);
         let (at, asked) = answers(vec![format!("HTTP/1.1 302 X\r\nLocation: {other}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")]);
         let u = Uploader { request_url: at, headers: vec![("Key".into(), "abc".into())], ..Default::default() };
-        assert_eq!(post_file(&u, &file).unwrap(), "ok");
+        assert_eq!(post_file(&u, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap(), "ok");
         assert!(asked.join().unwrap()[0].contains("key: abc"));
         let asked = asked_other.join().unwrap();
         assert!(asked[0].starts_with("get /done ") && !asked[0].contains("abc"), "{asked:?}");
         for status in [301, 303, 307, 308] {
             let (at, asked) = answers([format!("HTTP/1.1 {status} X\r\nLocation: done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), DONE.into()].into_iter().take(if status < 304 { 2 } else { 1 }).collect());
-            let sent = post_file(&Uploader { request_url: at, ..u.clone() }, &file);
+            let sent = post_file(&Uploader { request_url: at, ..u.clone() }, &Outgoing::open(&file, &Way::new()).unwrap());
             assert_eq!(sent.map_err(|e| e.status), if status < 304 { Ok("ok".into()) } else { Err(Some(status)) });
             assert_eq!(asked.join().unwrap().get(1).map(|a| a.starts_with("get /done ") && a.contains("key: abc")), (status < 304).then_some(true));
         }
         // The file is there, but the way to its link can't be taken.
         let (at, asked) = answers(vec!["HTTP/1.1 302 X\r\nLocation: ftp://x.test/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()]);
-        assert!(post_file(&Uploader { request_url: at, ..u.clone() }, &file).unwrap_err().why.contains("before you upload it again"));
+        assert!(post_file(&Uploader { request_url: at, ..u.clone() }, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap_err().why.contains("before you upload it again"));
         asked.join().unwrap();
         std::fs::remove_file(file).unwrap();
     }
@@ -496,7 +460,7 @@ pub mod tests {
         let (at, asked) = serve(200, "https://x.test/a");
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         let u = Uploader { request_url: at, headers: vec![pair("Key", "abc")], arguments: vec![pair("album", "9")], ..Default::default() };
-        assert_eq!(post_file(&u, &file).unwrap(), "https://x.test/a");
+        assert_eq!(post_file(&u, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap(), "https://x.test/a");
         let asked = asked.join().unwrap();
         whole(&asked);
         assert!(asked.to_ascii_lowercase().contains("key: abc") && asked.contains("name=\"album\"\r\n\r\n9\r\n") && asked.contains(&"x".repeat(200_000)));
@@ -525,7 +489,7 @@ pub mod tests {
         let catbox = Settings { service: Service::Catbox, ..unofficial() };
         for (s, status, moves) in [(unofficial(), 401, true), (unofficial(), 403, true), (unofficial(), 429, true), (unofficial(), 400, false), (unofficial(), 500, false), (own, 429, false), (catbox, 403, false)] {
             let (at, asked) = serve(status, "no");
-            let failed = post_file(&Uploader { request_url: at, ..Default::default() }, &file).unwrap_err();
+            let failed = post_file(&Uploader { request_url: at, ..Default::default() }, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap_err();
             asked.join().unwrap();
             assert_eq!(failed.status, Some(status));
             let r = or_catbox(&s, Err(failed), || Ok(Sent { link: "c".into(), key: None, note: None }));

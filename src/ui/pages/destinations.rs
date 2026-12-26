@@ -169,10 +169,10 @@ impl App {
             }
             app.upload_test = Some(Tested { place: tested.clone(), says: "Testing…".into() });
             let work = move || {
-                let stops = crate::upload::stops();
+                let way = crate::outgoing::Way::new();
                 let p = crate::sys::files::working_folder().join("sharecrab-test.png");
                 let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
-                match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
+                match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &crate::outgoing::Outgoing::open(&p, &way)?)) {
                     Ok(sent) => {
                         // The tiny picture goes again where that can be done from here.
                         let after = match sent.key {
@@ -186,7 +186,7 @@ impl App {
                         Ok(format!("Test worked: {} {after} {}", sent.link, sent.note.unwrap_or_default()).trim_end().to_string())
                     }
                     // ("Stop uploads" was clicked.)
-                    Err(_) if crate::upload::stops() != stops => Ok("The test was stopped.".into()),
+                    Err(_) if way.stopped() => Ok("The test was stopped.".into()),
                     Err(e) => Err(e),
                 }
             };

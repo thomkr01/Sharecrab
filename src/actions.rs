@@ -161,7 +161,7 @@ pub fn open_folder(shared: &Arc<Shared>, _: bool) {
 }
 
 pub fn stop_uploads(shared: &Arc<Shared>, _: bool) {
-    crate::upload::stop_all();
+    crate::outgoing::stop_all();
     shared.send(Event::Status("Uploads stopped.".into()));
 }
 

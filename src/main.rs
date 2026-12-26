@@ -133,6 +133,7 @@ mod playback;
 mod nav;
 mod ocr;
 mod os;
+mod outgoing;
 #[cfg(test)]
 mod oldfiles;
 mod onscreen;
