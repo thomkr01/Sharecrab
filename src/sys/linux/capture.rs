@@ -175,6 +175,11 @@ pub fn virtual_screen() -> Rect {
     Plane::now().map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |p| p.whole())
 }
 
+/// Whether a screen shows HDR now. No desktop gives a program that light (`Depends::HdrScreens`).
+pub fn shows_hdr() -> Option<bool> {
+    None
+}
+
 /// The screen the pointer is on, where the desktop tells that; else the first one.
 pub fn cursor_monitor() -> Rect {
     let all = monitor_list();

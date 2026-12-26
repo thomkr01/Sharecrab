@@ -75,6 +75,11 @@ impl Maker {
         name
     }
 
+    /// It didn't work after all, as when its graphics card is gone: it's found out anew.
+    pub fn forget(&self) {
+        *self.known.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The last answer without waiting: None while the first is being found out. `then` runs when
     /// there's a new one.
     pub fn ask(&'static self, then: impl FnOnce() + Send + 'static) -> Option<Option<String>> {

@@ -154,6 +154,8 @@ impl App {
             on_glass: false,
             own_bar: false,
             no_glass: crate::glass::missing(),
+            here: Default::default(),
+            watching: false,
             glass_samples: Default::default(),
             recording: false,
             hotkey_problems: Vec::new(),

@@ -23,7 +23,7 @@ fn why_not_offered(needs: Needs) -> Option<&'static str> {
 /// is. A new place needs a reason here: can the system's folder answer the question instead?
 const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("applog.rs", 2, "what a log line says about the computer"),
-    ("audio.rs", 16, "each system hears and plays sound its own way"),
+    ("audio.rs", 17, "each system hears and plays sound its own way"),
     ("capture.rs", 1, "what a window tells about itself on Windows"),
     ("cloud.rs", 1, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
     ("compare.rs", 21, "the comparison with ShareX, only in test builds on Windows"),
@@ -41,7 +41,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("mp4meta.rs", 11, "Windows reads MP4 files that are written in parts itself"),
     ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
     ("oddvideos.rs", 15, "files that only the encoders of Windows can make for a test"),
-    ("rec_native.rs", 54, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
+    ("rec_native.rs", 55, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
     ("record.rs", 7, "light of HDR screens, and what is known about a window and a game"),
     ("replay.rs", 6, "light of HDR screens, and how each encoder keeps its parts"),
     ("settings.rs", 5, "which keys GNOME leaves free"),

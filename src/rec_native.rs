@@ -3665,11 +3665,9 @@ impl Duplicator {
         }
     }
 }
-/// The screens showing HDR that overlap `area`, as normal colours: where, and the picture (B,G,R,X
-/// rows). Screenshots use it, because the older screen copy has washed-out or cut-off colours
-/// there. Empty (and quick: the answer is kept for a few seconds) when no screen shows HDR.
+/// Where the screens are that show HDR now, asked again after a few seconds.
 #[cfg(windows)]
-pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> {
+pub fn hdr_screens() -> Vec<Rect> {
     use windows::core::Interface;
     use windows::Win32::Graphics::Dxgi::*;
     static KNOWN: crate::locks::Mutex<Option<(Instant, Vec<Rect>)>> = crate::locks::Mutex::new(None);
@@ -3698,10 +3696,16 @@ pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> 
         }
         *known = Some((Instant::now(), v));
     }
-    let screens = known.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
-    drop(known);
+    known.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+/// The screens showing HDR that overlap `area`, as normal colours: where, and the picture (B,G,R,X
+/// rows). Screenshots use it, because the older screen copy has washed-out or cut-off colours
+/// there. Empty (and quick: the answer is kept for a few seconds) when no screen shows HDR.
+#[cfg(windows)]
+pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> {
     let mut out = Vec::new();
-    for (screen, part) in screens.iter().filter_map(|s| Some((*s, s.intersect(&area)?))) {
+    for (screen, part) in hdr_screens().iter().filter_map(|s| Some((*s, s.intersect(&area)?))) {
         // A recording that reads this screen has its picture: a second reader can't start.
         if let Some(px) = ask_reader(screen, part, Duration::from_millis(500), (mode, game)) {
             out.push((part, px));

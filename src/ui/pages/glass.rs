@@ -196,6 +196,8 @@ impl App {
             _ => None,
         };
         let why = self.no_glass.map(String::from).or(failed);
+        // (On before: it comes back by itself.)
+        let why = why.map(|why| if s.glass { crate::hardware::kept(why) } else { why });
         let says = why.unwrap_or_else(|| "The window is glass: what is behind it shows through, blurred.".into());
         let on = s.glass && self.no_glass.is_none();
         let right = match self.no_glass {

@@ -185,6 +185,13 @@ pub fn microphones() -> Result<Vec<String>> {
     Ok(sources.iter().map(shown).collect())
 }
 
+/// Whether there is something that plays sound.
+pub fn speakers() -> Result<bool> {
+    let server = Server::new()?.ask(Command::GetServerInfo)?;
+    // Without any, the server makes one up that nobody hears.
+    Ok(chosen_now(&server, &Listen::Played).is_some_and(|name| name.as_c_str() != c"auto_null"))
+}
+
 fn microphones_of(server: &mut Server) -> Result<Vec<SourceInfo>> {
     let mut sources: Vec<SourceInfo> = server.ask(Command::GetSourceInfoList)?;
     // Each speaker is a source too, for what it plays.

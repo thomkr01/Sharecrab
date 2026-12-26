@@ -914,6 +914,19 @@ impl Settings {
         }
     }
 
+    /// What of these needs hardware that can be missing.
+    pub fn wants(&self) -> crate::hardware::Wanted {
+        crate::hardware::Wanted {
+            microphone: self.audio_plan().mic,
+            microphone_in_replay: self.replay && self.replay_mic,
+            camera: self.webcam.then(|| self.webcam_device.clone()),
+            desktop_sound: self.record_desktop_audio || self.replay,
+            h265: self.video_codec == H265 && RECORDS.contains(&H265),
+            hdr: self.hdr_mode != Default::default(),
+            fixed_region: self.custom_region.is_some(),
+        }
+    }
+
     /// How recordings show the webcam, when they do.
     pub fn cam_plan(&self) -> Option<crate::webcam::CamPlan> {
         self.webcam.then(|| crate::webcam::CamPlan {

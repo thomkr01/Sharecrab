@@ -6,7 +6,7 @@ use super::*;
 pub(super) static AI_KEY: crate::locks::Mutex<String> = crate::locks::Mutex::new(String::new());
 
 /// How captures are taken.
-pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
+pub(super) fn capture_part(s: &Settings, here: &crate::hardware::Here, cx: &mut Context<App>) -> Div {
     let delay = num("delay", s.capture_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.capture_delay_secs = v as f32)).step(0.1).suffix(" s").boxed();
     let fixed_sub = match s.custom_region {
         Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
@@ -66,7 +66,7 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
             s.window_transparent,
             |s, v| s.window_transparent = v,
         ))
-        .child(toggle(cx, "fixed-region", "\u{E71E}", "Fixed region", &fixed_sub, s.custom_region.is_some(), |s, on| s.custom_region = on.then(|| s.last_region.unwrap_or([0, 0, 800, 600]))))
+        .child(toggle(cx, "fixed-region", "\u{E71E}", "Fixed region", &fixed_sub, s.custom_region.is_some(), |s, on| s.custom_region = on.then(|| s.last_region.unwrap_or([0, 0, 800, 600]))).children(super::super::connected::instead(crate::hardware::Hardware::RegionScreen, s, here)))
         .children(place)
         .child(card(
             "\u{E8FD}",
@@ -202,7 +202,7 @@ pub(super) fn colour(id: impl Into<ElementId>, c: [u8; 3], set: impl Fn([u8; 3],
 impl App {
     pub(super) fn task_part(&mut self, part: usize, s: &Settings, cx: &mut Context<Self>) -> Div {
         match part {
-            0 => capture_part(s, cx),
+            0 => capture_part(s, &self.here, cx),
             1 => after_part(s, cx),
             2 => {
                 let formats = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP];
@@ -291,8 +291,8 @@ impl App {
                     .child(toggle(cx, "search-pictures", "\u{E721}", "Search text in pictures", &search, s.search_pictures, |s, v| s.search_pictures = v))
             }
             // Pictures of this part show the webcam's and the sound's options too.
-            _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, &self.shared.wake, cx),
-            _ => recording_part(s, &self.shared.wake, cx),
+            _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, &self.here, &self.shared.wake, cx),
+            _ => recording_part(s, &self.here, &self.shared.wake, cx),
         }
     }
 }

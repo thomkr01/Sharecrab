@@ -30,7 +30,7 @@ Linux.
 | `gnome` | `can()`, `state()`, `set(on)`, `settle()` |
 | `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
 | `blur` | `can()` |
-| `sound` | `microphones()`, `listen(to)`, then `rate()` and `next(wait)`; `Speaker::new(rate, channels)`, `write(samples)`, `left()`, `empty()`, `pause(paused)` |
+| `sound` | `microphones()`, `speakers()`, `listen(to)`, then `rate()` and `next(wait)`; `Speaker::new(rate, channels)`, `write(samples)`, `left()`, `empty()`, `pause(paused)` |
 | `camera` | `names()`, `read(name, best, stop, each)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |

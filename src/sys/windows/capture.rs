@@ -51,6 +51,11 @@ pub fn virtual_screen() -> Rect {
     }
 }
 
+/// Whether a screen shows HDR now.
+pub fn shows_hdr() -> Option<bool> {
+    Some(!crate::rec_native::hdr_screens().is_empty())
+}
+
 /// The monitor under the mouse pointer.
 pub fn cursor_monitor() -> Rect {
     unsafe {

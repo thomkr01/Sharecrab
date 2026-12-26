@@ -439,6 +439,16 @@ pub fn microphones() -> Vec<String> {
     }
 }
 
+/// Whether there is something that plays sound.
+#[cfg(windows)]
+pub fn speakers() -> bool {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        device(&Source::Desktop, false).is_ok()
+    }
+}
+
 /// Whether sound is missing before this packet (Windows sends none while nothing plays), by the
 /// times it gives. `ended`: where the packet before it ended (100 ns), and then where this one does.
 #[cfg(any(windows, test))]
@@ -482,7 +492,7 @@ enum Sample {
 #[cfg(target_os = "linux")]
 use crate::sys::audio::hear;
 #[cfg(target_os = "linux")]
-pub(crate) use crate::sys::audio::output;
+pub(crate) use crate::sys::audio::{output, speakers};
 
 #[cfg(windows)]
 fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {

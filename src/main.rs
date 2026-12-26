@@ -97,6 +97,7 @@ mod geo;
 mod glass;
 mod gifrec;
 mod gpu;
+mod hardware;
 mod history;
 mod hosts;
 mod icons;

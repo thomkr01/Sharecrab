@@ -16,6 +16,11 @@ pub fn microphones() -> Vec<String> {
     sound::microphones().unwrap_or_default()
 }
 
+/// Whether there is something that plays sound.
+pub fn speakers() -> bool {
+    sound::speakers().unwrap_or_default()
+}
+
 /// Puts what a source hears on its track until `stop`. It ends without an error when another device is
 /// chosen while replay runs; a recording goes on with that one.
 pub fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {

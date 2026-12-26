@@ -60,6 +60,16 @@ An old settings file does not have the field. It then gets the default.
 Add a name and a row in `src/sys/depends.rs`: the text on the screen, and the reason. Then say in
 `can_have` (`src/sys/linux/mod.rs`) when the desktop has it. The card takes its title from the row.
 
+## A setting whose hardware can be missing
+
+The setting always keeps what the person chose. Do not change it when the hardware is gone.
+
+1. Look for the hardware each time you use the setting. If it is not there, use something else.
+2. Add a name to `Hardware` in `src/hardware.rs`, and say there what is missing and what is used.
+   Add what the settings want to `Wanted` (`Settings::wants`), and what is there to `Here`
+   (`look` in `src/ui/connected.rs`).
+3. Put `instead(..)` under the card of the setting. The page looks again while it is open.
+
 ## A task, and what it says when it fails
 
 1. Start each thread and each job of a window through `src/faults.rs`: `spawn`, `background`, `run` or

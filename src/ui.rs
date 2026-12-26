@@ -126,6 +126,9 @@ pub struct App {
     /// Whether the desktop was asked to leave the title bar to Sharecrab, for its glass.
     own_bar: bool,
     no_glass: Option<&'static str>,
+    /// What hardware is here, as last looked, and whether that goes on (`watch_hardware`).
+    here: crate::hardware::Here,
+    watching: bool,
     /// Draws the small pictures of the glasses while they are shown.
     glass_samples: pages::GlassSamples,
     recording: bool,
@@ -642,6 +645,7 @@ impl Render for App {
         self.tick(cx);
         let samples = s.glass && self.no_glass.is_none() && self.page == Page::AppSettings && SETTINGS.get(self.settings_index()).is_some_and(|c| c.show == Part::General(1));
         self.glass_samples.tidy(samples, cx);
+        self.watch_hardware(cx);
         let menu = self.menu(&s, window, cx);
         let central = self.central(&s, window, cx);
         let dialogs = self.dialogs(&s, window, cx);
@@ -767,6 +771,7 @@ mod events;
 #[cfg(windows)]
 mod preview_input;
 mod cards;
+mod connected;
 mod own_windows;
 mod editing;
 mod state;

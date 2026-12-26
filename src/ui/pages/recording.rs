@@ -1,30 +1,10 @@
 //! Screen recording, webcam, sound and GIF settings.
 
 use super::*;
+use super::super::connected::instead;
+use crate::hardware::{Hardware, Here};
 
 // ------------------------------------------------------------- screen recording
-
-/// Cameras the system knows, kept for this run (looked up when the webcam is switched on; no camera
-/// is started for that).
-pub(super) static CAMS: crate::locks::Mutex<Option<Vec<String>>> = crate::locks::Mutex::new(None);
-
-/// Microphones Windows knows, kept for this run (looked up when the picker is first shown).
-pub(super) static MICS: crate::locks::Mutex<Option<Vec<String>>> = crate::locks::Mutex::new(None);
-
-/// A list kept in `at`, looked up the first time.
-pub(super) fn known(at: &crate::locks::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Vec<String> {
-    at.lock().map(|mut l| l.get_or_insert_with(look).clone()).unwrap_or_default()
-}
-
-/// Looks the list up again.
-pub(super) fn look_again(cx: &Context<App>, id: &'static str, at: &'static crate::locks::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Btn {
-    btn("Look again").id(id).small().click(App::on(cx, move |_, _, _| {
-        let found = look();
-        if let Ok(mut l) = at.lock() {
-            *l = Some(found);
-        }
-    }))
-}
 
 /// Choose one of these words; what's kept is the word, what's shown is its label.
 pub(super) fn choose(cx: &Context<App>, id: &'static str, all: Vec<(String, String)>, now: &str, set: impl Fn(&mut Settings, String) + 'static) -> Drop {
@@ -44,7 +24,7 @@ pub(super) fn line(label: &'static str, wide: f32, inner: impl IntoElement) -> D
     setsearch::setting(label, "", row().relative().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner)))
 }
 
-pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
+pub(super) fn recording_part(s: &Settings, here: &Here, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
     let found = crate::convert::find_ffmpeg(&s.ffmpeg_path);
     let ff_sub = match &found {
         Some(p) => format!("Only for AV1 in the video converter, when the graphics card can't make it. Using {}", p.display()),
@@ -72,7 +52,7 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
     let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
     div()
         // (With one kind there's nothing to choose.)
-        .when(settings::RECORDS.len() > 1, |d| d.child(card("\u{E714}", crate::sys::Depends::VideoKind.name(), &codec_sub, codec)))
+        .when(settings::RECORDS.len() > 1, |d| d.child(card("\u{E714}", crate::sys::Depends::VideoKind.name(), &codec_sub, codec).children(instead(Hardware::H265, s, here))))
         .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
         .child(video_quality(s, cx))
         .child(heading("While recording"))
@@ -81,14 +61,14 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
         .child(toggle(cx, "record-bar", "\u{E769}", crate::sys::Depends::RecordingBar.name(), crate::sys::words::RECORDING_BAR, s.record_bar, |s, v| s.record_bar = v))
         .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.boxed()))
         .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.boxed()))
-        .child(card("\u{E706}", crate::sys::Depends::HdrScreens.name(), "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
+        .child(card("\u{E706}", crate::sys::Depends::HdrScreens.name(), "How an HDR screen's highlights become a normal video's colours.", hdr_mode).when(crate::sys::can_have(crate::sys::Depends::HdrScreens), |d| d.children(instead(Hardware::HdrScreen, s, here))))
         .child(toggle(cx, "exact-copy", "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", s.exact_copy, |s, v| s.exact_copy = v))
         .child(heading("Replay"))
         .child(replay_cards(s, cx))
         .child(heading("Webcam"))
-        .child(webcam_cards(s, cx))
+        .child(webcam_cards(s, here, cx))
         .child(heading("Sound"))
-        .child(sound_cards(s, cx))
+        .child(sound_cards(s, here, cx))
         .child(heading("GIF"))
         .child(gif_cards(s, cx))
         // (Its heading stands over this one card.)
@@ -133,16 +113,14 @@ pub(super) fn video_quality(s: &Settings, cx: &mut Context<App>) -> Div {
     card_below("\u{E9D2}", "Quality", &sub, body)
 }
 
-pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+pub(super) fn webcam_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> Div {
     let on = toggle(cx, "webcam", "\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", s.webcam, |s, v| s.webcam = v);
     if !s.webcam {
         return on;
     }
-    let list = known(&CAMS, crate::webcam::cameras);
     let mut all = vec![named("", "First camera")];
-    all.extend(list.iter().map(|c| named(c, c)));
+    all.extend(here.cameras.iter().flatten().map(|c| named(c, c)));
     let camera = choose(cx, "camera", all, &s.webcam_device, |s, v| s.webcam_device = v).width(150.0);
-    let camera = wrap().child(camera).child(look_again(cx, "cams-again", &CAMS, crate::webcam::cameras)).children(list.is_empty().then(|| small("no camera connected")));
     let corners = wrap().children(crate::settings::Corner::ALL.map(|c| pick(cx, c.label(), s.webcam_corner == c, move |s| s.webcam_corner = c)));
     let shape = wrap()
         .child(pick(cx, "Rectangle", !s.webcam_round, |s| s.webcam_round = false))
@@ -161,20 +139,19 @@ pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         .child(line("Shape", wide, shape))
         .child(line("Size", wide, size))
         .child(line("Distance to the edge", wide, row().child(edge)));
-    on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(options))
+    on.children(instead(Hardware::Camera, s, here)).child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(options))
 }
 
-pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+pub(super) fn sound_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> Div {
     // Replay keeps the desktop sound whatever recordings take.
     let desktop = (s.record_desktop_audio || s.replay).then(|| {
         let n = num("desktop-volume", s.desktop_volume as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.desktop_volume = v as u32)).log().suffix(" %");
         card("\u{E767}", "Desktop volume", "How loud the desktop sound is in recordings and replay.", side(n))
     });
-    let list = known(&MICS, crate::audio::microphones);
     let mut all = vec![named("", "None"), named(settings::DEFAULT_MIC, words::OWN_MIC)];
-    all.extend(list.iter().map(|m| named(m, m)));
+    all.extend(here.microphones.iter().flatten().map(|m| named(m, m)));
     let mic = choose(cx, "mic", all, &s.record_mic, |s, v| s.set_record_mic(v)).width(260.0);
-    let microphone = wrap().child("Microphone").child(mic).child(look_again(cx, "mics-again", &MICS, crate::audio::microphones)).children(list.is_empty().then(|| weak("none connected")));
+    let microphone = wrap().child("Microphone").child(mic).children((s.record_mic.is_empty() && here.microphones.as_ref().is_some_and(Vec::is_empty)).then(|| weak("none connected")));
     let volume = (!s.record_mic.is_empty()).then(|| {
         let n = num("mic-volume", s.mic_volume as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.mic_volume = v as u32)).log().suffix(" %");
         row().child(n.slider(114.0)).child("volume")
@@ -195,9 +172,9 @@ pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         }
     });
     div()
-        .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays, in recordings. Replay always keeps it.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v))
+        .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays, in recordings. Replay always keeps it.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v).children(instead(Hardware::Speakers, s, here)))
         .children(desktop)
-        .child(card_below("\u{E720}", "Microphone", crate::movie::by_kind("In recordings, its own track in the MP4 beside the desktop sound.", "In recordings, mixed with the desktop sound."), col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)))
+        .child(card_below("\u{E720}", "Microphone", crate::movie::by_kind("In recordings, its own track in the MP4 beside the desktop sound.", "In recordings, mixed with the desktop sound."), col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)).children(instead(Hardware::Microphone, s, here)))
         .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
 }
 

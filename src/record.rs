@@ -5,6 +5,7 @@
 use crate::capture::PickedWindow;
 use crate::capture::Rect;
 use crate::faults::{self, Code};
+use crate::hardware::{self, Hardware, Here};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
@@ -186,7 +187,10 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let wanted = !gif && s.video_codec == crate::settings::H265 && crate::settings::RECORDS.contains(&crate::settings::H265);
     let native = match start(wanted) {
         // H.264 is there on every PC, up to its largest size.
-        Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into()))),
+        Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => {
+            crate::rec_native::mf::H265.forget();
+            start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into())))
+        }
         started => started,
     }
     .map_err(|e| {
@@ -194,6 +198,8 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         let _ = std::fs::remove_file(&target);
         format!("Couldn't start recording: {e}")
     })?;
+    let has = [(Hardware::Microphone, !gif), (Hardware::Camera, camera.is_some())];
+    tell_swapped(&s, has.into_iter().filter(|h| h.1).map(|h| h.0).collect());
     if !gif {
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
@@ -210,6 +216,25 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         game,
         window: info.window(),
     })
+}
+
+/// Says when another microphone or camera takes the place of the chosen one: once, until that is back.
+/// `asked`: what this recording has of the two.
+fn tell_swapped(s: &crate::settings::Settings, asked: Vec<Hardware>) {
+    static TOLD: crate::locks::Mutex<Vec<(Hardware, String)>> = crate::locks::Mutex::new(Vec::new());
+    let wanted = s.wants();
+    // (The recording doesn't wait for the lists.)
+    crate::tasks::spawn_as(Code::Background, move || {
+        let named = |what, name: &Option<String>| asked.contains(&what) && name.as_ref().is_some_and(|n| !n.is_empty());
+        let here = Here {
+            microphones: named(Hardware::Microphone, &wanted.microphone).then(crate::audio::microphones),
+            cameras: named(Hardware::Camera, &wanted.camera).then(crate::webcam::cameras),
+            ..Default::default()
+        };
+        let says = hardware::swapped(&wanted, &here);
+        let new = hardware::new_ones(&mut TOLD.lock().unwrap_or_else(|e| e.into_inner()), &asked, says);
+        new.into_iter().for_each(crate::tasks::failed);
+    });
 }
 
 /// However its end goes, the window learns that it's over.
