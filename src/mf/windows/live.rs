@@ -364,6 +364,26 @@ mod tests {
         (to.clone(), Joined::new(File::create(to).unwrap(), (640, 360), 1).unwrap())
     }
 
+    /// A recording that is stopped at once has one picture, which stays for a moment.
+    #[test]
+    fn one_full_picture_plays() {
+        let _s = Session::start().unwrap();
+        let (w, h) = (320u32, 240u32);
+        let full: Vec<u8> = (0..w * h * 4).map(|i| ((i / 4).wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let to = std::env::temp_dir().join(format!("sharecrab-one-{}.mp4", crate::naming::random_u64()));
+        let writer = Writer::set_up(&to, w, h, 30, 4000, 0, crate::mf::Setup { live: true, ..crate::mf::RECORDING }).unwrap();
+        writer.write(&full, 0, 1).unwrap();
+        writer.finish().unwrap();
+        let mut seen = 0;
+        crate::mf::decode(&to, |_, _, _, _| seen += 1).unwrap();
+        assert_eq!(seen, 1);
+        std::fs::remove_file(&to).unwrap();
+        // (Without a picture there is no video, and that is said at once.)
+        let writer = Writer::set_up(&to, w, h, 30, 4000, 1, crate::mf::Setup { live: true, ..crate::mf::RECORDING }).unwrap();
+        assert!(writer.finish().is_err());
+        std::fs::remove_file(to).unwrap();
+    }
+
     #[test]
     fn a_picture_that_was_left_out_moves_no_other() {
         let (to, mut file) = joined("left-out");

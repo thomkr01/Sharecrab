@@ -214,6 +214,10 @@ impl Output for File {
     }
 }
 
+/// A video lasts this long at least, in the file's time. (One that is stopped at once has one picture, and Windows opens
+/// no video that is as short as one step of the clock.)
+const SHORTEST: u64 = CLOCK as u64 / 30;
+
 /// Data is written in pieces of this size.
 const PIECE: usize = 1 << 20;
 
@@ -482,6 +486,12 @@ impl<W: Output> Mp4<W> {
 
     /// The file, and why it holds less than it was given if no more could be written.
     pub fn finish(mut self) -> io::Result<(W, Option<io::Error>)> {
+        for i in 0..self.tracks.len() {
+            let short = SHORTEST.saturating_sub(self.tracks[i].length);
+            if short > 0 && matches!(self.tracks[i].holds, Holds::Video { .. }) {
+                self.longer(i, short as u32);
+            }
+        }
         if self.broken.is_none() && self.write_piece().is_ok() {
             match self.close() {
                 Ok(()) => return Ok((self.file, None)),
