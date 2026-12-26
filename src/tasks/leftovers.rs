@@ -18,7 +18,7 @@ pub fn clean_working_files(temp: &Path) {
     use crate::mf::TRIED;
     let week = Duration::from_secs(7 * 24 * 3600);
     let names: [(PathBuf, &[(&str, &str)]); 2] =
-        [(temp.to_path_buf(), &[("sharecrab-gif-", ".tmp"), ("Sharecrab-uninstall-", ".exe")]), (temp.join("Sharecrab"), &[("text_", ".txt")])];
+        [(temp.to_path_buf(), &[("sharecrab-gif-", ".tmp"), ("Sharecrab-uninstall-", ".exe"), ("Sharecrab clipboard ", ".png")]), (temp.join("Sharecrab"), &[("text_", ".txt")])];
     for (dir, names) in names {
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();

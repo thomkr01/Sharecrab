@@ -203,7 +203,7 @@ pub(super) fn clipboard(_: &Job, out: &mut Outcome) -> Result<(), String> {
     let (text, img) = crate::inspect::clipboard();
     out.text = text;
     if let Some(i) = img {
-        let to = std::env::temp_dir().join(format!("clipboard {}.png", crate::naming::random_u64() % 100_000));
+        let to = crate::os::files::working_folder().join(format!("Sharecrab clipboard {}.png", crate::naming::random_u64() % 100_000));
         it::save(&i, &to, 100)?;
         out.files.push(to);
     }
