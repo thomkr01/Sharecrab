@@ -84,17 +84,37 @@ pub fn read_text(img: &RgbaImage, language: &str, scale: f32, single_line: bool)
     let buffer = writer.DetachBuffer().map_err(err)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w, h).map_err(err)?;
     let result = engine.RecognizeAsync(&bitmap).map_err(err)?.join().map_err(err)?;
+    // (Of a picture that isn't straight the places don't fit the text, so there no table is looked for.)
+    let turned = result.TextAngle().and_then(|angle| angle.Value()).is_ok_and(|angle| angle.abs() >= 1.0);
     let mut lines = Vec::new();
     for line in result.Lines().map_err(err)? {
-        lines.push(line.Text().map_err(err)?.to_string());
+        let (mut words, mut top, mut bottom) = (Vec::new(), f32::MAX, f32::MIN);
+        if !turned {
+            for word in line.Words().map_err(err)? {
+                let place = word.BoundingRect().map_err(err)?;
+                top = top.min(place.Y);
+                bottom = bottom.max(place.Y + place.Height);
+                words.push(crate::tables::Word { text: word.Text().map_err(err)?.to_string(), left: place.X, right: place.X + place.Width });
+            }
+        }
+        lines.push(crate::tables::Line::from_ink(line.Text().map_err(err)?.to_string(), words, top, bottom));
     }
-    Ok(lines.join(if single_line { " " } else { "\n" }))
+    Ok(joined(crate::tables::rows(lines).iter().map(String::as_str), single_line))
 }
 
 #[cfg(not(windows))]
 pub fn read_text(img: &RgbaImage, _language: &str, scale: f32, single_line: bool) -> Result<String, String> {
     let text = crate::textread::once(img, scale)?;
-    Ok(text.lines().collect::<Vec<_>>().join(if single_line { " " } else { "\n" }))
+    Ok(joined(text.lines(), single_line))
+}
+
+/// The lines as the person wants them. In a single line the cells of a table have a space between them too.
+fn joined<'a>(lines: impl Iterator<Item = &'a str>, single_line: bool) -> String {
+    if single_line {
+        lines.flat_map(|line| line.split('\t')).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" ")
+    } else {
+        lines.collect::<Vec<_>>().join("\n")
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +122,14 @@ mod tests {
     #[test]
     fn links_are_encoded() {
         assert_eq!(super::service_url("https://x/?q={0}", "a b&c"), "https://x/?q=a%20b%26c");
+    }
+
+    /// A single line has spaces in place of the tabs of a table.
+    #[test]
+    fn a_single_line_has_no_tabs() {
+        let rows = ["Rope\t\t12", "\tNails\t388"];
+        assert_eq!(super::joined(rows.into_iter(), false), "Rope\t\t12\n\tNails\t388");
+        assert_eq!(super::joined(rows.into_iter(), true), "Rope 12 Nails 388");
     }
 
     /// Draw text with Windows' own fonts into a picture, then read it back.

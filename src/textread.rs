@@ -10,6 +10,7 @@ use rten::{op_registry, Model, ModelOptions, RunOptions};
 use rten_tensor::prelude::*;
 use rten_tensor::NdTensor;
 use crate::history::Item;
+use crate::tables;
 use crate::textindex::Index;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -397,9 +398,62 @@ impl Line {
         along < self.half[0] + other.half[0] && across < self.half[1]
     }
 
+    /// A short word can seem to run a little up or down when it is level: the marks of its letters differ.
+    fn level(&self) -> bool {
+        self.along == [1.0, 0.0] || self.along[0] > 0.98 && self.half[0] < self.half[1] * 6.0
+    }
+
     /// Is it higher than what two parts have in common, with the picture this much smaller?
     fn large(&self, shrink: f32) -> bool {
         self.half[1] * 2.0 > OVERLAP as f32 * shrink
+    }
+}
+
+/// The text of a line, and how sure the model is of it.
+struct Read {
+    text: String,
+    sure: f32,
+    /// Where each letter starts in the text, and where its middle is along the line.
+    places: Vec<(usize, f32)>,
+}
+
+impl Read {
+    /// With the place of each word in the picture. A line that isn't level has none.
+    fn placed(&self, line: &Line, askew: bool) -> tables::Line {
+        /// The middles of two letters of one word are never this far apart. (In heights of the line.)
+        const APART: f32 = 1.0;
+        /// How far a letter reaches to both sides of its middle.
+        fn reach(letter: &str) -> f32 {
+            match letter.chars().next() {
+                Some('i' | 'j' | 'l' | 't' | 'f' | 'r' | 'I' | '.' | ',' | ':' | ';' | '!' | '|' | '\'') => 0.1,
+                Some('m' | 'w' | 'M' | 'W' | '@' | '%') => 0.32,
+                _ => 0.21,
+            }
+        }
+        let [long, high] = line.half.map(|v| v * 2.0);
+        let left = line.middle[0] - line.half[0];
+        let mut words: Vec<tables::Word> = Vec::new();
+        let mut before = None;
+        let places = if !askew && line.level() { &self.places[..] } else { &[] };
+        for (n, &(start, at)) in places.iter().enumerate() {
+            let letter = &self.text[start..places.get(n + 1).map_or(self.text.len(), |p| p.0)];
+            let reach = reach(letter) * high;
+            let right = left + (at + reach).min(long);
+            if letter.trim().is_empty() {
+                before = None;
+                continue;
+            }
+            match words.last_mut() {
+                Some(word) if before.is_some_and(|before| at - before < APART * high) => {
+                    word.text += letter.trim_end();
+                    word.right = right;
+                }
+                _ => words.push(tables::Word { text: letter.trim_end().into(), left: left + (at - reach).max(0.0), right }),
+            }
+            // (A space that was put in where the line was cut comes with the letter before it.)
+            before = (!letter.ends_with(' ')).then_some(at);
+        }
+        tables::Line { text: self.text.trim().into(), words, top: line.middle[1] - line.half[1], bottom: line.middle[1] + line.half[1] }
     }
 }
 
@@ -449,21 +503,23 @@ impl Reader {
     }
 
     /// All text in a picture, a line for each line of text, from top to bottom. `to_see`: what stands side
-    /// by side goes from left to right, and a line that was cut between two words gets its space there.
+    /// by side goes from left to right, a table keeps its rows, and a line that was cut between two words gets
+    /// its space there.
     fn text(&self, picture: &Picture, to_see: bool) -> Result<String, String> {
-        let mut text = String::new();
         let mut lines = self.lines(picture)?;
         if to_see {
             by_row(&mut lines);
         }
+        let askew = askew(&lines);
+        let mut read = Vec::new();
         for line in lines {
-            let read = self.either_way(picture, &line, to_see)?;
-            if read.1 >= SURE && !read.0.trim().is_empty() {
-                text += read.0.trim();
-                text.push('\n');
+            let this = self.either_way(picture, &line, to_see)?;
+            if this.sure >= SURE && !this.text.trim().is_empty() {
+                read.push((line, this));
             }
         }
-        Ok(text)
+        let text = if to_see { tables::rows(read.iter().map(|(line, read)| read.placed(line, askew)).collect()) } else { read.iter().map(|(_, read)| read.text.trim().into()).collect() };
+        Ok(text.into_iter().map(|line: String| line + "\n").collect())
     }
 
     /// Where the lines of text are. A letter that is larger than the overlap of two parts can be whole in
@@ -487,7 +543,7 @@ impl Reader {
                     None => self.lines_at(picture, half)?,
                 };
                 let large = again.into_iter().filter(|l| l.large(shrink)).collect();
-                take(&mut lines, large, |line| Ok(self.either_way(picture, line, false)?.1 >= WELL))?;
+                take(&mut lines, large, |line| Ok(self.either_way(picture, line, false)?.sure >= WELL))?;
                 shrink = half;
             }
         }
@@ -526,23 +582,23 @@ impl Reader {
         Ok(lines)
     }
 
-    /// The text of one line, and how sure the model is of it. Text on its side can run up or down.
-    fn either_way(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<(String, f32), String> {
+    /// The text of one line. On its side it can run up or down.
+    fn either_way(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<Read, String> {
         let down = self.line(picture, line, to_see)?;
         if line.along[1].abs() <= 0.7 {
             return Ok(down);
         }
         let up = self.line(picture, &Line { along: line.along.map(|v| -v), ..*line }, to_see)?;
-        Ok(if down.1 >= up.1 { down } else { up })
+        Ok(if down.sure >= up.sure { down } else { up })
     }
 
-    /// The text of a line that runs the way it says, and how sure the model is of it.
-    fn line(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<(String, f32), String> {
+    /// The text of a line that runs the way it says.
+    fn line(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<Read, String> {
         let ([ax, ay], [length, height]) = (line.along, line.half.map(|v| v * 2.0));
         let size = height / HEIGHT as f32;
         let w = ((length / size).round() as usize).max(8);
         let corner = [line.middle[0] - ax * line.half[0] + ay * line.half[1], line.middle[1] - ay * line.half[0] - ax * line.half[1]];
-        let (mut text, mut sure, mut count) = (String::new(), 0.0, 0);
+        let (mut text, mut sure, mut places) = (String::new(), 0.0, Vec::new());
         let mut from = 0;
         while from < w {
             let piece = |w: usize| {
@@ -555,17 +611,18 @@ impl Reader {
                 let (at, wide) = gap(&input);
                 (input, between_words) = (piece(at), wide);
             }
-            from += input.size(3);
+            let (start, wide) = (from, input.size(3));
+            from += wide;
             let out: NdTensor<f32, 3> = self.run(&self.read, input)?.try_into().map_err(|_| "unexpected answer")?;
-            let kinds = out.size(2);
+            let (steps, kinds) = (out.size(1), out.size(2));
             let mut before = 0;
-            for step in out.data().ok_or("unexpected answer")?.chunks_exact(kinds) {
+            for (n, step) in out.data().ok_or("unexpected answer")?.chunks_exact(kinds).enumerate() {
                 let (best, p) = step.iter().copied().enumerate().fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
                 // 0: no letter here. The same again: still the same letter. After the list: a space.
                 if best != 0 && best != before {
+                    places.push((text.len(), (start as f32 + (n as f32 + 0.5) * wide as f32 / steps as f32) * size));
                     text += self.letters.get(best - 1).copied().unwrap_or(" ");
                     sure += p;
-                    count += 1;
                 }
                 before = best;
             }
@@ -573,7 +630,7 @@ impl Reader {
                 text.push(' ');
             }
         }
-        Ok((text, sure / count.max(1) as f32))
+        Ok(Read { sure: sure / places.len().max(1) as f32, text, places })
     }
 }
 
@@ -625,6 +682,13 @@ fn by_row(lines: &mut [Line]) {
         lines[from..from + row].sort_by(|a, b| a.middle[0].total_cmp(&b.middle[0]));
         from += row;
     }
+}
+
+/// Does the picture as a whole run up or down a little? What stands beside each other isn't at one height then.
+fn askew(lines: &[Line]) -> bool {
+    let mut tilts: Vec<f32> = lines.iter().map(|l| l.along[1]).filter(|t| t.abs() < 0.7).collect();
+    tilts.sort_by(f32::total_cmp);
+    tilts.get(tilts.len() / 2).is_some_and(|t| *t != 0.0)
 }
 
 /// The parts of a side: where each starts and how long it is (what the model takes: 32, 64, ...).
@@ -764,6 +828,25 @@ mod tests {
             let enlarged = crate::ocr::prepare(&seen, 2.0, 10_000);
             assert_eq!(reader.text(&Picture::from(enlarged.into()), true).unwrap(), whole, "{screen} %, dark: {}", std::ptr::eq(picture, &dark));
         }
+    }
+
+    /// For the person a table keeps its rows, light and dark, also with an empty cell and one of two lines. The
+    /// search reads the same words without that.
+    #[test]
+    fn reads_a_table() {
+        let whole = "In the storehouse\nItem\tKept\tAdded\tWhat it is for\nLamp oil\t12\t2026-11-18\tLight for the harbour, enough until the days are longer again\n\
+                     Rope\t\t2026-07-02\tBoats\nPaper\t1,204\t2026-12-21\tLetters and maps that are drawn by hand in the winter\nNails\t88\t\tRepairs\n\
+                     The count was made on the last day of the month, and the next one\nfollows when the boats are back in the harbour.\n";
+        let reader = Reader::new().unwrap();
+        let light = image::open("assets/textreader/table.png").unwrap().into_rgba8();
+        let mut dark = light.clone();
+        image::imageops::invert(&mut dark);
+        for picture in [&light, &dark] {
+            let enlarged = crate::ocr::prepare(picture, 2.0, 10_000);
+            assert_eq!(reader.text(&Picture::from(enlarged.into()), true).unwrap(), whole, "dark: {}", std::ptr::eq(picture, &dark));
+        }
+        let found = reader.text(&Picture::from(light.into()), false).unwrap();
+        assert!(!found.contains('\t') && ["Lamp oil", "1,204", "Repairs"].iter().all(|t| found.contains(t)), "{found}");
     }
 
     /// A large line takes the place of its pieces only.

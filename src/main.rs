@@ -169,6 +169,7 @@ mod stepnumbers;
 mod style;
 mod sums;
 mod sys;
+mod tables;
 mod sharex_import;
 mod takeover;
 mod tasks;

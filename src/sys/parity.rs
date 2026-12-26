@@ -52,6 +52,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("settings.rs", 2, "which keys GNOME leaves free"),
     ("sharex_import.rs", 3, "ShareX is a program for Windows"),
     ("sound.rs", 1, "only the encoder on Linux waits longer for a late track"),
+    ("tables.rs", 1, "the text reader of Windows gives the places of the ink, not of the line"),
     ("tasks.rs", 7, "how a picture gets on the clipboard"),
     ("tasks/leftovers.rs", 1, "a working folder that nobody else empties"),
     ("testimage.rs", 21, "measures the capture of Windows"),
