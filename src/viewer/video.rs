@@ -398,7 +398,7 @@ impl Video {
     }
     /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
     pub(super) fn seek(&mut self, time: f64, play: bool) {
-        let mut next = if !play && self.source.goes(time, &self.view, &self.slow) {
+        let mut next = if self.source.goes(time, &self.view, &self.slow) {
             let view = self.view.clone();
             let gone = Source { made: Made::nothing(), go: None, view: view.clone(), begins: Default::default() };
             Self::with(self.path.clone(), time, view, self.slow.clone(), std::mem::replace(&mut self.source, gone))
@@ -1070,8 +1070,9 @@ mod tests {
             v.step(21.5 / 30.);
             arrives(&mut v);
             assert!((v.at - 21. / 30.).abs() < 0.002, "{}", v.at);
-            for to in [1., 0.2, 1.5] {
-                v.seek(to, false);
+            for (play, to) in [(true, 1.), (true, 0.2), (false, 1.5)] {
+                v.seek(to, play);
+                assert_eq!(v.paused, !play);
                 until("the first picture from there", || {
                     while v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
                     v.pictures > 0
