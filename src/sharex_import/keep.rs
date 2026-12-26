@@ -7,8 +7,8 @@ use serde_json::Value;
 
 impl Outcome {
     /// Make it Sharecrab's: into the settings, and into the history that has `items` now.
-    pub fn keep(&mut self, shared: &crate::tasks::Shared, items: &[Item]) {
-        if let Ok(mut g) = shared.settings.lock() {
+    pub fn keep(&mut self, settings: &crate::locks::Mutex<Settings>, items: &[Item]) {
+        if let Ok(mut g) = settings.lock() {
             self.onto(&g, items);
             *g = self.settings.clone();
         }

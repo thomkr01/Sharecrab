@@ -180,7 +180,7 @@ fn keep_what_came(shared: &Arc<Shared>, event: Event) {
         // One that waits for a question or the editor is saved as it was taken. Its file comes as an event too.
         Event::EditCapture(b) | Event::AfterCaptureWindow(b) => save_as_taken(shared, b.0, b.1),
         // (Its files are moved already.)
-        Event::ShareXImported(mut out) => out.keep(shared, &crate::history::load()),
+        Event::ShareXImported(mut out) => out.keep(&shared.settings, &crate::history::load()),
         Event::NotSaved(n) => {
             keep(n.code());
             if let tasks::Held::Recording { rest, .. } = n.held {
