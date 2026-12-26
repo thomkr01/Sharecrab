@@ -36,6 +36,29 @@ pub fn clean_working_files(temp: &Path, needed: &[PathBuf]) {
     }
 }
 
+/// The folders for the captures of the last 31 days, the newest first. (Each month has one of its own, for one: what
+/// broke off just before would stay in the last one.)
+pub fn latest_folders(s: &crate::settings::Settings) -> Vec<PathBuf> {
+    let (mut clock, now, root) = (naming::clock(), SystemTime::now(), s.screenshots_root());
+    let mut folders: Vec<PathBuf> = (0..=31)
+        .map(|days| now - Duration::from_secs(days * 24 * 3600))
+        .map(|day| root.join(naming::expand_folder(&s.subfolder_pattern, Some((clock(day), 0)))))
+        .collect();
+    folders.dedup();
+    folders
+}
+
+#[test]
+fn half_files_go_after_the_month_has_changed() {
+    let s = crate::settings::Settings { subfolder_pattern: "%y-%mo".into(), ..Default::default() };
+    let month = |days: u64| {
+        let day = naming::clock()(SystemTime::now() - Duration::from_secs(days * 24 * 3600));
+        s.screenshots_root().join(format!("{:04}-{:02}", day.year, day.month))
+    };
+    let folders = latest_folders(&s);
+    assert!(folders[0] == month(0) && folders.contains(&month(31)) && (2..=3).contains(&folders.len()), "{folders:?}");
+}
+
 /// Pictures that were only half saved when Sharecrab was ended (by the end of the power, for one), a day later:
 /// what `write_whole` had until then, and `write_new`'s empty file of the same moment that holds the name.
 pub fn clean_half_saved(dir: &Path) {

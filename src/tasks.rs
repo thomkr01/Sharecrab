@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 mod leftovers;
 mod uploads;
-pub use leftovers::{clean_half_saved, clean_working_files};
+pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
 pub use uploads::{start_upload, start_upload_all, start_upload_with};
 
 pub enum Event {
