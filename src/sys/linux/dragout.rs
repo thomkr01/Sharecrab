@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// The longest side of the picture under the pointer, and how far it is from the pointer.
-pub const SIDE: f32 = 96.0;
+const SIDE: f32 = 96.0;
 const AWAY: f32 = 12.0;
 
 thread_local! {
@@ -48,7 +48,7 @@ pub async fn files(_: isize, paths: &[PathBuf]) -> Result<Outcome, String> {
 }
 
 /// `face` can be dragged out of the window: these files are copied where they're dropped. `picture`
-/// shows what is in it, at least as large as `SIDE`.
+/// shows what is in it.
 pub fn source(face: Stateful<Div>, paths: Rc<Vec<PathBuf>>, picture: Option<Arc<RenderImage>>) -> Stateful<Div> {
     face.on_drag(paths, move |paths: &Rc<Vec<PathBuf>>, grabbed, window, cx| {
         let scale = window.scale_factor();

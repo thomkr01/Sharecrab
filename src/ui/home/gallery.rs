@@ -270,8 +270,7 @@ impl App {
         let face = if missing {
             face
         } else {
-            let wide = crate::dragout::SIDE * window.scale_factor();
-            let picture = self.thumbs.shown(&it.path).map(|pic| pic.at(wide));
+            let picture = self.thumbs.shown(&it.path).map(|pic| pic.smallest());
             crate::dragout::source(face, self.dragged_with(&it), picture)
         };
         self.with_menu(("item", id), face, tip, it, cx)

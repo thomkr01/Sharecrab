@@ -76,6 +76,12 @@ Changes for Windows:
 | Scroll one window height for a wheel notch of one screen | One notch went to the end of the list |
 | Draw one frame for each refresh of the screen | Some frames were never shown, so scrolling was less smooth |
 
+Changes for Windows and Linux:
+
+| Change | Why |
+|---|---|
+| Let an image let go of its pixels once it is uploaded | The gallery kept each picture two times |
+
 Changes for Linux:
 
 | Change | Why |

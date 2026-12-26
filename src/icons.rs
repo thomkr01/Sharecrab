@@ -1394,23 +1394,51 @@ pub fn frames_to_show(frames: Vec<image::Frame>) -> Arc<RenderImage> {
 }
 
 /// GPUI keeps pictures as blue, green, red.
-pub fn render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
+pub fn render_image(img: image::RgbaImage) -> Arc<RenderImage> {
+    frames_to_show(vec![image::Frame::new(turned(img))])
+}
+
+fn turned(mut img: image::RgbaImage) -> image::RgbaImage {
     for p in img.pixels_mut() {
         p.0.swap(0, 2);
     }
-    frames_to_show(vec![image::Frame::new(img)])
+    img
+}
+
+/// A picture in GPUI's colours that leaves the memory once the graphics card has it.
+fn for_the_card(img: image::RgbaImage) -> Arc<RenderImage> {
+    let (w, h) = img.dimensions();
+    let frame = gpui::ImageFrame::from_bgra(w, h, turned(img).into_raw(), std::time::Duration::ZERO);
+    frame.map_or_else(|_| frames_to_show(Vec::new()), |f| Arc::new(RenderImage::until_uploaded(f)))
 }
 
 impl Pic {
     pub fn new(img: &image::RgbaImage) -> Pic {
+        Pic::made(img, render_image)
+    }
+
+    /// Its pixels leave the memory once the graphics card has them, all but the smallest copy's.
+    /// Only for one window, and only where another is made when it `is_lost`: until then the
+    /// smallest copy stands in.
+    pub fn for_the_card(img: &image::RgbaImage) -> Pic {
+        Pic::made(img, for_the_card)
+    }
+
+    /// The graphics card let go of it, or the graphics card itself is gone.
+    pub fn is_lost(&self) -> bool {
+        self.levels.iter().any(|l| l.is_lost())
+    }
+
+    fn made(img: &image::RgbaImage, show: fn(image::RgbaImage) -> Arc<RenderImage>) -> Pic {
         let mut levels = Vec::new();
         let mut last = None::<image::RgbaImage>;
         loop {
             let from = last.as_ref().unwrap_or(img);
             let (w, h) = from.dimensions();
             if w.max(h) <= MOST_DRAWN {
-                levels.push(render_image(from.clone()));
-                if w.max(h) <= 256 || w < 2 || h < 2 {
+                let smallest = w.max(h) <= 256 || w < 2 || h < 2;
+                levels.push(if smallest { render_image } else { show }(from.clone()));
+                if smallest {
                     break;
                 }
             }
@@ -1437,7 +1465,16 @@ impl Pic {
 
     /// The copy for this many screen pixels across: the smallest that isn't smaller.
     pub fn at(&self, wide: f32) -> Arc<RenderImage> {
-        self.levels.iter().rev().find(|l| l.size(0).width.0 as f32 >= wide - 0.5).unwrap_or(&self.levels[0]).clone()
+        let fits = self.levels.iter().rev().find(|l| l.size(0).width.0 as f32 >= wide - 0.5).unwrap_or(&self.levels[0]);
+        if fits.is_lost() {
+            self.smallest()
+        } else {
+            fits.clone()
+        }
+    }
+
+    pub fn smallest(&self) -> Arc<RenderImage> {
+        self.levels[self.levels.len() - 1].clone()
     }
 
     /// Take it off the graphics card (it isn't by itself). Once the windows are done with what
@@ -1728,8 +1765,15 @@ impl Brush<'_> {
     }
 
     pub fn pic(&mut self, r: Rect, pic: &Pic, round: f32) {
-        let img = pic.at(r.width() * self.window.scale_factor());
-        let _ = self.window.paint_image(r.into(), r.into(), px(round).into(), img, 0, false);
+        let mut paint = || {
+            let img = pic.at(r.width() * self.window.scale_factor());
+            let _ = self.window.paint_image(r.into(), r.into(), px(round).into(), img.clone(), 0, false);
+            img.is_lost()
+        };
+        // (That it's lost shows only now.)
+        if paint() {
+            paint();
+        }
     }
 
     /// Draw only inside `r`.
@@ -4042,6 +4086,16 @@ mod tests {
         let read = reading.picture(&file, false);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(pixels_of(&read.unwrap(), 0), (3, MOST_DRAWN));
+    }
+
+    /// A drag and the time until it's read again need the smallest copy.
+    #[test]
+    fn a_picture_for_the_card_keeps_its_smallest_copy() {
+        let pic = Pic::for_the_card(&image::RgbaImage::from_pixel(840, 630, image::Rgba([1, 2, 3, 255])));
+        let kept: Vec<_> = pic.levels.iter().map(|l| (pixels_of(l, 0).0, l.as_bytes(0).map(|b| b[..4].to_vec()))).collect();
+        assert_eq!(kept, [(840, None), (420, None), (210, Some(vec![3, 2, 1, 255]))]);
+        assert!(!pic.is_lost());
+        assert_eq!(pic.at(400.0).size(0).width.0, 420);
     }
 
     /// Whatever the picture's colour is there, the cursor or its edge stands out.

@@ -126,7 +126,7 @@ fn maker(name: String, video: bool, asked: Arc<Waiting>, done: Sender<Made>, wak
                 let file = || cache_file(path, side);
                 let before = file();
                 // (A file that breaks the reader has no picture. The next one gets its turn.)
-                let made = crate::faults::caught(Code::Background, || make(path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::new(&t), before.as_deref().and_then(kept_facts)));
+                let made = crate::faults::caught(Code::Background, || make(path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::for_the_card(&t), before.as_deref().and_then(kept_facts)));
                 let made = (file() == before).then_some(made);
                 if made.is_none() {
                     // (One that is still being written is asked for again and again.)
@@ -228,6 +228,8 @@ impl Thumbs {
                 }
                 Err(why) => Thumb::Failed(why),
             };
+            // (It can take the place of a lost one.)
+            self.drop_one(&key, cx);
             self.map.insert(key, (t, self.turn));
             self.make_room(cx);
         }
@@ -254,11 +256,16 @@ impl Thumbs {
     pub fn get(&mut self, path: &str, shown: f32) -> Option<&Thumb> {
         let side = if self.sharp { SIZES.into_iter().find(|s| *s as f32 >= shown).unwrap_or(SIZES[3]) } else { MAX_SIDE };
         let mut key = (side, path.to_string());
-        if !self.map.contains_key(&key) {
+        let there = self.map.get(&key).map(|(t, _)| t);
+        // One that the graphics card has no more is read again. Its smallest copy stands in.
+        if there.is_none_or(|t| matches!(t, Thumb::Ready(pic) if pic.is_lost())) {
+            let is_there = there.is_some();
             if self.asked.change(|q| q.ask(&key, videothumb::is_video(path.as_ref()))) {
                 self.asked.more.notify_all();
             }
-            key.0 = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
+            if !is_there {
+                key.0 = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
+            }
         }
         let (thumb, seen) = self.map.get_mut(&key)?;
         *seen = self.turn;
