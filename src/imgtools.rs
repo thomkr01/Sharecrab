@@ -151,9 +151,9 @@ pub(crate) fn gif(path: &Path) -> Result<image::codecs::gif::GifDecoder<std::io:
 
 /// A picture file as it's meant to look: upright, in the colours its profile means, and with the
 /// light values of HDR and EXR files brought to the screen's. The running Sharecrab lets another
-/// program read it (`viewer::still`).
+/// program read it (`picturefiles::still`).
 pub fn open(path: &Path) -> Result<RgbaImage, String> {
-    crate::viewer::still(path)
+    crate::picturefiles::still(path)
 }
 
 /// Whether a file is an iPhone photo, whatever its name says.
@@ -546,13 +546,22 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Where the differences are: black where exact, brighter where further off (×8).
+pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(original.width(), original.height(), |x, y| {
+        let (a, b) = (original.get_pixel(x, y), got.get_pixel(x, y));
+        let d = |k: usize| ((a[k] as i32 - b[k] as i32).unsigned_abs() * 8).min(255) as u8;
+        Rgba([d(0), d(1), d(2), 255])
+    })
+}
+
 /// How two pictures differ: share of identical pixels, and a picture of the differences.
 pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(f64, RgbaImage), String> {
     if a.dimensions() != b.dimensions() {
         return Err(format!("the pictures have different sizes ({}×{} and {}×{})", a.width(), a.height(), b.width(), b.height()));
     }
     let same = a.pixels().zip(b.pixels()).filter(|(x, y)| x == y).count();
-    Ok((same as f64 / (a.width() as f64 * a.height() as f64), crate::testimage::difference_picture(a, b)))
+    Ok((same as f64 / (a.width() as f64 * a.height() as f64), difference_picture(a, b)))
 }
 
 /// The endings of the pictures `strip` takes.

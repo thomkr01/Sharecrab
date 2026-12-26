@@ -1,14 +1,20 @@
 //! Reads picture files, for the window and for others that need the pixels.
 
-use super::files::extension;
-use super::HERE;
 use crate::imgtools::{is_photo, on_screen, photo, profile, read, LIMIT};
 use gpui::RenderImage;
 use image::{AnimationDecoder, Frame};
 use moxcms::ColorProfile;
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
+
+/// Another program reads each picture for this one.
+static BY_ANOTHER: AtomicBool = AtomicBool::new(false);
+
+pub fn read_by_another() {
+    BY_ANOTHER.store(true, Relaxed);
+}
 
 fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize) -> Result<Vec<Frame>, String> {
     let mut result = Vec::new();
@@ -37,7 +43,7 @@ fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
     if is_photo(path) {
         return Ok(vec![Frame::new(photo(path)?)]);
     }
-    match extension(path).as_str() {
+    match crate::plaintext::extension(path).as_str() {
         "svg" => {
             let mut options = resvg::usvg::Options::default();
             // SVG files opened from Explorer must not read linked local files.
@@ -75,7 +81,7 @@ fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
 
 /// A picture file as one picture (an animation's first frame).
 pub fn still(path: &Path) -> Result<image::RgbaImage, String> {
-    let mut frames = if HERE.get().is_some() { decoded_by_other(path, true)? } else { decode(path, 1)? };
+    let mut frames = if BY_ANOTHER.load(Relaxed) { decoded_by_other(path, true)? } else { decode(path, 1)? };
     Ok(frames.swap_remove(0).into_buffer())
 }
 
@@ -99,7 +105,7 @@ fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
 
 /// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
 /// that stops it doesn't stop the hotkeys or a recording.
-pub(super) fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
+pub fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
     let data = if here { decoded_by_other(path, false)? } else { frames_to_draw(path)? };
     Ok(crate::icons::frames_to_show(data))
 }
@@ -129,7 +135,7 @@ fn decoded_by_other(path: &Path, still: bool) -> Result<Vec<Frame>, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     const DAMAGED: &str = "This picture is damaged or too large";
-    let exe = crate::sys::files::own_program().map_err(|e| e.to_string())?;
+    let exe = crate::os::files::own_program().map_err(|e| e.to_string())?;
     let mut other = Command::new(exe).arg("--decode").arg(path).args(still.then_some("--still")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut from = other.stdout.take().ok_or("No output")?;
     let mut read = || -> Result<Vec<Frame>, String> {

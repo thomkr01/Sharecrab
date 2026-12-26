@@ -119,6 +119,7 @@ mod naming;
 mod netmon;
 mod newer;
 mod photos;
+mod picturefiles;
 mod plaintext;
 mod nav;
 mod ocr;
@@ -285,7 +286,7 @@ fn main() -> Ended {
         return Ok(());
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
-        return std::env::args_os().nth(2).map_or(Ok(()), |path| viewer::decode_for_other(&PathBuf::from(path), std::env::args_os().nth(3).is_some()).map_err(|e| e.to_string()));
+        return std::env::args_os().nth(2).map_or(Ok(()), |path| picturefiles::decode_for_other(&PathBuf::from(path), std::env::args_os().nth(3).is_some()).map_err(|e| e.to_string()));
     }
     // A file manager can also launch an executable directly with a single file argument.
     if std::env::args_os().len() == 2 {

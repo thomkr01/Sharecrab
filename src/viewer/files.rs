@@ -1,5 +1,6 @@
 //! The files that the viewer opens, and the ones beside them in the folder.
 
+use crate::plaintext::extension;
 use std::path::{Path, PathBuf};
 
 /// The files it opens.
@@ -32,10 +33,6 @@ pub fn known(path: &Path) -> bool {
 
 pub fn supported_file(path: &Path) -> bool {
     known(path) && path.is_file()
-}
-
-pub(super) fn extension(path: &Path) -> String {
-    path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
 /// The pictures and videos in this file's folder, in the order the file manager sorts names. The file

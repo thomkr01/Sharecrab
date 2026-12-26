@@ -40,6 +40,11 @@ pub fn simple(text: &str) -> String {
     out
 }
 
+/// The ending of a file's name in small letters.
+pub fn extension(path: &std::path::Path) -> String {
+    path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
 /// "1 item", "2 items".
 pub fn s_of(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }

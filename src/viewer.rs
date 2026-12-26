@@ -4,12 +4,10 @@
 mod editing;
 mod files;
 mod look;
-mod pictures;
 mod program;
 mod video;
 
 pub use files::{known, supported_file, IMAGES, VIDEOS};
-pub use pictures::{decode_for_other, still};
 #[cfg(windows)]
 pub use program::back_from_full;
 pub use program::{run, Place, FULL};
@@ -24,7 +22,7 @@ use crate::videoedit::VideoEdit;
 use look::Act;
 use files::{is_gif, is_video, neighbour, plays};
 use gpui::{Context, RenderImage, Window};
-use pictures::picture;
+use crate::picturefiles::{picture, still};
 use program::launch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +34,7 @@ static HERE: std::sync::OnceLock<Arc<crate::tasks::Shared>> = std::sync::OnceLoc
 /// From now on pictures open in this program: a new one takes far longer to start.
 pub fn open_here(shared: Arc<crate::tasks::Shared>) {
     let _ = HERE.set(shared);
+    crate::picturefiles::read_by_another();
 }
 
 /// A Sharecrab that was started with these arguments is a viewer (see `main`).

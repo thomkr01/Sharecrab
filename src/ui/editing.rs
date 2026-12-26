@@ -109,7 +109,7 @@ pub(super) fn edited_pictures_are_saved_over() {
         match saved_as(&p) {
             Some(_) => {
                 assert!(save_picture(&img, &p, 90).is_ok(), "{ext}");
-                assert_eq!(crate::viewer::still(&p).unwrap().dimensions(), (300, 20), "{ext}");
+                assert_eq!(crate::picturefiles::still(&p).unwrap().dimensions(), (300, 20), "{ext}");
             }
             None => {
                 assert!(save_picture(&img, &p, 90).is_err());
@@ -162,7 +162,7 @@ impl App {
 
     pub(super) fn open_editor_file(&mut self, p: &Path, cx: &mut Context<Self>) {
         if self.shot.is_some() {
-            return self.opened(p, crate::viewer::still(p), cx);
+            return self.opened(p, crate::picturefiles::still(p), cx);
         }
         // (What is drawn now would be lost.)
         if self.quitting {
@@ -173,7 +173,7 @@ impl App {
         let used = crate::working::InUse::start(p);
         let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            move || crate::viewer::still(&path)
+            move || crate::picturefiles::still(&path)
         });
         cx.spawn(async move |this, cx| {
             let img = job.await;

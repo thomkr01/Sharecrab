@@ -339,15 +339,6 @@ pub fn colour_tag(bytes: &[u8]) -> String {
     }
 }
 
-/// Where the differences are: black where exact, brighter where further off (×8).
-pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
-    RgbaImage::from_fn(original.width(), original.height(), |x, y| {
-        let (a, b) = (original.get_pixel(x, y), got.get_pixel(x, y));
-        let d = |k: usize| ((a[k] as i32 - b[k] as i32).unsigned_abs() * 8).min(255) as u8;
-        Rgba([d(0), d(1), d(2), 255])
-    })
-}
-
 /// The test picture on screen at its exact size, in a borderless window that stays on top and
 /// never takes focus. Closed when dropped.
 #[cfg(windows)]

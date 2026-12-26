@@ -1040,7 +1040,8 @@ fn child_cpu(log: &str, wall: Duration) -> f64 {
 /// screen saved as Sharecrab saves it) and with ShareX (its full-screen capture, when it's running
 /// and won't upload), then compare every saved result with the original.
 fn test_picture(r: &mut Report, settings: &Settings, dir: &Path, sharex_exe: Option<&Path>, personal: Option<&Path>, ff: Option<&Path>, on_screen: bool, say: &dyn Fn(&str)) {
-    use crate::testimage::{closeness, difference_picture};
+    use crate::imgtools::difference_picture;
+    use crate::testimage::closeness;
     say("Showing the test picture and capturing it…");
     // Drawn at the screen's own size: it fills the screen with no scaling.
     let (tw, th) = crate::testimage::screen_size();
