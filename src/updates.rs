@@ -1171,6 +1171,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The address of a release's fingerprint: that of `file`, for each one that asks.
+    fn says_sum_of(file: &[u8]) -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at, sum) = (server.local_addr().unwrap(), sha256_hex(file));
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut asked in server.incoming().flatten() {
+                let _ = asked.read(&mut [0; 2048]);
+                let _ = asked.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{sum}").as_bytes());
+            }
+        });
+        format!("http://{at}/sum")
+    }
+
     /// A downloaded version whose release was taken back is never installed. Without an answer it stays.
     #[test]
     fn a_release_that_was_taken_back() {
@@ -1189,18 +1203,11 @@ mod tests {
         assert_eq!(waits(), None);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "with their fingerprints");
         // Made again under the same name, with another file. (No answer: it stays, but isn't sure.)
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let sum = |port: u16| Release { checksum: Some(format!("http://127.0.0.1:{port}/sum")), ..release("9.1") };
-        let there = sum(server.local_addr().unwrap().port());
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let mut asked = server.accept().unwrap().0;
-            let _ = asked.read(&mut [0; 2048]);
-            let _ = asked.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}", sha256_hex(b"another")).as_bytes());
-        });
+        let sum = |at: String| Release { checksum: Some(at), ..release("9.1") };
+        let there = sum(says_sum_of(b"another"));
         std::fs::write(d.join(setup_file("9.1")), "9.1").unwrap();
         std::fs::write(d.join(format!("{}.sha256", setup_file("9.1"))), sha256_hex(b"9.1")).unwrap();
-        assert!(same_file(&sum(1), &d).is_none() && waits().is_some());
+        assert!(same_file(&sum("http://127.0.0.1:1/sum".into()), &d).is_none() && waits().is_some());
         assert!(same_file(&there, &d) == Some(false) && waits().is_none());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1263,11 +1270,12 @@ mod tests {
         // One that runs can't be deleted.
         let runs = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("Sharecrab-Setup-0.4.6.exe")).unwrap();
         put("0.4.8");
-        assert!(download(&release("0.4.8"), &d).is_ok());
+        let ready = Release { checksum: Some(says_sum_of(b"0.4.8")), ..release("0.4.8") };
+        assert!(download(&ready, &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.6.exe", "Sharecrab-Setup-0.4.6.exe.sha256", "Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
         assert_eq!(pending_in(&d, "0.4.5").map(|(v, _)| v).as_deref(), Some("0.4.8"));
         drop(runs);
-        assert!(download(&release("0.4.8"), &d).is_ok());
+        assert!(download(&ready, &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
         let _ = std::fs::remove_dir_all(&d);
     }
