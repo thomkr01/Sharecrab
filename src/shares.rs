@@ -1,30 +1,8 @@
-//! Where a link can be shared. Each service is one name in the list and one row in the table below it.
+//! Where a link can be shared. Each service is one name in the list in kinds.rs and one row in the table here.
 
 use crate::hosts::Typed;
+pub use crate::kinds::ShareService;
 use crate::settings::{percent, Settings};
-use serde::{Deserialize, Serialize};
-
-crate::every::every! {
-    /// The link-sharing services. Adapted from ShareX (URLSharingServices), changed for Rust.
-    /// (The names are in the settings file: one that is there keeps its name. They are ShareX's too.)
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-    pub enum ShareService {
-        #[default]
-        Email,
-        Facebook,
-        Reddit,
-        Pinterest,
-        Tumblr,
-        LinkedIn,
-        StumbleUpon,
-        Delicious,
-        VK,
-        Pushbullet,
-        GoogleImageSearch,
-        BingVisualSearch,
-        Custom,
-    }
-}
 
 pub struct Info {
     pub label: &'static str,

@@ -1,11 +1,9 @@
 //! Settings, kept in one small JSON file. Defaults follow MECHANICS.md.
 
-pub use crate::action::Action;
 pub use crate::folders::{data_dir, documents_dirs, leads_to_own_screenshots, own_screenshots};
-pub use crate::hosts::Service;
+pub use crate::kinds::{Action, Service, ShareService};
 use crate::locks::Mutex;
 use crate::movie::{by_kind, WEBM_ONLY};
-pub use crate::shares::ShareService;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

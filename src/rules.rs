@@ -27,7 +27,7 @@ const LONGER: &[(&str, usize)] = &[
 
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
 /// Let a module ask for what it needs as a value, or move what two of them share into a third.
-const IN_THE_RING: usize = 48;
+const IN_THE_RING: usize = 47;
 
 /// Numbers and colours typed where style.rs has a name, or should get one.
 const TYPED_SPACES: usize = 115;

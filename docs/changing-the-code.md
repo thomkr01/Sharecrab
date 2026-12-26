@@ -16,12 +16,12 @@ A tool that changes the picture itself (as Blur does) has only the second step, 
 
 ## An action (hotkey, tray, toolbar, command)
 
-1. Add the name to `Action` in `src/action.rs`, and its row: label, icon, command, what the desktop must
+1. Add the name to `Action` in `src/kinds.rs`, and its row in `src/action.rs`: label, icon, command, what the desktop must
    allow, and what it does. An action that is not a capture has its function in `src/actions.rs`.
 2. A new type of capture also needs a name in `Take`. The compiler shows you the two places in
    `src/actions.rs` that take it: on the desktop, and in a fullscreen game.
 3. To show the action in a menu, add a line in `src/traymenu.rs` or `src/ui/home/menu.rs`.
-4. Is it an idea of Sharecrab's own? Then add it to `OWN` in the same file.
+4. Is it an idea of Sharecrab's own? Then add it to `OWN` in `src/action.rs`.
 
 Do not change the name of an action that has been in a release. The settings file contains it.
 
@@ -37,14 +37,14 @@ shows you where the viewer needs to know what it does.
 
 ## An upload destination
 
-1. Add the name to `Service` in `src/hosts.rs`, and its row: texts, how it uploads and deletes, and what
+1. Add the name to `Service` in `src/kinds.rs`, and its row in `src/hosts.rs`: texts, how it uploads and deletes, and what
    it asks for on the page. A host with a sign-in has its addresses there too, and its upload function in
    `src/cloud.rs`.
 2. If it keeps a setting, add the field (see below).
-3. Add the stored name to the test `stored_names_stay` in the same file. A new way to delete files also
+3. Add the stored name to the test `stored_names_stay` in `src/hosts.rs`. A new way to delete files also
    goes into `each_key_is_its_own`.
 
-A service that links are shared with is a name and a row in `src/shares.rs`, and its stored
+A service that links are shared with is a name in `src/kinds.rs`, a row in `src/shares.rs`, and its stored
 name in the test there.
 
 ## A setting

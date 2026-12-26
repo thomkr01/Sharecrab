@@ -1,68 +1,12 @@
 //! What Sharecrab can be asked to do: by a hotkey, the tray, the toolbar, a menu or a command. Each
-//! action is one name in the list and one row in the table below it, with all there is to know
+//! action is one name in the list in kinds.rs and one row in the table here, with all there is to know
 //! about it. Nothing else has to change for a new one, except the menus that shall show it.
 
 use crate::actions as run;
+pub use crate::kinds::Action;
 use crate::movie::by_kind;
 use crate::tasks::Shared;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-
-crate::every::every! {
-    /// (The names are in the settings file: one that is there keeps its name.)
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    pub enum Action {
-        Region,
-        DrawRegion,
-        Fullscreen,
-        ActiveWindow,
-        ActiveMonitor,
-        LastRegion,
-        RecordVideo,
-        RecordGif,
-        StopRecording,
-        PauseRecording,
-        UploadClipboard,
-        OpenMainWindow,
-        OpenScreenshotsFolder,
-        Ocr,
-        ColorPicker,
-        QrScan,
-        AutoCapture,
-        AbortRecording,
-        PinClipboard,
-        ClosePins,
-        TopMost,
-        Borderless,
-        DisableHotkeys,
-        OpenHistory,
-        OpenImageHistory,
-        OpenEditor,
-        OpenTools,
-        Exit,
-        CustomRegion,
-        RecordCustomRegion,
-        RecordGifCustomRegion,
-        RecordActiveWindow,
-        RecordGifActiveWindow,
-        UploadUrl,
-        TrayMenu,
-        ScrollingCapture,
-        Ruler,
-        AnalyzeImage,
-        StopUploads,
-        MonitorTest,
-        ActionsToolbar,
-        PinRegion,
-        MouseHighlighter,
-        RegionLive,
-        RulerBar,
-        ClipboardPreview,
-        BorderlessPicker,
-        VideoConverter,
-        SaveReplay,
-    }
-}
 
 pub enum Label {
     Is(&'static str),

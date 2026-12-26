@@ -1,28 +1,11 @@
-//! Where uploads go. Each destination is one name in the list and one row in the table below it,
+//! Where uploads go. Each destination is one name in the list in kinds.rs and one row in the table here,
 //! with all there is to know about it. For a new one, only the settings it keeps (settings.rs) and
 //! the names in the tests below it change as well.
 
 use crate::cloud;
+pub use crate::kinds::Service;
 use crate::settings::{Settings, Uploader};
 use crate::upload::{by_page, read};
-use serde::{Deserialize, Serialize};
-
-crate::every::every! {
-    /// In the order they are shown. (The names are in the settings file: one that is there keeps its name.)
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-    pub enum Service {
-        #[default]
-        Catbox,
-        Litterbox,
-        Imgur,
-        Uguu,
-        Vgyme,
-        Dropbox,
-        OneDrive,
-        GoogleDrive,
-        Custom,
-    }
-}
 
 pub struct Info {
     pub label: &'static str,
