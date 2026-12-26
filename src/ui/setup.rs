@@ -153,7 +153,7 @@ impl App {
             unwritten: None,
             shared,
             rx: tasks::Events::new(rx),
-            items: Items(items, 0),
+            items: Items::new(items),
             index: Index::new(),
             search: Search::default(),
             reader: None,

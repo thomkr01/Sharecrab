@@ -253,7 +253,7 @@ impl App {
             Page::History => self.history_page(s, window, cx),
             Page::Stats => {
                 let (items, mut stats) = (std::mem::take(&mut self.items), std::mem::take(&mut self.stats_page));
-                let out = stats.show(s, &items, window, cx);
+                let out = stats.show(s, &items, self.moving.is_some(), window, cx);
                 (self.items, self.stats_page) = (items, stats);
                 out
             }

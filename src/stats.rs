@@ -9,7 +9,7 @@ use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, s
 use crate::settings::Settings;
 use crate::stats_filter::{does, host_name, menu, pick, size_of, Change, Filter, Pick, Rec, KINDS, SIZES};
 use crate::plaintext::human_size;
-use crate::ui::{App, Palette, CARD_ROUND};
+use crate::ui::{App, Items, Palette, CARD_ROUND};
 use gpui::{
     anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, MouseButton, ScrollHandle,
     SharedString, Stateful, Task, Window,
@@ -40,7 +40,9 @@ pub struct StatsPage {
     by_space: bool,
     span: Span,
     pub filter: Filter,
-    key: (usize, u64, usize),
+    /// The version of the history that `recs` was made from.
+    version: Option<u64>,
+    followed: Option<std::time::Instant>,
     recs: Rc<Vec<Rec>>,
     worked: Rc<RefCell<Option<(Key, Rc<Numbers>)>>>,
     pointer: Rc<Pointer>,
@@ -721,7 +723,7 @@ impl Pointer {
 /// What the numbers are worked out from: worked out again only when one of these changes.
 #[derive(Clone, PartialEq)]
 struct Key {
-    items: (usize, u64, usize),
+    items: Option<u64>,
     filter: Filter,
     by_space: bool,
     span: Span,
@@ -754,13 +756,22 @@ struct Numbers {
 }
 
 impl StatsPage {
-    /// The page: the filters and the diagrams.
-    pub fn show(&mut self, s: &Settings, items: &[Item], window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-        let key = (items.len(), items.iter().map(|i| i.bytes).fold(0u64, u64::wrapping_add), items.iter().filter(|i| !i.url.is_empty()).count());
-        if key != self.key || self.recs.len() != items.len() {
+    /// What is known of each capture, made again after every change of the history. (Not only when their number
+    /// or size changes: a capture that was moved has another place.) `often`: files are moved one after the
+    /// other now, and once in a while is enough.
+    fn follow(&mut self, items: &Items, often: bool) {
+        const WHILE: std::time::Duration = std::time::Duration::from_secs(3);
+        let waits = often && self.recs.len() == items.len() && self.followed.is_some_and(|t| t.elapsed() < WHILE);
+        if self.version != Some(items.version()) && !waits {
+            self.followed = Some(std::time::Instant::now());
             self.recs = Rc::new(records(items));
-            self.key = key;
+            self.version = Some(items.version());
         }
+    }
+
+    /// The page: the filters and the diagrams.
+    pub fn show(&mut self, s: &Settings, items: &Items, moving: bool, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+        self.follow(items, moving);
         if self.recs.is_empty() {
             return weak("No captures yet. The diagrams fill up as you take screenshots and recordings.").pt(px(20.0)).into_any_element();
         }
@@ -793,7 +804,7 @@ impl StatsPage {
         bar = bar.child(weak("Filter")).children(self.filter.bar(&set, &self.recs, today)).child(div().w(px(6.0))).child(menu("Diagrams", 0, move |w, _| diagrams_menu(&mine, &change, w).into_any_element()));
         let view = View {
             recs: self.recs.clone(),
-            key: Key { items: self.key, filter: self.filter.clone(), by_space: self.by_space, span: self.span, today, names: (0, 0) },
+            key: Key { items: self.version, filter: self.filter.clone(), by_space: self.by_space, span: self.span, today, names: (0, 0) },
             worked: self.worked.clone(),
             pointer: self.pointer.clone(),
             scroll: self.scroll.clone(),
@@ -1250,6 +1261,22 @@ mod tests {
         assert_eq!(r.iter().map(|x| x.copy).collect::<Vec<_>>(), [false, true, false, false, false]);
     }
 
+    /// "Biggest" once opened the folder where a capture was before it was moved.
+    #[test]
+    fn a_moved_capture_has_its_new_place() {
+        let mut items = Items::new(crate::history::parse(r#"{"id":1,"kind":"Image","path":"/a/x.png","unix":1,"bytes":10}"#));
+        let mut page = StatsPage::default();
+        page.follow(&items, false);
+        let before = page.recs.clone();
+        page.follow(&items, false);
+        assert!(Rc::ptr_eq(&before, &page.recs), "nothing changed");
+        items[0].moved_to(std::path::Path::new("/b/x.png"));
+        page.follow(&items, true);
+        assert_eq!(page.recs[0].path, "/a/x.png", "more of them are moved right now");
+        page.follow(&items, false);
+        assert_eq!(page.recs[0].path, "/b/x.png");
+    }
+
     #[test]
     fn marks_totals_and_streaks() {
         assert_eq!(ticks(7.0, false), vec![0.0, 2.0, 4.0, 6.0, 8.0]);
@@ -1259,6 +1286,25 @@ mod tests {
         assert_eq!(t, vec![("b".into(), 5.0), ("a".into(), 4.0), (OTHERS.into(), 2.0)]);
         assert_eq!(streaks([1, 2, 3, 7, 9, 10].into_iter(), 10), (2, 3));
         assert_eq!(streaks([1, 2, 3].into_iter(), 10), (0, 3));
+    }
+
+    /// Times with many captures (see `history_speed_with_many`).
+    #[test]
+    #[ignore]
+    fn stats_speed_with_many() {
+        use crate::history::many;
+        for n in many::COUNTS {
+            let items = crate::history::parse(&many::history(n, std::path::Path::new("/home/x/Pictures/Sharecrab")));
+            let said = |what: &str, job: &mut dyn FnMut()| many::said("stats", n, what, job);
+            let (all, mut page) = (Items::new(items.clone()), StatsPage::default());
+            page.follow(&all, false);
+            said("is it still the same, asked at each draw", &mut || page.follow(std::hint::black_box(&all), false));
+            said("what each capture is", &mut || assert_eq!(records(&items).len(), n));
+            let recs = records(&items);
+            said("any left after the filter, at each draw", &mut || assert!(recs.iter().any(|r| Filter::default().keeps(r))));
+            let look = Look { recs: recs.iter().collect(), by_space: false, span: Span::Months, range: None, today: days(2026, 12, 26) };
+            said("all diagrams", &mut || { std::hint::black_box((look.numbers(), CHARTS.map(|c| look.chart(c, (6, 8)).parts.len()))); });
+        }
     }
 }
 

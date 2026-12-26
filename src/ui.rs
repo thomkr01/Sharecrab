@@ -75,7 +75,18 @@ impl Toast {
 
 /// The history, and how often it was changed or could have been.
 #[derive(Default)]
-struct Items(Vec<Item>, u64);
+pub struct Items(Vec<Item>, u64);
+
+impl Items {
+    pub fn new(items: Vec<Item>) -> Items {
+        Items(items, 0)
+    }
+
+    /// Another number now: whatever was made from the items has to be made again.
+    pub fn version(&self) -> u64 {
+        self.1
+    }
+}
 
 impl std::ops::Deref for Items {
     type Target = Vec<Item>;
