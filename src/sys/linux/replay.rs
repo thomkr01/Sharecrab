@@ -7,7 +7,7 @@ use super::coder::{self, Coded, Coder};
 use super::mf::{self, Voice};
 use super::recording;
 use super::webm::WebM;
-use crate::audio::{Chunk, RATE};
+use crate::sound::{Chunk, RATE};
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::locks::Mutex;

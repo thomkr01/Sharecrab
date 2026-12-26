@@ -1,7 +1,7 @@
 //! How loud a video's sound tracks are along it, read once through in the background: a byte for
 //! each hundredth of a second of each track. It knows nothing about what draws it.
 
-use crate::audio::RATE;
+use crate::sound::RATE;
 use crate::locks::Mutex;
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};

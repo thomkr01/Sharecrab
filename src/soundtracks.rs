@@ -1,7 +1,7 @@
 //! All the sound tracks of a video, read through Windows' reader. Sharecrab's recordings have one
 //! for what the computer plays and one for the microphone: playing and saving take both.
 
-use crate::audio::{Converter, Follows, RATE};
+use crate::sound::{Converter, Follows, RATE};
 use crate::rec_native::mf;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

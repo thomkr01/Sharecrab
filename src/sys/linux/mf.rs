@@ -6,7 +6,7 @@ use super::remux;
 use super::webm::WebM;
 pub use super::transcode::transcode;
 use super::reader::{self, Next, Picture, Reader};
-use crate::audio::{Chunk, Mixer, RATE};
+use crate::sound::{Chunk, Mixer, RATE};
 use crate::icons::Room;
 use crate::mp4file::{video_time, Holds, Mp4};
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
@@ -78,7 +78,7 @@ impl Voice {
     }
 
     pub fn holds(&self) -> Holds {
-        Holds::Aac { config: audio_specific_config_bytes(crate::audio::RATE, 2), rate: crate::audio::RATE, channels: 2, bits: SOUND_BITS }
+        Holds::Aac { config: audio_specific_config_bytes(crate::sound::RATE, 2), rate: crate::sound::RATE, channels: 2, bits: SOUND_BITS }
     }
 
     fn take(&mut self, pcm: &[f32]) -> Answer<()> {
@@ -88,7 +88,7 @@ impl Voice {
         if left_out == pcm.len() {
             return Ok(());
         }
-        self.encoder.push_pcm(&pcm[left_out..], 2, crate::audio::RATE).map_err(|e| e.to_string())
+        self.encoder.push_pcm(&pcm[left_out..], 2, crate::sound::RATE).map_err(|e| e.to_string())
     }
 
     /// 48 kHz stereo samples that come after those before.
@@ -191,7 +191,7 @@ impl Writer {
         let Some(sound) = sounds.get_mut(track) else { return Ok(()) };
         // (A second at a time: a file can leave hours of silence, which is gigabytes at once.)
         while start > sound.taken {
-            sound.take(&vec![0.0; (start - sound.taken).min(u64::from(crate::audio::RATE)) as usize * 2])?;
+            sound.take(&vec![0.0; (start - sound.taken).min(u64::from(crate::sound::RATE)) as usize * 2])?;
             sound.give(track + 1, file)?;
         }
         let late = (sound.taken.saturating_sub(start) as usize * 2).min(samples.len());

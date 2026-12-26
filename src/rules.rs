@@ -9,7 +9,6 @@ const LONG: usize = 800;
 
 /// The files that are longer, and the most each can have. Move a part into a file of its own first.
 const LONGER: &[(&str, usize)] = &[
-    ("audio.rs", 900),
     ("compare.rs", 1750),
     ("editor.rs", 1950),
     ("icons.rs", 3550),

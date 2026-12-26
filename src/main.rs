@@ -148,6 +148,7 @@ mod sqlite_read;
 mod soundtracks;
 mod squeeze;
 mod speaker;
+mod sound;
 mod strip;
 mod stats;
 mod stats_filter;

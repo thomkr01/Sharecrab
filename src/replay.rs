@@ -13,7 +13,8 @@ use std::sync::{Arc, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::audio::{AudioPlan, Chunk, Mixer, Source, RATE};
+use crate::audio::{AudioPlan, Source};
+use crate::sound::{Chunk, Mixer, RATE};
 use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
 use crate::movie::{by_kind, RECORDED, WEBM_ONLY};

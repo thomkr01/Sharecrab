@@ -2,7 +2,7 @@
 
 use super::audio::LATEST;
 use super::coder::Coded;
-use crate::audio::{Chunk, Mixer};
+use crate::sound::{Chunk, Mixer};
 use rusty_webm::CodedMovie;
 use std::fs::File;
 use std::io::{self, BufWriter};

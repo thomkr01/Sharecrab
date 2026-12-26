@@ -1,7 +1,7 @@
 //! Replay's pictures and video on Windows. Windows' writer for MP4 files in parts writes into a
 //! stream of ours instead of a file.
 
-use crate::audio::Chunk;
+use crate::sound::Chunk;
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::locks::Mutex;

@@ -2,7 +2,7 @@
 
 use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
 use super::reader::{Next, Picture, Reader};
-use crate::audio::{Chunk, Mixer, RATE};
+use crate::sound::{Chunk, Mixer, RATE};
 use crate::movie::begins;
 use crate::vidtools::has_room;
 use std::io::{BufWriter, Write};

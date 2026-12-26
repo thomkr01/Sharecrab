@@ -1,7 +1,7 @@
 //! Reads video files: the pictures of the first picture track and all the sound, about in the order
 //! they are stored in. Pictures come in the order they're shown, sound as 48 kHz stereo.
 
-use crate::audio::{Converter, Follows, RATE};
+use crate::sound::{Converter, Follows, RATE};
 use crate::gpu::Yuv;
 use crate::icons::Room;
 use crate::marks::Marks;

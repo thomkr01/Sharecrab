@@ -1,7 +1,8 @@
 //! Sound from the desktop's sound server for recordings, and to it for videos.
 
-use crate::audio::{Hearing, Limiter, Resampler, Source, Track};
-pub use crate::audio::RATE;
+use crate::audio::{Hearing, Source, Track};
+use crate::sound::{Limiter, Resampler};
+pub use crate::sound::RATE;
 use sharecrab_linux::{sound, Listen, Sensed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};

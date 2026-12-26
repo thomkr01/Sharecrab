@@ -261,7 +261,7 @@ pub struct NativeRec {
 type Written = (u64, Option<String>, Option<String>);
 
 /// Writes the sound that has come. The pictures go on without a piece that fails, and the first reason is `lost`.
-fn write_sound(writer: &mf::Writer, came: &Receiver<crate::audio::Chunk>, lost: &mut Option<String>) {
+fn write_sound(writer: &mf::Writer, came: &Receiver<crate::sound::Chunk>, lost: &mut Option<String>) {
     for c in came.try_iter() {
         if let Err(e) = writer.write_audio(c.track, c.start, &c.samples) {
             lost.get_or_insert(e);
@@ -806,7 +806,7 @@ pub(crate) mod mf {
                 Sink::Windows(to, ends) => {
                     let end = &mut ends[track];
                     while *end < start {
-                        let n = (start - *end).min(crate::audio::RATE.into());
+                        let n = (start - *end).min(crate::sound::RATE.into());
                         to.write_audio(track, *end, &vec![0; n as usize * 2]).map_err(Fault::Writer)?;
                         *end += n;
                     }
@@ -876,7 +876,7 @@ pub(crate) mod mf {
             oh = (oh & !1).max(2);
             let separate = matches!(kind, Kind::Windows(codec, _) if codec != Codec::Wmv);
             let tracks = if separate { audio.count() } else { audio.count().min(1) };
-            let mut mix = (audio.count() > tracks).then(|| crate::audio::Mixer::new(audio.count()));
+            let mut mix = (audio.count() > tracks).then(|| crate::sound::Mixer::new(audio.count()));
             let mut kbps = 0;
             let length = length_of(&reader, from).unwrap_or(0);
             let until = if end > start { end.min(length) } else { length };
@@ -963,11 +963,11 @@ pub(crate) mod mf {
                 for (idx, s, time) in early.drain(..).filter(|s| s.2 >= b) {
                     let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
                     let mut put = |start: u64, pcm: &[i16]| match &mut mix {
-                        Some(mix) => mix.through(crate::audio::Chunk { track, start, samples: pcm.to_vec() }, |start, pcm| writer.write_audio(0, start, &pcm)),
+                        Some(mix) => mix.through(crate::sound::Chunk { track, start, samples: pcm.to_vec() }, |start, pcm| writer.write_audio(0, start, &pcm)),
                         None => writer.write_audio(track, start, pcm),
                     };
                     let until = first + out.len() as u64 / 2;
-                    let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::audio::RATE as u128) / 10_000_000) as u64;
+                    let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::sound::RATE as u128) / 10_000_000) as u64;
                     // Each part's place is counted from the source's times, so nothing drifts over many parts.
                     let mut before = 0u64;
                     for &(from, to, silent) in &parts {
@@ -1040,7 +1040,7 @@ pub(crate) mod mf {
 
     /// Read a sound stream as floats (or 16-bit, when false) at whatever rate it has; the converter
     /// makes it 48 kHz stereo. None: there's no sound, or Windows can't read it.
-    pub(crate) unsafe fn sound_reader(reader: &IMFSourceReader, au: u32) -> Option<(crate::audio::Converter, bool)> {
+    pub(crate) unsafe fn sound_reader(reader: &IMFSourceReader, au: u32) -> Option<(crate::sound::Converter, bool)> {
         reader.SetStreamSelection(au, true).ok()?;
         for (sub, float) in [(MFAudioFormat_Float, true), (MFAudioFormat_PCM, false)] {
             let Ok(t) = MFCreateMediaType() else { continue };
@@ -1056,7 +1056,7 @@ pub(crate) mod mf {
                         let r = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000);
                         let ch = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as usize;
                         let mask = c.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
-                        return Some((crate::audio::Converter::new(r, ch, mask), float));
+                        return Some((crate::sound::Converter::new(r, ch, mask), float));
                     }
                 }
             }
@@ -1296,7 +1296,7 @@ pub(crate) mod mf {
                 return Ok(true);
             }
             // All tracks are heard, as one.
-            let mut mix: Option<crate::audio::Mixer> = None;
+            let mut mix: Option<crate::sound::Mixer> = None;
             let (late, _) = crate::mp4meta::starts_at(path);
             if start > 0. {
                 // (A file that can't jump is read from its beginning up to there.)
@@ -1440,14 +1440,14 @@ pub(crate) mod mf {
                                 samples.iter_mut().for_each(|v| *v = (*v as f32 * loud).round() as i16);
                             }
                         }
-                        let mix = mix.get_or_insert_with(|| crate::audio::Mixer::starting(audio.count(), first));
+                        let mix = mix.get_or_insert_with(|| crate::sound::Mixer::starting(audio.count(), first));
                         let now = first + samples.len() as u64 / 2;
                         // (Nothing is played before the next sound's time.)
                         if mix.far_from(first) {
                             mixed(mix, u64::MAX).into_iter().for_each(|(at, block)| sounds.add(at, block));
-                            *mix = crate::audio::Mixer::starting(audio.count(), first);
+                            *mix = crate::sound::Mixer::starting(audio.count(), first);
                         }
-                        mix.add(crate::audio::Chunk { track, start: first, samples });
+                        mix.add(crate::sound::Chunk { track, start: first, samples });
                         mixed(mix, now).into_iter().for_each(|(at, block)| sounds.add(at, block));
                     }
                 }
@@ -1471,10 +1471,10 @@ pub(crate) mod mf {
     }
 
     /// What's complete of the mixed sound at frame `now` (at the end: all that's left), with its time.
-    fn mixed(mix: &mut crate::audio::Mixer, now: u64) -> Option<(f64, crate::playback::Audio)> {
-        let at = mix.at() as f64 / crate::audio::RATE as f64;
+    fn mixed(mix: &mut crate::sound::Mixer, now: u64) -> Option<(f64, crate::playback::Audio)> {
+        let at = mix.at() as f64 / crate::sound::RATE as f64;
         let samples = if now == u64::MAX { mix.rest() } else { mix.take(now) };
-        (!samples.is_empty()).then(|| (at, crate::playback::Audio { samples, channels: 2, rate: crate::audio::RATE }))
+        (!samples.is_empty()).then(|| (at, crate::playback::Audio { samples, channels: 2, rate: crate::sound::RATE }))
     }
 
     /// Reads only the first picture track of the file at `path`: the one that its marks and its start are
@@ -1571,7 +1571,7 @@ pub(crate) mod mf {
 
     /// Interleaved 48 kHz stereo 16-bit samples starting at frame `start`.
     unsafe fn sound_sample(start: u64, samples: &[i16]) -> windows::core::Result<IMFSample> {
-        let rate = crate::audio::RATE as u64;
+        let rate = crate::sound::RATE as u64;
         let s = MFCreateSample()?;
         s.AddBuffer(&buffer(samples.as_ptr() as *const u8, samples.len() * 2)?)?;
         s.SetSampleTime((start * 10_000_000 / rate) as i64)?;
@@ -1581,7 +1581,7 @@ pub(crate) mod mf {
 
     /// A sound track: AAC at 192 kbps (or the best WMA) from 48 kHz stereo 16-bit.
     unsafe fn add_sound(writer: &IMFSinkWriter, codec: Codec) -> Result<u32, String> {
-        let rate = crate::audio::RATE;
+        let rate = crate::sound::RATE;
         let a = |sub: &GUID, avg: u32| -> windows::core::Result<IMFMediaType> {
             let t = MFCreateMediaType()?;
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -2412,7 +2412,7 @@ pub(crate) mod mf {
                     let ahead = decoded.map_or(0, |d| b - d);
                     shift = Some(ahead);
                     if let Some((_, at, _)) = &mut sound {
-                        *at = ahead as u64 * crate::audio::RATE as u64 / 10_000_000;
+                        *at = ahead as u64 * crate::sound::RATE as u64 / 10_000_000;
                     }
                 }
                 let b = base.unwrap_or(0);
@@ -2441,7 +2441,7 @@ pub(crate) mod mf {
                 last = last.max(time - from + d);
                 // Its sound goes along with it, a little ahead.
                 if let Some((stream, at, rest)) = &mut sound {
-                    while (*at * 10_000_000 / crate::audio::RATE as u64) as i64 <= time - from + d {
+                    while (*at * 10_000_000 / crate::sound::RATE as u64) as i64 <= time - from + d {
                         let Some(piece) = rest.next() else {
                             writer.NotifyEndOfSegment(*stream).map_err(e)?;
                             sound = None;
@@ -3956,7 +3956,7 @@ fn record_direct(
     let mut exact = extras.exact.clone().and_then(|p| Exact::start(p, w, h, &exact_slot, discard));
     clock.begin();
     // Sound on the same clock as the picture.
-    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::audio::Chunk>();
+    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::sound::Chunk>();
     let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
     let mut pace = Pace::new(frame);
     let mut last_time: i64 = -1;
@@ -4406,7 +4406,7 @@ fn encode_mp4(
     let mut pending: Option<Frame> = None;
     // Sound starts with the first picture: the clock runs from when the screen can be read, which
     // takes a moment.
-    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::audio::Chunk>();
+    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::sound::Chunk>();
     let mut start_sound = (!audio.sources().is_empty()).then(|| || crate::audio::start(&audio, clock, sound_tx, Some(out.with_extension(""))));
     let mut sound = None;
     loop {
@@ -4521,7 +4521,7 @@ mod sound_tests {
         let noise = |n: u64| (0..96_000u64).map(|k| ((k * 7919 + n * 104_729) % 20_011) as i16).collect();
         let give = |writer: &mf::Writer, n: u64, lost: &mut Option<String>| {
             let _ = writer.write(&[90; 64 * 64 * 4], n as i64 * 10_000_000, 10_000_000);
-            tx.send(crate::audio::Chunk { track: 0, start: n * 48_000, samples: noise(n) }).unwrap();
+            tx.send(crate::sound::Chunk { track: 0, start: n * 48_000, samples: noise(n) }).unwrap();
             write_sound(writer, &came, lost);
         };
         let (mut lost, since) = (None, Instant::now());
@@ -4792,7 +4792,7 @@ pub mod tests {
         for name in ["clip (desktop sound).wav", "clip (microphone).wav"] {
             let w = std::fs::read(dir.join(name)).unwrap();
             assert_eq!(&w[..4], b"RIFF");
-            let secs = (w.len() - 44) as f64 / (crate::audio::RATE * 6) as f64;
+            let secs = (w.len() - 44) as f64 / (crate::sound::RATE * 6) as f64;
             eprintln!("{name}: {secs:.2} s");
             assert!((1.3..1.8).contains(&secs), "{name} lasts {secs:.2} s");
         }
