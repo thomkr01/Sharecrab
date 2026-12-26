@@ -1128,9 +1128,12 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        #[cfg(windows)]
+        self.save_as(&Self::path());
+    }
+
+    fn save_as(&self, path: &Path) {
         set_internal_viewer(self.internal_viewer);
-        self.write(&Self::path());
+        self.write(path);
     }
 
     /// With replay's action in the fields of its own.
@@ -1240,6 +1243,18 @@ mod tests {
         // One that was only typed stays when another is brought in.
         assert_eq!(change(|s| s.custom_uploaders.clear()), Vec::<String>::new());
         assert_eq!(change(|s| (s.uploader, s.custom_uploaders) = (named("n"), vec![named("n")])), ["n ", "b y"]);
+    }
+
+    /// The next picture opens where the switch says, without a new start.
+    #[test]
+    fn the_viewer_follows_its_switch() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-viewer-switch-{}", std::process::id()));
+        for on in [true, false, true] {
+            Settings { internal_viewer: on, ..Default::default() }.save_as(&dir.join("settings.json"));
+            assert_eq!(has_internal_viewer(), on);
+        }
+        set_internal_viewer(false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Settings that couldn't be read at the start aren't written over: not while the file can't be opened, and
