@@ -2,7 +2,11 @@
 //! and the keyboard for a window of ours that no window manager looks after.
 //! Only X11 tells and allows that. Wayland desktops keep both to themselves.
 
-use std::{cell::RefCell, sync::OnceLock, time::Duration};
+use std::{
+    cell::RefCell,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 use wayland_client::Proxy;
@@ -14,8 +18,9 @@ use x11rb::{
         Event,
         xinput::{self, ConnectionExt as _},
         xproto::{
-            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, KeyButMask,
-            MapState, Window, WindowClass,
+            Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+            ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, KeyButMask,
+            MapState, StackMode, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -80,6 +85,66 @@ pub fn places() -> Result<Vec<Place>> {
 pub fn front() -> Result<Option<Place>> {
     only_x11()?;
     Ok(Desktop::new()?.front()?.map(|(_, place, _)| place))
+}
+
+/// The place of a window without its frame. `id`: as [`crate::Seen`] has it.
+pub(super) fn inner(id: &str) -> Result<Place> {
+    let window = id.strip_prefix("0x").context("not the number of a window")?;
+    let window = Window::from_str_radix(window, 16)?;
+    let desk = Desktop::new()?;
+    let size = desk.connection.get_geometry(window)?.reply()?;
+    let corner = desk
+        .connection
+        .translate_coordinates(window, desk.root, 0, 0)?
+        .reply()?;
+    Ok(Place {
+        x: corner.dst_x.into(),
+        y: corner.dst_y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+    })
+}
+
+/// How long the window manager may take to tell the frame.
+const FRAME_TOLD: Duration = Duration::from_millis(200);
+
+/// How wide the frame of a new window will be: left, right, top and bottom. Only an X11 session tells it
+/// before the window is there.
+pub fn frame() -> Result<[i32; 4]> {
+    const NAME: &str = "_NET_FRAME_EXTENTS";
+    only_x11()?;
+    let desk = Desktop::new()?;
+    let window = desk.connection.generate_id()?;
+    // It is never shown.
+    desk.connection.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        desk.root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )?;
+    let kind = desk.atom("_NET_REQUEST_FRAME_EXTENTS")?;
+    let ask = ClientMessageEvent::new(32, window, kind, [0; 5]);
+    let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    desk.connection.send_event(false, desk.root, to, ask)?;
+    desk.connection.flush()?;
+    let end = Instant::now() + FRAME_TOLD;
+    loop {
+        let told = desk.numbers(window, NAME)?;
+        if told.len() == 4 {
+            return Ok(sides(&told));
+        }
+        if Instant::now() > end {
+            bail!("the window manager does not tell the frame of a window");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// What panels leave free of this screen of an X server.
@@ -398,6 +463,39 @@ pub fn measure_again(window: u32) -> Result<()> {
     let (connection, _) = x11::connect()?;
     connection.unmap_window(window)?.check()?;
     connection.map_window(window)?.check()?;
+    Ok(())
+}
+
+/// Keeps a window of ours over all others until it is closed. A window that the window manager does not
+/// look after comes to lie under a new window. `window` is its X11 number. Only an X11 session needs it.
+pub fn keep_above(window: u32) -> Result<()> {
+    if session() != Some(Session::X11) {
+        return Ok(());
+    }
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+    connection.change_window_attributes(root, &hears)?.check()?;
+    let raise = move || {
+        let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        connection.configure_window(window, &above)?;
+        connection.flush()?;
+        loop {
+            match connection.wait_for_event()? {
+                Event::DestroyNotify(gone) if gone.window == window => return Ok(()),
+                Event::ConfigureNotify(moved) if moved.window == window => {}
+                Event::MapNotify(_) | Event::ConfigureNotify(_) | Event::CirculateNotify(_) => {
+                    connection.configure_window(window, &above)?;
+                    connection.flush()?;
+                }
+                _ => {}
+            }
+        }
+    };
+    std::thread::spawn(move || {
+        let done: Result<()> = raise();
+        done.unwrap_or_else(|error| log::warn!("the window may not stay on top: {error:#}"));
+    });
     Ok(())
 }
 

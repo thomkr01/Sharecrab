@@ -85,6 +85,15 @@ pub fn places() -> Result<Vec<Place>> {
     Ok(windows()?.into_iter().map(|window| window.place).collect())
 }
 
+/// The place of a window without what the desktop draws around it. Not every desktop tells it.
+pub fn inner(window: &Seen) -> Result<Place> {
+    match way().context(NOBODY)? {
+        Way::X11 => windows::inner(&window.id),
+        Way::Sway => sway::inner(&window.id),
+        Way::Kde | Way::Gnome => anyhow::bail!("this desktop tells only the outer place"),
+    }
+}
+
 /// The window that the person works in. `None` if there is none.
 pub fn front() -> Result<Option<Seen>> {
     if way() == Some(Way::X11) {

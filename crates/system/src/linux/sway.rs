@@ -110,20 +110,29 @@ pub fn nudge() -> Result<()> {
 /// What the compositor's film calls the window with this number, and the place of its inside, which is
 /// what the film shows. `None`: this Sway doesn't tell.
 pub fn filmed(id: &str) -> Result<Option<(String, Place)>> {
-    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
-        if node["id"].to_string() == id {
-            return Some(node);
-        }
-        let parts = ["nodes", "floating_nodes"];
-        parts
-            .iter()
-            .flat_map(|part| list(&node[*part]))
-            .find_map(|node| find(node, id))
-    }
     let tree = ask(TREE, "")?;
-    let window = find(&tree, id).context("this window is gone")?;
+    let window = find(&tree, id).context(GONE)?;
     let name = window["foreign_toplevel_identifier"].as_str();
     Ok(name.map(|name| (name.to_owned(), inner_place(window))))
+}
+
+/// The place of the inside of the window with this number.
+pub fn inner(id: &str) -> Result<Place> {
+    let tree = ask(TREE, "")?;
+    Ok(inner_place(find(&tree, id).context(GONE)?))
+}
+
+const GONE: &str = "this window is gone";
+
+fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+    if node["id"].to_string() == id {
+        return Some(node);
+    }
+    let parts = ["nodes", "floating_nodes"];
+    parts
+        .iter()
+        .flat_map(|part| list(&node[*part]))
+        .find_map(|node| find(node, id))
 }
 
 /// The place of a window without what Sway draws around it.

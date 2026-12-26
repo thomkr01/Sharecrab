@@ -17,6 +17,7 @@ use x11rb::{
     protocol::{
         ErrorKind, Event,
         randr::ConnectionExt as _,
+        res::{ClientIdMask, ClientIdSpec, ConnectionExt as _},
         xfixes::{ConnectionExt as _, GetCursorImageReply},
         xkb::{self, ConnectionExt as _},
         xproto::{
@@ -30,7 +31,7 @@ use x11rb::{
 
 use super::{film, front};
 use crate::{
-    APP_ID, Bound, Can, Change, FILLS_SCREEN, Front, Heard, Key, Listening, ON_TOP, OtherWindow,
+    APP_ID, Bound, Can, Change, FILLS_SCREEN, Front, Heard, Key, Listening, MAXIMISED, ON_TOP, OtherWindow,
     Picture, Place, Screen, Seen,
 };
 
@@ -538,9 +539,21 @@ impl Asking {
         Ok(front.filter(|window| *window != x11rb::NONE))
     }
 
-    /// The number of the program's process. It means something only for a program on this
-    /// computer, and not for one in a box of its own (Flatpak), which counts its processes by itself.
+    /// The number of the program's process, as the X server knows it: not every program tells it. The one that the
+    /// window tells means something only for a program on this computer, and not for one in a box of its own
+    /// (Flatpak), which counts its processes by itself.
     fn process(&self, window: Window) -> Result<Option<u32>> {
+        let whose = ClientIdSpec {
+            client: window,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        // (An X server without this extension answers with an error.)
+        let known = self.connection.res_query_client_ids(&[whose]);
+        let known = known.ok().and_then(|known| known.reply().ok());
+        let known = known.and_then(|known| known.ids.first()?.value.first().copied());
+        if known.is_some_and(|process| process > 0) {
+            return Ok(known);
+        }
         let machine = self.text(window, AtomEnum::WM_CLIENT_MACHINE.into())?;
         let here = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
         let process = self.number(window, "_NET_WM_PID")?;
@@ -616,7 +629,7 @@ impl Asking {
             states: Seen::those(&[
                 (
                     is("_NET_WM_STATE_MAXIMIZED_VERT")? && is("_NET_WM_STATE_MAXIMIZED_HORZ")?,
-                    "maximised",
+                    MAXIMISED,
                 ),
                 (is(state_of(Change::Borderless))?, FILLS_SCREEN),
                 (is(state_of(Change::OnTop))?, ON_TOP),

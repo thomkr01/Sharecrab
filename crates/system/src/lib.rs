@@ -234,9 +234,11 @@ pub struct Seen {
     pub parts: Option<usize>,
 }
 
-/// Two of a window's states.
+/// Some of a window's states.
 pub const FILLS_SCREEN: &str = "fills its screen";
 pub const ON_TOP: &str = "always on top";
+/// Only X11 tells it.
+pub const MAXIMISED: &str = "maximised";
 
 impl Seen {
     /// Without title bar and edges, as a game.

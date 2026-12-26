@@ -6,7 +6,7 @@ use std::{
     io::ErrorKind,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -151,21 +151,27 @@ pub fn settle() -> Result<()> {
     desktop::write(&places.entry, entry.as_bytes())
 }
 
-/// Starts the installed program from a terminal, and looks for a moment whether it
-/// stays. It goes on when the terminal is closed.
-pub fn start() -> Result<()> {
+/// Starts the installed program from a terminal, with these arguments. It goes on when the terminal is
+/// closed.
+pub fn start_with(arguments: &[String]) -> Result<Child> {
     if let Err(error) = futures_lite::future::block_on(leave_the_terminal()) {
         // Only older portals need it, and not every system has systemd.
         log::info!("still a part of the terminal: {error:#}");
     }
     let program = program()?;
-    let mut new = Command::new(&program)
+    Ok(Command::new(&program)
+        .args(arguments)
         .current_dir(program.parent().context("a file needs a folder")?)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
+        .spawn()?)
+}
+
+/// The same without any, and looks for a moment whether it stays.
+pub fn start() -> Result<()> {
+    let mut new = start_with(&[])?;
     let start = Instant::now();
     while start.elapsed() < STAYS {
         if let Some(status) = new.try_wait()? {

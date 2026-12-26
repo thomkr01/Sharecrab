@@ -115,6 +115,23 @@ pub fn keep_out(name: &str) -> Result<Option<File>> {
     }
 }
 
+/// Whether a program keeps this name out. (Asking leaves no file behind.)
+pub fn is_kept_out(name: &str) -> bool {
+    let lock = lock_path(name).and_then(|path| Ok(File::open(path)?));
+    lock.is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
+/// Deletes the file of a name that no program asks for again.
+pub fn forget(name: &str) {
+    if let Ok(path) = lock_path(name) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn lock_path(name: &str) -> Result<PathBuf> {
+    Ok(folder()?.join(format!("{name}.lock")))
+}
+
 /// Only this person can enter the folder for running programs.
 fn folder() -> Result<PathBuf> {
     let folder = match dirs::runtime_dir() {
@@ -130,7 +147,7 @@ fn lock_file(name: &str) -> Result<File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(folder()?.join(format!("{name}.lock")))?)
+        .open(lock_path(name)?)?)
 }
 
 /// Each argument ends with a zero byte, which no argument can hold.

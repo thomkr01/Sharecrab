@@ -106,6 +106,14 @@ pub(super) fn is_on() -> bool {
     can() && known().is_some_and(|known| known.state == Some(RUNS) && known.ours)
 }
 
+/// Whether GNOME puts each new window in the middle of what its bar leaves free. It is a choice of the
+/// person, and new versions of GNOME begin with it.
+pub fn centres() -> bool {
+    let asked = ["get", "org.gnome.mutter", "center-new-windows"];
+    let told = is_here().then(|| std::process::Command::new("gsettings").args(asked).output());
+    told.is_some_and(|told| told.is_ok_and(|told| told.stdout.trim_ascii() == b"true"))
+}
+
 /// Switches the extension on or off. Off, its files are gone, and GNOME only remembers the name as one
 /// that is switched off.
 pub fn set(on: bool) -> Result<()> {
