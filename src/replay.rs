@@ -13,7 +13,7 @@ use std::sync::{Arc, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::audio::{Chunk, Mixer, Source, RATE};
+use crate::audio::{AudioPlan, Chunk, Mixer, Source, RATE};
 use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
 use crate::movie::{by_kind, RECORDED, WEBM_ONLY};
@@ -260,7 +260,7 @@ pub struct Plan {
 impl Plan {
     /// As these settings want it; None while replay is off.
     pub fn of(s: &Settings) -> Option<Plan> {
-        let sound = s.audio_plan();
+        let sound = AudioPlan::of(s);
         s.replay.then(|| Plan {
             seconds: s.replay_seconds.clamp(15, 60),
             fps: s.record_fps.clamp(1, 120),

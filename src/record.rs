@@ -145,10 +145,10 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
     let ext = if gif { "gif" } else { crate::movie::RECORDED };
     let target = crate::tasks::new_path(&s, &info, false, ext);
-    let plan = s.audio_plan();
+    let plan = crate::audio::AudioPlan::of(&s);
     let sound: Vec<&str> = plan.sources().iter().map(|x| x.label()).collect();
     // The camera first, so the recording starts with its picture; without one it goes on.
-    let camera = s.cam_plan().and_then(|p| {
+    let camera = crate::webcam::CamPlan::of(&s).and_then(|p| {
         let cam = crate::webcam::Camera::start(p, crate::rec_native::recorded_area(region));
         match cam {
             Ok(c) => {
@@ -253,7 +253,7 @@ pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()>
         let _over = over;
         rec.native.discard();
         let _ = std::fs::remove_file(&rec.target);
-        for f in crate::audio::wav_paths(&shared.settings().audio_plan(), &rec.target.with_extension("")) {
+        for f in crate::audio::wav_paths(&crate::audio::AudioPlan::of(&shared.settings()), &rec.target.with_extension("")) {
             let _ = std::fs::remove_file(f);
         }
         shared.send(Event::Status("Recording thrown away.".into()));

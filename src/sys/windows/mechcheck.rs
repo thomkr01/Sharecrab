@@ -299,7 +299,7 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
         "webcam width" | "webcam margin" => {
             let mut w = s.clone();
             w.webcam = true;
-            let plan = w.cam_plan()?;
+            let plan = crate::webcam::CamPlan::of(&w)?;
             let (cw, ch) = crate::webcam::shown_size(&plan, (1280, 720), (1920, 1080));
             let (x, y) = crate::webcam::place(&plan, (cw, ch), (1920, 1080));
             let v = if name == "webcam width" { format!("{:.0}", cw as f64 * 100.0 / 1920.0) } else { (1920 - x - cw).min(1080 - y - ch).to_string() };

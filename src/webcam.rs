@@ -6,7 +6,7 @@
 use crate::capture::Rect;
 use crate::faults::{self, Code};
 use crate::locks::Mutex;
-use crate::settings::Corner;
+use crate::settings::{Corner, Settings};
 use fast_image_resize::{images::{CroppedImage, Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -22,6 +22,20 @@ pub struct CamPlan {
     pub width: u32,
     pub margin: u32,
     pub mirror: bool,
+}
+
+impl CamPlan {
+    /// How recordings show the webcam, when they do.
+    pub fn of(s: &Settings) -> Option<CamPlan> {
+        s.webcam.then(|| CamPlan {
+            device: s.webcam_device.clone(),
+            corner: s.webcam_corner,
+            round: s.webcam_round,
+            width: s.webcam_width,
+            margin: s.webcam_margin,
+            mirror: s.webcam_mirror,
+        })
+    }
 }
 
 /// A picture ready to be laid over a frame: premultiplied B,G,R,A.

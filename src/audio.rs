@@ -14,6 +14,7 @@ use std::time::Duration;
 use std::time::Instant;
 use crate::clock::RecClock;
 use crate::faults::{self, Code};
+use crate::settings::Settings;
 
 /// The sound tracks' format: 48 kHz, stereo, 16 bit.
 pub const RATE: u32 = 48_000;
@@ -39,6 +40,17 @@ impl Default for AudioPlan {
 }
 
 impl AudioPlan {
+    /// The sound a recording should take, from these settings.
+    pub fn of(s: &Settings) -> AudioPlan {
+        AudioPlan {
+            mic: s.microphone(),
+            desktop: s.record_desktop_audio,
+            wav_files: s.audio_wav_files,
+            mic_volume: s.mic_volume.min(400) as f32 / 100.0,
+            desktop_volume: s.desktop_volume.min(400) as f32 / 100.0,
+        }
+    }
+
     fn volume(&self, s: &Source) -> f32 {
         match s {
             Source::Desktop => self.desktop_volume,

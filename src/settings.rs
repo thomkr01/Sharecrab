@@ -843,26 +843,19 @@ impl Settings {
         self.record_mic = name;
     }
 
-    /// The sound a recording should take, from these settings.
-    pub fn audio_plan(&self) -> crate::audio::AudioPlan {
-        let mic = match self.record_mic.trim() {
+    /// The microphone for recordings: None for none, Some("") for the system's default, else its name.
+    pub fn microphone(&self) -> Option<String> {
+        match self.record_mic.trim() {
             "" => None,
             m if m == DEFAULT_MIC => Some(String::new()),
             m => Some(m.to_string()),
-        };
-        crate::audio::AudioPlan {
-            mic,
-            desktop: self.record_desktop_audio,
-            wav_files: self.audio_wav_files,
-            mic_volume: self.mic_volume.min(400) as f32 / 100.0,
-            desktop_volume: self.desktop_volume.min(400) as f32 / 100.0,
         }
     }
 
     /// What of these needs hardware that can be missing.
     pub fn wants(&self) -> crate::hardware::Wanted {
         crate::hardware::Wanted {
-            microphone: self.audio_plan().mic,
+            microphone: self.microphone(),
             microphone_in_replay: self.replay && self.replay_mic,
             camera: self.webcam.then(|| self.webcam_device.clone()),
             desktop_sound: self.record_desktop_audio || self.replay,
@@ -871,18 +864,6 @@ impl Settings {
             fixed_region: self.custom_region.is_some(),
             card_for_backgrounds: self.bg_gpu,
         }
-    }
-
-    /// How recordings show the webcam, when they do.
-    pub fn cam_plan(&self) -> Option<crate::webcam::CamPlan> {
-        self.webcam.then(|| crate::webcam::CamPlan {
-            device: self.webcam_device.clone(),
-            corner: self.webcam_corner,
-            round: self.webcam_round,
-            width: self.webcam_width,
-            margin: self.webcam_margin,
-            mirror: self.webcam_mirror,
-        })
     }
 
     pub fn path() -> PathBuf {
