@@ -120,7 +120,7 @@ impl App {
         let save = move || {
             let to = tasks::ask_where(rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name(name), "png")?;
             let mut png = Vec::new();
-            let saved = tasks::png_bytes(&img, false, &mut png).and_then(|()| crate::savefile::write_whole(&to, &png).map_err(|e| e.to_string()));
+            let saved = crate::encode::png_bytes(&img, false, &mut png).and_then(|()| crate::savefile::write_whole(&to, &png).map_err(|e| e.to_string()));
             Some(saved.map(|_| format!("Saved {}", to.display())))
         };
         ask(cx, save, |app, r, _| match r {

@@ -87,7 +87,7 @@ pub(super) fn saved_as(path: &Path) -> Option<image::ImageFormat> {
 pub(super) fn save_picture(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> std::io::Result<u64> {
     let format = saved_as(path).ok_or_else(|| std::io::Error::other("this kind of file can't be saved"))?;
     let bytes = if format == image::ImageFormat::Jpeg {
-        tasks::jpeg_bytes(img, jpeg_quality).map_err(std::io::Error::other)?
+        crate::encode::jpeg_bytes(img, jpeg_quality).map_err(std::io::Error::other)?
     } else {
         let mut bytes = std::io::Cursor::new(Vec::new());
         img.write_to(&mut bytes, format).map_err(std::io::Error::other)?;

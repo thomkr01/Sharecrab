@@ -19,6 +19,7 @@ mod compare;
 mod cutlist;
 mod dates;
 mod editor;
+mod encode;
 mod every;
 use editor::photo_edit;
 /// The parts that each system has its own of.

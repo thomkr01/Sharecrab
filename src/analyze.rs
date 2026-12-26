@@ -23,7 +23,7 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
         img.clone()
     };
     let mut png = Vec::new();
-    crate::tasks::png_bytes(&img, true, &mut png)?;
+    crate::encode::png_bytes(&img, true, &mut png)?;
     let body = serde_json::json!({
         "model": s.ai_model.trim(),
         "messages": [{

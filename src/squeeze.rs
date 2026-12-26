@@ -103,7 +103,7 @@ mod tests {
     fn smaller_with_the_same_pixels() {
         let img = crate::testimage::make();
         let mut png = Vec::new();
-        crate::tasks::png_bytes(&img, false, &mut png).unwrap();
+        crate::encode::png_bytes(&img, false, &mut png).unwrap();
         let out = smaller(&png).expect("smaller");
         eprintln!("{} KB -> {} KB", png.len() / 1024, out.len() / 1024);
         assert_eq!(image::load_from_memory(&out).unwrap().to_rgba8().as_raw(), img.as_raw());
@@ -120,7 +120,7 @@ mod tests {
     fn never_over_a_newer_picture() {
         let p = std::env::temp_dir().join(format!("sharecrab-sq-new-{}.png", crate::naming::random_u64()));
         let mut png = Vec::new();
-        crate::tasks::png_bytes(&crate::testimage::make(), false, &mut png).unwrap();
+        crate::encode::png_bytes(&crate::testimage::make(), false, &mut png).unwrap();
         std::fs::write(&p, &png).unwrap();
         let mut editor = None;
         squeeze_file(&p, || {
@@ -145,7 +145,7 @@ mod tests {
             .filter_map(|f| image::open(f).ok())
             .map(|i| {
                 let mut b = Vec::new();
-                crate::tasks::png_bytes(&i.to_rgba8(), false, &mut b).unwrap();
+                crate::encode::png_bytes(&i.to_rgba8(), false, &mut b).unwrap();
                 b
             })
             .collect();

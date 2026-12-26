@@ -645,7 +645,7 @@ mod tests {
     fn jpeg_quality_reads_back() {
         let img = crate::testimage::make();
         for q in [1u8, 50, 70, 86, 90, 100] {
-            let b = crate::tasks::jpeg_bytes(&img, q).unwrap();
+            let b = crate::encode::jpeg_bytes(&img, q).unwrap();
             assert_eq!(jpeg_quality(&b), Some(q), "quality {q}");
         }
     }

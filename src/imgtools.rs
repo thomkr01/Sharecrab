@@ -273,10 +273,10 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
     let bytes = match ext.as_str() {
         "png" => {
             let mut b = Vec::new();
-            crate::tasks::png_bytes(img, false, &mut b)?;
+            crate::encode::png_bytes(img, false, &mut b)?;
             b
         }
-        "jpg" | "jpeg" | "jfif" => crate::tasks::jpeg_bytes(&flatten(img, Rgba([255, 255, 255, 255])), jpeg_quality)?,
+        "jpg" | "jpeg" | "jfif" => crate::encode::jpeg_bytes(&flatten(img, Rgba([255, 255, 255, 255])), jpeg_quality)?,
         "ico" => icon(img, &[16, 24, 32, 48, 64, 128, 256])?,
         _ => {
             let f = image::ImageFormat::from_extension(&ext).ok_or_else(|| format!("can't save .{ext} files"))?;

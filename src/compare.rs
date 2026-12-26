@@ -907,7 +907,7 @@ fn same_pixels(items: &[Item], since: Option<std::time::SystemTime>) -> Option<(
         let p = Path::new(&i.path);
         let (Ok(data), Ok(img)) = (std::fs::read(p), image::open(p)) else { continue };
         let mut png = Vec::new();
-        if crate::tasks::png_bytes(&img.to_rgba8(), false, &mut png).is_err() {
+        if crate::encode::png_bytes(&img.to_rgba8(), false, &mut png).is_err() {
             continue;
         }
         n += 1;
