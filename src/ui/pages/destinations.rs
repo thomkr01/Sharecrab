@@ -136,9 +136,9 @@ impl App {
                 let (shared, s) = (app.shared.clone(), app.shared.settings());
                 app.toast(format!("Sign in to {} in your browser…", name), false);
                 faults::spawn(Code::SignIn, move || {
-                    shared.send(match crate::cloud::sign_in(&s, svc, &k) {
-                        Ok(false) => return,
-                        Ok(true) => Event::Status(format!("Signed in to {name}.")),
+                    shared.send(match crate::cloud::sign_in(&s, svc, &k, tasks::open_url) {
+                        Ok(None) => return,
+                        Ok(Some(said)) => Event::Status(said),
                         Err(e) => return faults::report(Code::SignIn, e),
                     });
                 });

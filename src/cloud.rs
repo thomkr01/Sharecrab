@@ -186,8 +186,8 @@ fn store(svc: Service, token: Option<&str>) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub use crate::sys::secrets::forget_all;
-pub use crate::sys::secrets::kept;
+pub use crate::os::secrets::forget_all;
+pub use crate::os::secrets::kept;
 
 /// Which secrets there are, as the store answered. None: it is being asked.
 static THERE: Mutex<BTreeMap<String, Option<bool>>> = Mutex::new(BTreeMap::new());
@@ -198,7 +198,7 @@ fn there() -> MutexGuard<'static, BTreeMap<String, Option<bool>>> {
 
 /// Keep (or with None forget) a secret. The store can ask the person something, and this waits for it.
 pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
-    crate::sys::secrets::keep(name, token)?;
+    crate::os::secrets::keep(name, token)?;
     there().insert(name.into(), Some(token.is_some()));
     Ok(())
 }
@@ -215,7 +215,7 @@ pub fn ask_again() -> bool {
 /// Whether a secret is kept, for a window while it's drawn. The store is asked once, with `off` on another
 /// thread: it can be slow. Until it answers there is none.
 pub fn has(name: &str, off: impl FnOnce(Box<dyn FnOnce() + Send>)) -> bool {
-    has_in(name, crate::sys::secrets::has, off)
+    has_in(name, crate::os::secrets::has, off)
 }
 
 fn has_in(name: &str, ask: impl FnOnce(&str) -> bool + Send + 'static, off: impl FnOnce(Box<dyn FnOnce() + Send>)) -> bool {
@@ -261,9 +261,9 @@ fn port_once_free(port: u16, longest: std::time::Duration) -> std::io::Result<st
     }
 }
 
-/// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
-/// False: a newer try took over.
-pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> {
+/// `open` the service's sign-in page and wait (up to 3 minutes) for its answer on this computer. Returns what
+/// to tell the person. None: a newer try took over, or it was called off on the page.
+pub fn sign_in(s: &Settings, svc: Service, k: &Account, open: impl FnOnce(&str)) -> Result<Option<String>, String> {
     let (id, secret) = keys(s, k);
     if id.is_empty() {
         return Err(format!("Paste the {} app key first.", svc.short()));
@@ -287,18 +287,15 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
         enc(k.scope)
     );
     url += k.also;
-    crate::tasks::open_url(&url);
+    open(&url);
     let started = std::time::Instant::now();
     let code = loop {
         if TRY.load(std::sync::atomic::Ordering::SeqCst) != this {
-            return Ok(false);
+            return Ok(None);
         }
         if started.elapsed().as_secs() > 180 {
             // (Left, most likely: its tab was closed.)
-            if let Some(shared) = crate::tasks::shared() {
-                shared.send(crate::tasks::Event::Status(format!("The sign-in to {} wasn't finished within 3 minutes.", svc.short())));
-            }
-            return Ok(false);
+            return Ok(Some(format!("The sign-in to {} wasn't finished within 3 minutes.", svc.short())));
         }
         let (stream, _) = match listener.accept() {
             Ok(c) => c,
@@ -330,7 +327,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
         let _ = w.write_all(page("Sharecrab wasn't signed in.").as_bytes());
         // (Cancelled on the service's page.)
         if get("error").as_deref() == Some("access_denied") {
-            return Ok(false);
+            return Ok(None);
         }
         return Err(format!("the sign-in was refused: {why}"));
     };
@@ -342,7 +339,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
     let (st, text) = answer(post(k.token).send_form(form.iter().map(|(a, b)| (*a, b.as_str()))))?;
     let v = ok(st, &text, "signing in")?;
     let refresh = field(&v, &["refresh_token"]).ok_or("the service gave no lasting sign-in (refresh token)")?;
-    store(svc, Some(&refresh)).map(|_| true)
+    store(svc, Some(&refresh)).map(|_| Some(format!("Signed in to {}.", svc.short())))
 }
 
 /// A fresh access token from the kept sign-in.
