@@ -495,10 +495,15 @@ fn path_dist(p: Pos2, path: &[Pos2]) -> f32 {
 /// The way from point `n` to the next in a smooth curve through all of them, as short straight
 /// pieces. With only two points it's straight; with one between them it's one even arc.
 pub fn piece(pts: &[Pos2], n: usize) -> Vec<Pos2> {
-    let last = pts.len() - 2;
-    if last == 0 {
+    if pts.len() == 2 {
         return pts.to_vec();
     }
+    between(pts, n, (pts[n].distance(pts[n + 1]) / 4.0).clamp(16.0, 96.0) as usize)
+}
+
+/// The same way, of at least three points, in this many pieces.
+pub fn between(pts: &[Pos2], n: usize, steps: usize) -> Vec<Pos2> {
+    let last = pts.len() - 2;
     // The time each way takes grows with the root of its length: no loops where points are uneven.
     let time = |i: usize| pts[i].distance(pts[i + 1]).sqrt().max(0.01);
     let speed = |i: usize| (pts[i + 1] - pts[i]) / time(i);
@@ -507,7 +512,6 @@ pub fn piece(pts: &[Pos2], n: usize) -> Vec<Pos2> {
     let v0 = if n == 0 { speed(0) * 2.0 - through(1) } else { through(n) };
     let v1 = if n == last { speed(last) * 2.0 - through(last) } else { through(n + 1) };
     let (p0, p1, h) = (pts[n], pts[n + 1], time(n));
-    let steps = (p0.distance(p1) / 4.0).clamp(16.0, 96.0) as usize;
     (0..=steps)
         .map(|k| {
             let t = k as f32 / steps as f32;

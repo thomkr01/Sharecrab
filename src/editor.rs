@@ -1373,7 +1373,7 @@ impl Editor {
             self.guide_lines.clear();
             self.drag_start = Some(a);
             self.live = self.make(a, a);
-            self.hand = self.live.as_ref().filter(|s| s.can().drawn == Drawn::Freely).map(|_| Hand::new(a));
+            self.hand = self.live.as_ref().filter(|s| s.can().drawn == Drawn::Freely).map(|_| Hand::new(a, 1.0 / self.look.view.1));
             return;
         }
         let orig = self.shapes.clone();
