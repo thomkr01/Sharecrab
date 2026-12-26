@@ -15,25 +15,24 @@
 //! caught (`watch_over`), with a code that only says that something stopped.
 //!
 //! While nothing fails, none of this does any work or keeps any memory.
+//!
+//! This module knows no window, no settings and no capture: `Program` and `tell_through` give it what it asks of
+//! them. What is saved when Sharecrab itself has to start again is in `rescue`.
 
-mod action;
 mod cause;
 mod codes;
 mod plain;
-mod restart;
-mod unsaved;
 #[cfg(test)]
 mod everywhere;
 
-pub use action::{action, put_away};
+pub use cause::plain as plain_cause;
 pub use codes::Code;
-pub use plain::{plain, LOCKED};
-pub use unsaved::{hold, let_go, Held};
-pub use restart::{keep, leaving, left_over, wait_for_the_old};
+pub use plain::{plain, LOCKED, MAYBE_GONE, NOT_YET};
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe, Location};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 /// What the person is told: the code, and why in words, when there's more to say than the code does.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +53,44 @@ thread_local! {
 /// A program of its own for one window (the viewer, a setup): it ends when the window's own thread breaks off, as
 /// nothing else goes on in it. (Of the others, the log knows.)
 static ONE_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// What only the whole program can do.
+pub struct Program {
+    /// The person lets it write a log. (Only asked in a program for one window.)
+    pub may_log: fn() -> bool,
+    /// The last thing it does when a thread that it needs broke off.
+    pub start_again: fn(Code) -> !,
+}
+
+static PROGRAM: OnceLock<Program> = OnceLock::new();
+
+/// What the window shows.
+pub enum Told {
+    /// Something that is no fault.
+    Says(String),
+    Fault(Fault),
+}
+
+type Tell = Box<dyn Fn(Told) + Send + Sync>;
+static TELL: OnceLock<Tell> = OnceLock::new();
+
+/// From here on there is a window that tells the person.
+pub fn tell_through(tell: impl Fn(Told) + Send + Sync + 'static) {
+    let _ = TELL.set(Box::new(tell));
+}
+
+/// Whether there is one to tell the person something.
+pub fn has_window() -> bool {
+    TELL.get().is_some()
+}
+
+/// Tell the person that something didn't work, where that is no fault of a task (the log only, in a program without the window).
+pub fn say(says: String) {
+    match TELL.get() {
+        Some(tell) => tell(Told::Says(says)),
+        None => crate::applog::line(&format!("Error: {says}")),
+    }
+}
 
 /// Do this. When it breaks off, it's cleaned up as after any other end (whatever it holds is dropped), the
 /// person is told, and None comes back.
@@ -143,7 +180,7 @@ pub fn report_as(code: Code, why: impl Into<String>, cause: impl std::fmt::Displ
 
 fn failed(code: Code, why: &str, cause: &str, at: &Location) {
     if let Some(says) = plain(why) {
-        return crate::tasks::failed(says);
+        return say(says);
     }
     note(code, &cause::plain(cause), &cause::place(at));
     tell(Fault { code, why: why.to_string() });
@@ -158,7 +195,7 @@ pub fn log(code: Code, cause: impl std::fmt::Display) {
 fn note(code: Code, cause: &str, place: &str) {
     if ONE_WINDOW.load(Ordering::Relaxed) {
         // (Such a program doesn't look at the settings for this otherwise. A setup leaves no folder behind.)
-        crate::applog::set_enabled(crate::folders::data_dir().is_dir() && !crate::settings::Settings::load().disable_logging);
+        crate::applog::set_enabled(crate::folders::data_dir().is_dir() && PROGRAM.get().is_some_and(|p| (p.may_log)()));
     }
     crate::applog::line(&log_text(code, cause, place));
 }
@@ -172,15 +209,6 @@ pub fn told(code: Code) {
     tell(Fault { code, why: String::new() });
 }
 
-/// The faults that came up and that nobody has closed yet, for the next start should this one break off.
-static UNSEEN: crate::locks::Mutex<Vec<Code>> = crate::locks::Mutex::new(Vec::new());
-
-pub fn unseen(codes: Vec<Code>) {
-    if let Ok(mut unseen) = UNSEEN.lock() {
-        *unseen = codes;
-    }
-}
-
 /// The last fault that no window could show: in the viewer, which says it itself.
 static UNTOLD: crate::locks::Mutex<Option<Code>> = crate::locks::Mutex::new(None);
 
@@ -189,8 +217,8 @@ pub fn untold() -> Option<Code> {
 }
 
 fn tell(fault: Fault) {
-    if let Some(shared) = crate::tasks::shared() {
-        shared.send(crate::tasks::Event::Fault(fault));
+    if let Some(tell) = TELL.get() {
+        tell(Told::Fault(fault));
     } else if let Ok(mut untold) = UNTOLD.lock() {
         *untold = Some(fault.code);
     }
@@ -203,7 +231,8 @@ pub fn needed_here() {
 
 /// From here on every thread that breaks off is noticed, also one without a code. `one_window`: this
 /// program is only a viewer, a setup or a helper.
-pub fn watch_over(one_window: bool) {
+pub fn watch_over(one_window: bool, program: Program) {
+    let _ = PROGRAM.set(program);
     ONE_WINDOW.store(one_window, Ordering::Relaxed);
     needed_here();
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -211,6 +240,13 @@ pub fn watch_over(one_window: bool) {
         let earlier = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| broke_off(info, &earlier)));
     });
+}
+
+fn start_again(code: Code) -> ! {
+    match PROGRAM.get() {
+        Some(program) => (program.start_again)(code),
+        None => crate::os::pc::end_now(),
+    }
 }
 
 /// What Rust says when a fault would go on into the code of the system, which can't take it, or when cleaning
@@ -228,16 +264,16 @@ fn broke_off(info: &std::panic::PanicHookInfo, earlier: &dyn Fn(&std::panic::Pan
     if THE_END.contains(&why.as_str()) {
         // (Rust ends the program after this, whatever thread it is.)
         if one_window {
-            crate::sys::pc::end_now();
+            crate::os::pc::end_now();
         }
-        restart::now(Code::Program);
+        start_again(Code::Program);
     }
     if task.or(part).is_some() {
         // `run` goes on from here, or the thread that waits for this one.
     } else if needed && one_window {
-        crate::sys::pc::end_now();
+        crate::os::pc::end_now();
     } else if needed {
-        restart::now(code);
+        start_again(code);
     } else if !one_window {
         told(code);
     }

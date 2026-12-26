@@ -33,7 +33,7 @@ impl App {
                 if c.1.source == tasks::AUTO && crate::native::auto_capture_on() {
                     crate::native::run(Action::AutoCapture, false);
                 }
-                w.captures.push(faults::hold(c.0, c.1));
+                w.captures.push(crate::rescue::hold(c.0, c.1));
                 w.size += size;
             }
             tasks::Held::Recording { files, rest } => w.files.push(Partial { files, rest }),
@@ -110,7 +110,7 @@ impl App {
         let (shared, then) = (self.shared.clone(), w.then);
         let (tx, saved) = std::sync::mpsc::channel();
         tasks::spawn_as(Code::Capture, move || {
-            let done = w.captures.into_iter().map(|(img, p)| faults::let_go(img, p)).filter_map(|(img, p)| faults::run(Code::Capture, || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default()))).filter(|saved| *saved).count();
+            let done = w.captures.into_iter().map(|(img, p)| crate::rescue::let_go(img, p)).filter_map(|(img, p)| faults::run(Code::Capture, || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default()))).filter(|saved| *saved).count();
             match done {
                 0 => {}
                 1 => shared.send(Event::Status("Your capture is saved now.".into())),

@@ -38,7 +38,7 @@ impl App {
         if std::mem::replace(&mut self.quitting, true) {
             return;
         }
-        faults::leaving();
+        crate::rescue::leaving();
         self.leave_faults();
         hide(self.hwnd);
         self.close_pins(cx);
@@ -86,7 +86,7 @@ impl App {
             return;
         }
         (self.quitting, self.forced, self.ended) = (true, true, true);
-        faults::leaving();
+        crate::rescue::leaving();
         self.leave_faults();
         self.leave_move();
         self.handle_events(cx);

@@ -24,8 +24,8 @@ static SAID: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 fn say(what: String) {
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if said.iter().all(|s| s.0 != what) {
-        said.push((what.clone(), crate::tasks::has_window()));
-        crate::tasks::failed(what);
+        said.push((what.clone(), crate::faults::has_window()));
+        crate::faults::say(what);
     }
 }
 

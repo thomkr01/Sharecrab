@@ -5,7 +5,14 @@
 //!
 //! When that happens to the new one too, soon after, it only says so and ends: never in a circle.
 
-use super::{unsaved, Code, Fault};
+mod action;
+mod unsaved;
+
+pub use action::{action, put_away};
+pub use unsaved::{hold, let_go, Held};
+
+use crate::faults::{self, Code, Fault};
+use crate::locks::Mutex;
 use crate::tasks::{self, Event, Shared};
 use std::io::Read;
 use std::path::PathBuf;
@@ -41,13 +48,28 @@ pub fn wait_for_the_old(args: &[String]) {
     }
 }
 
+/// From here on every thread that breaks off is noticed (`faults::watch_over`), and Sharecrab starts again when it
+/// can't be used without that thread. `one_window`: this program is only a viewer, a setup or a helper.
+pub fn watch_over(one_window: bool) {
+    faults::watch_over(one_window, faults::Program { may_log: || !crate::settings::Settings::load().disable_logging, start_again: now });
+}
+
+/// The faults that came up and that nobody has closed yet, for the next start should this one break off.
+static UNSEEN: Mutex<Vec<Code>> = Mutex::new(Vec::new());
+
+pub fn unseen(codes: Vec<Code>) {
+    if let Ok(mut unseen) = UNSEEN.lock() {
+        *unseen = codes;
+    }
+}
+
 fn soon_again(started: Option<Duration>) -> bool {
     started.is_some_and(|since| since < SOON)
 }
 
 /// The last thing this program does. (Called while the thread breaks off: it must not wait for anything
 /// without an end, as that thread can hold a lock.)
-pub fn now(code: Code) -> ! {
+fn now(code: Code) -> ! {
     static ONCE: AtomicBool = AtomicBool::new(false);
     if ONCE.swap(true, Ordering::SeqCst) {
         // The other one does it.
@@ -70,7 +92,7 @@ pub fn now(code: Code) -> ! {
     keep(code);
     // Exit was chosen, or a setup asked for it: that's the end.
     if LEAVING.load(Ordering::SeqCst) {
-        crate::sys::pc::end_now();
+        crate::os::pc::end_now();
     }
     if soon_again(AGAIN.get().map(Instant::elapsed)) {
         crate::applog::line("Sharecrab ends: it was started again only a moment ago.");
@@ -86,14 +108,14 @@ pub fn now(code: Code) -> ! {
         }
     } else {
         crate::applog::line("Sharecrab starts again.");
-        let new = crate::sys::files::program_now().and_then(|me| Command::new(me).args([ARGUMENT, "--tray"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn());
+        let new = crate::os::files::program_now().and_then(|me| Command::new(me).args([ARGUMENT, "--tray"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn());
         match new {
             // (It waits for the end of its input, which is this program's end.)
             Ok(new) => std::mem::forget(new),
-            Err(e) => crate::applog::line(&format!("It couldn't: {}", super::cause::plain(&e.to_string()))),
+            Err(e) => crate::applog::line(&format!("It couldn't: {}", faults::plain_cause(&e.to_string()))),
         }
     }
-    crate::sys::pc::end_now()
+    crate::os::pc::end_now()
 }
 
 /// What runs on other threads is finished, and what comes of it is kept as it comes: the time can run out, and no
@@ -132,7 +154,7 @@ fn finish(host: bool) {
         }
         last = wait.recv_timeout(Duration::from_millis(50)) == Err(mpsc::RecvTimeoutError::Disconnected);
     }
-    let unseen = super::UNSEEN.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+    let unseen = UNSEEN.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
     unseen.into_iter().for_each(keep);
     // A history that couldn't be written a moment ago.
     for _ in 0..20 {
@@ -173,7 +195,7 @@ fn keep_what_came(shared: &Arc<Shared>, event: Event) {
 }
 
 fn save_as_taken(shared: &Arc<Shared>, img: image::RgbaImage, p: crate::editor::Pending) {
-    super::run(Code::Capture, || tasks::after_capture_with(shared, img, p.info, p.window, &p.source, tasks::Steps { save: true, ..Default::default() }));
+    faults::run(Code::Capture, || tasks::after_capture_with(shared, img, p.info, p.window, &p.source, tasks::Steps { save: true, ..Default::default() }));
 }
 
 // ------------------------------------------------------------- for the next start

@@ -147,7 +147,7 @@ impl App {
         } else {
             let shared = self.shared.clone();
             tasks::spawn_as(Code::Capture, move || {
-                let (img, p) = faults::let_go(v.img, v.pending);
+                let (img, p) = crate::rescue::let_go(v.img, v.pending);
                 tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
             });
         }

@@ -193,7 +193,7 @@ fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop
     if let Err(e) = heard(&source, &mut t, volume, &stop) {
         // (A device that isn't there, or that the person doesn't allow, is no fault. One that broke off is told already.)
         if e != BROKE {
-            crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
+            crate::faults::say(format!("The recording goes on without {}: {e}", source.label()));
         }
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
@@ -228,7 +228,7 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
                     }
                     // (One that worked is tried again first.)
                     if let Some(why) = ended.as_ref().err().filter(|why| *why != BROKE && !worked && !told.swap(true, Ordering::SeqCst)) {
-                        crate::tasks::failed(without_microphone(why));
+                        crate::faults::say(without_microphone(why));
                     }
                 } else if let Some(why) = ended.as_ref().err().filter(|_| !worked && !std::mem::replace(&mut logged, true)) {
                     // (A computer without a sound output is no fault.)

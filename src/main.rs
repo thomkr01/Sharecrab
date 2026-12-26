@@ -126,6 +126,7 @@ mod onscreen;
 mod overlays;
 mod rec_native;
 mod replay;
+mod rescue;
 mod savefile;
 mod record;
 #[cfg(test)]
@@ -230,7 +231,7 @@ type Ended = Result<(), String>;
 
 fn main() -> Ended {
     // (Until it's known that this is Sharecrab itself, and not one of its windows with a program of its own.)
-    faults::watch_over(true);
+    rescue::watch_over(true);
     #[cfg(target_os = "linux")]
     sys::start();
     icons::in_program(icons::Program {
@@ -369,7 +370,7 @@ fn main() -> Ended {
     // Started by the person: the running Sharecrab shows its window. Started for the tray, by
     // Windows or by an update: it stays out of sight (nothing may come up over a game).
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
-    faults::wait_for_the_old(&args);
+    rescue::wait_for_the_old(&args);
     if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
         if let Some(p) = &edit {
             // That copy is still starting: the picture waits for it.
@@ -423,7 +424,7 @@ fn main() -> Ended {
     }
     viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
-    faults::watch_over(false);
+    rescue::watch_over(false);
     applog::line("Sharecrab starting.");
     applog::line(&format!("Version: {}", crate::VERSION));
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
@@ -476,13 +477,13 @@ fn main() -> Ended {
         if !left.is_empty() {
             shared.settings().save();
         }
-        faults::left_over().into_iter().for_each(|f| shared.send(tasks::Event::Fault(f)));
+        rescue::left_over().into_iter().for_each(|f| shared.send(tasks::Event::Fault(f)));
         // (A video's drive can take its time.)
         std::thread::spawn(move || {
             left.extend(keptedits::news(&settings::data_dir()));
             left.extend(settings::unsaid());
             if !left.is_empty() {
-                tasks::failed(left.join(" "));
+                faults::say(left.join(" "));
             }
         });
     }

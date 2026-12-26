@@ -512,7 +512,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
 
 /// (A fault must not go on into Windows' code.)
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::faults::action(|| host_does(hwnd, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    crate::rescue::action(|| host_does(hwnd, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
 }
 
 unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1504,7 +1504,7 @@ pub fn put_away() -> bool {
     unsafe {
         let shown = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
         if shown {
-            crate::faults::put_away(true);
+            crate::rescue::put_away(true);
             ShowWindow(main, SW_HIDE);
         }
         shown
@@ -1514,7 +1514,7 @@ pub fn put_away() -> bool {
 /// Our own window comes back; not `in_front`: where it is, and what is in use stays so. (Not waited
 /// for: at a sign-out that window waits for this thread.)
 pub fn bring_back(in_front: bool) {
-    crate::faults::put_away(false);
+    crate::rescue::put_away(false);
     unsafe { ShowWindowAsync(main_window(), if in_front { SW_SHOW } else { SW_SHOWNA }) };
 }
 

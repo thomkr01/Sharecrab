@@ -301,7 +301,7 @@ impl Camera {
                         // (One that was unplugged is no fault. One that broke off is told already.)
                         if !broke {
                             let why = r.err().map(|e| format!(" ({e})")).unwrap_or_default();
-                            crate::tasks::failed(format!("The webcam stopped{why}. The recording goes on without it."));
+                            crate::faults::say(format!("The webcam stopped{why}. The recording goes on without it."));
                         }
                     }
                     _ => {}

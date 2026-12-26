@@ -35,7 +35,7 @@ pub struct Pending {
     /// The steps chosen for this capture (None: the settings').
     pub steps: Option<crate::tasks::Steps>,
     /// It's only in the window so far.
-    pub held: Option<Arc<crate::faults::Held>>,
+    pub held: Option<Arc<crate::rescue::Held>>,
 }
 
 pub enum Outcome {

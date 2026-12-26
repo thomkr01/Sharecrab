@@ -14,7 +14,7 @@ pub fn set_enabled(on: bool) {
     let done = install::program().and_then(|p| autostart::set(on, &p));
     if let Err(e) = done {
         crate::applog::line(&format!("Error: starting with the desktop couldn't be changed: {e:#}"));
-        crate::tasks::failed("Whether Sharecrab starts when you sign in couldn't be changed.".into());
+        crate::faults::say("Whether Sharecrab starts when you sign in couldn't be changed.".into());
     }
 }
 

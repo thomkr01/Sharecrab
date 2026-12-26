@@ -27,8 +27,7 @@ const LONGER: &[(&str, usize)] = &[
 
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
 /// Let a module ask for what it needs as a value, or move what two of them share into a third.
-// (The failsafe is one more: every part reports to it, and it tells the window and the log.)
-const IN_THE_RING: usize = 49;
+const IN_THE_RING: usize = 48;
 
 /// Numbers and colours typed where style.rs has a name, or should get one.
 const TYPED_SPACES: usize = 115;
@@ -117,9 +116,14 @@ fn the_low_part_knows_no_other() {
 /// what it has only for tests doesn't count.
 fn uses() -> BTreeMap<String, BTreeSet<String>> {
     let module = |file: &str| file.split('/').next().unwrap_or(file).trim_end_matches(".rs").to_string();
-    // (Another attribute can stand between the two.)
-    let of_tests: Vec<&str> = include_str!("main.rs").split("#[cfg(test)]").skip(1).filter_map(|m| m.lines().find_map(|l| l.strip_prefix("mod "))?.strip_suffix(';')).collect();
-    let sources: Vec<_> = every_source().into_iter().filter(|(name, _)| name != "main.rs" && !name.ends_with("/tests.rs") && !of_tests.contains(&module(name).as_str())).collect();
+    let all = every_source();
+    let of_tests: BTreeSet<String> = all.iter().flat_map(|(file, text)| {
+        let folder = file.trim_end_matches("main.rs").trim_end_matches("/mod.rs").trim_end_matches(".rs");
+        // (Another attribute can stand between the two.)
+        let names = text.split("#[cfg(test)]").skip(1).filter_map(|m| m.lines().take(3).find_map(|l| l.trim_start_matches("pub(crate) ").strip_prefix("mod "))?.strip_suffix(';'));
+        names.map(|name| format!("{folder}/{name}.rs").trim_start_matches('/').to_string()).collect::<Vec<_>>()
+    }).collect();
+    let sources: Vec<_> = all.into_iter().filter(|(name, _)| name != "main.rs" && !of_tests.contains(name)).collect();
     let known: BTreeSet<String> = sources.iter().map(|(name, _)| module(name)).collect();
     let of_sys: BTreeSet<String> = sources.iter().filter_map(|(name, _)| name.strip_prefix("sys/")?.split_once('/').map(|(_, file)| module(file))).collect();
     // The other short names that main.rs gives: `use vidtools::playback;` makes `crate::playback`.

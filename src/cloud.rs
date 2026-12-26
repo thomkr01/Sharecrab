@@ -6,6 +6,7 @@
 //! (never in Sharecrab's files). The services want each program registered with them: the person
 //! registers a free app once and pastes its key.
 
+use crate::faults::MAYBE_GONE;
 use crate::hosts::{Account, Service};
 use crate::locks::Mutex;
 use crate::settings::Settings;
@@ -463,9 +464,6 @@ pub fn google_drive(auth: &str, name: &str, data: Vec<u8>) -> Result<(String, St
 pub fn delete_at(files: &str, auth: &str, id: &str) -> Result<(u16, String), String> {
     answer(agent().delete(format!("{files}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", auth).call())
 }
-
-/// Said where an online copy isn't found, which is no fault: somebody deleted it there.
-pub const MAYBE_GONE: &str = "may be deleted already";
 
 /// "Not found" isn't "deleted": the file can still be online in another account.
 fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {

@@ -156,7 +156,7 @@ pub fn load() -> Vec<Item> {
         Ok(text) => text,
         // (It stays as it is: each change reads the file again.)
         Err(e) => {
-            crate::tasks::failed(format!("Couldn't read {}: {e}", path().display()));
+            crate::faults::say(format!("Couldn't read {}: {e}", path().display()));
             return Vec::new();
         }
     };

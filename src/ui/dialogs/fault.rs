@@ -64,7 +64,7 @@ impl Faults {
     }
 
     fn remember(&self) {
-        crate::faults::unseen(self.waiting.iter().map(|s| s.fault.code).collect());
+        crate::rescue::unseen(self.waiting.iter().map(|s| s.fault.code).collect());
     }
 
     /// It's inside Sharecrab's window.
@@ -124,7 +124,7 @@ impl App {
         self.after_fault(fault.code, cx);
         // On the way out nobody can read it: the next start says it.
         if self.quitting {
-            return crate::faults::keep(fault.code);
+            return crate::rescue::keep(fault.code);
         }
         let line = format!("{} ({}).", fault.code.what(), fault.code.text());
         let shows = self.faults.add(fault, Instant::now());
@@ -191,7 +191,7 @@ impl App {
 
     /// Sharecrab ends: what nobody has seen yet is said at the next start.
     pub(in crate::ui) fn leave_faults(&self) {
-        self.faults.waiting.iter().skip(usize::from(self.faults.open)).for_each(|s| crate::faults::keep(s.fault.code));
+        self.faults.waiting.iter().skip(usize::from(self.faults.open)).for_each(|s| crate::rescue::keep(s.fault.code));
     }
 
     /// Sharecrab's window was closed: the fault in it was seen, and others come up in a window of their own.

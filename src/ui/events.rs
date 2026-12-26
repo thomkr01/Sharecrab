@@ -171,7 +171,7 @@ impl App {
                     self.save_at_exit(img, pending, cx);
                 }
                 Event::EditCapture(b) => {
-                    let (img, pending) = faults::hold(b.0, b.1);
+                    let (img, pending) = crate::rescue::hold(b.0, b.1);
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
                 }
                 Event::Pin(img) => self.add_pin(*img, cx),
@@ -199,7 +199,7 @@ impl App {
                 }
                 Event::ClosePins => self.close_pins(cx),
                 Event::AfterCaptureWindow(b) => {
-                    let (img, pending) = faults::hold(b.0, b.1);
+                    let (img, pending) = crate::rescue::hold(b.0, b.1);
                     if self.shot.is_none() {
                         self.reviews.push((img.clone(), pending.clone()));
                         let shared = self.shared.clone();

@@ -202,7 +202,7 @@ impl Shelf {
             return Err(why.clone());
         }
         let parts: Vec<_> = self.parts.iter().skip_while(|p| p.key.is_none()).take_while(|p| p.end <= upto).cloned().collect();
-        let Some(key) = parts.first().and_then(|p| p.key) else { return Err(NOT_YET[1].into()) };
+        let Some(key) = parts.first().and_then(|p| p.key) else { return Err(crate::faults::NOT_YET[1].into()) };
         let end = parts.last().map_or(0, |p| p.end);
         let at = |t: i64| (units(t, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
         Ok(Clip { head: self.head.clone(), size: self.size, key, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
@@ -655,9 +655,9 @@ impl Saver {
         let _saving = match SAVING.try_lock() {
             Ok(s) => s,
             Err(TryLockError::Poisoned(s)) => s.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(NOT_YET[0].into()),
+            Err(TryLockError::WouldBlock) => return Err(crate::faults::NOT_YET[0].into()),
         };
-        let kept = open(&self.0.kept).clone().ok_or(NOT_YET[1])?;
+        let kept = open(&self.0.kept).clone().ok_or(crate::faults::NOT_YET[1])?;
         // Up to this moment: the newest pictures are still in the encoder.
         let (now, until) = (kept.clock.ticks(), Instant::now() + Duration::from_millis(1500));
         self.0.hurry.store(true, Ordering::SeqCst);
@@ -681,8 +681,6 @@ impl Saver {
 /// No folder has room for it. What replay keeps stays there.
 pub const NO_ROOM: &str = "There is no room for the replay in";
 
-/// Why it isn't saved now, though nothing is wrong.
-pub const NOT_YET: [&str; 2] = ["The last replay is still being saved.", "Replay has nothing to save yet."];
 
 /// One save at a time: another would use the same working files, also one from before an off and on.
 static SAVING: Mutex<()> = Mutex::new(());

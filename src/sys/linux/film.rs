@@ -296,7 +296,7 @@ pub fn capture_loop(
             // The person or the desktop ended it, and the person isn't asked again.
             let window = wanted.iter().any(|part| !matches!(part.of, Of::Screen(_)));
             let what = if window { "The window was closed or is no longer shared" } else { "The screen is no longer shared" };
-            crate::tasks::failed(format!("{what}, so the recording ended there. It is being saved."));
+            crate::faults::say(format!("{what}, so the recording ended there. It is being saved."));
             break;
         }
         if held(&clock, &stop, last_time >= 0) {

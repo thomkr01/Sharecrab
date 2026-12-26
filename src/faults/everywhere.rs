@@ -24,6 +24,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("overlays.rs", 2, "waits for a recording's file"),
     ("rec_native.rs", 7, "recordings"),
     ("replay.rs", 1, "the replay"),
+    ("rescue.rs", 3, "the last thing Sharecrab does when it has to start again: no wait there is without an end"),
     ("scrollcap.rs", 1, "moves the outline of a scrolling capture"),
     ("speaker.rs", 1, "plays the sound of a video"),
     ("squeeze.rs", 1, "makes saved pictures smaller"),

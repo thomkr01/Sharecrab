@@ -402,8 +402,8 @@ pub fn spawn(shared: Arc<Shared>) {
             let due = due_timer();
             let next = lock(&TIMERS).iter().flatten().map(|t| t.0).chain(look_at.filter(|_| icon.is_none())).min();
             match due {
-                Some(Timer::Auto) => _ = faults::action(|| actions::auto_capture_tick(shared.clone())),
-                Some(Timer::Delay) => _ = faults::action(actions::delay_over),
+                Some(Timer::Auto) => _ = crate::rescue::action(|| actions::auto_capture_tick(shared.clone())),
+                Some(Timer::Delay) => _ = crate::rescue::action(actions::delay_over),
                 None => {}
             }
             let asked = match next.filter(|_| due.is_none()) {
@@ -413,10 +413,10 @@ pub fn spawn(shared: Arc<Shared>) {
             };
             match asked {
                 Ok(Ask::Run(action, from_ui)) => {
-                    faults::action(|| do_action(shared.clone(), action, from_ui));
+                    crate::rescue::action(|| do_action(shared.clone(), action, from_ui));
                     renew(&shared, &icon);
                 }
-                Ok(Ask::Window(id)) => _ = faults::action(|| actions::capture_window(&shared, || capture::raise(&id))),
+                Ok(Ask::Window(id)) => _ = crate::rescue::action(|| actions::capture_window(&shared, || capture::raise(&id))),
                 Ok(Ask::ShowMain) => actions::open_main(&shared),
                 Ok(Ask::Tray) => renew(&shared, &icon),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -817,7 +817,7 @@ pub fn put_away() -> bool {
     }
     let shown = window::visible(MAIN);
     if shown {
-        faults::put_away(true);
+        crate::rescue::put_away(true);
         window::hide(MAIN);
         while window::visible(MAIN) {
             std::thread::sleep(Duration::from_millis(5));
@@ -827,7 +827,7 @@ pub fn put_away() -> bool {
 }
 
 pub fn bring_back(_in_front: bool) {
-    faults::put_away(false);
+    crate::rescue::put_away(false);
     if !LEAVING.load(Ordering::SeqCst) {
         window::raise_window(MAIN);
     }

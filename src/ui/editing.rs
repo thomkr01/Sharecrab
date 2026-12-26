@@ -597,13 +597,13 @@ impl App {
         if let Some(w) = self.waiting.take() {
             w.files.into_iter().for_each(|f| (f.rest)());
             for (img, pending) in w.captures {
-                let (img, pending) = faults::let_go(img, pending);
+                let (img, pending) = crate::rescue::let_go(img, pending);
                 self.save_at_exit(img, pending, cx);
             }
         }
         let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| (v.img, v.pending))).collect();
         for (img, pending) in unanswered {
-            let (img, pending) = faults::let_go(img, pending);
+            let (img, pending) = crate::rescue::let_go(img, pending);
             self.save_at_exit(img, pending, cx);
         }
         if let Some((img, edited)) = crate::frozen::take(cx) {

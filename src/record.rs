@@ -233,7 +233,7 @@ fn tell_swapped(s: &crate::settings::Settings, asked: Vec<Hardware>) {
         };
         let says = hardware::swapped(&wanted, &here);
         let new = hardware::new_ones(&mut TOLD.lock().unwrap_or_else(|e| e.into_inner()), &asked, says);
-        new.into_iter().for_each(crate::tasks::failed);
+        new.into_iter().for_each(crate::faults::say);
     });
 }
 

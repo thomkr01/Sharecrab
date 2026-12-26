@@ -4,8 +4,14 @@
 /// Why no picture comes of the screen, on every system.
 pub const LOCKED: &str = "The screen can't be read while the PC is locked.";
 
-/// Parts of those texts.
-const PLAIN: [&str; 25] = [
+/// Said where an online copy isn't found, which is no fault: somebody deleted it there.
+pub const MAYBE_GONE: &str = "may be deleted already";
+
+/// Why a replay isn't saved now, though nothing is wrong.
+pub const NOT_YET: [&str; 2] = ["The last replay is still being saved.", "Replay has nothing to save yet."];
+
+/// Parts of those texts. (The ones above belong to them too.)
+const PLAIN: [&str; 22] = [
     // Not set up yet.
     "app key first",
     "Not signed in to ",
@@ -30,15 +36,11 @@ const PLAIN: [&str; 25] = [
     "no pictures in that part of the video",
     "nothing is left to save",
     "Dropbox takes up to 150 MB",
-    // It isn't there, or not yet.
-    crate::cloud::MAYBE_GONE,
-    crate::replay::NOT_YET[0],
-    crate::replay::NOT_YET[1],
 ];
 
 /// The reason as a sentence, when it's no fault.
 pub fn plain(why: &str) -> Option<String> {
-    PLAIN.iter().any(|part| why.contains(part)).then(|| {
+    PLAIN.iter().chain(&NOT_YET).chain([&MAYBE_GONE]).any(|part| why.contains(part)).then(|| {
         let mut letters = why.trim_end_matches('.').chars();
         let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         format!("{first}{}.", letters.as_str())
@@ -52,7 +54,7 @@ mod tests {
     #[test]
     fn a_plain_reason_is_told_as_a_sentence() {
         assert_eq!(plain("the folder is empty").unwrap(), "The folder is empty.");
-        assert_eq!(plain(crate::replay::NOT_YET[0]).unwrap(), crate::replay::NOT_YET[0]);
+        assert_eq!(plain(NOT_YET[0]).unwrap(), NOT_YET[0]);
         assert_eq!(plain("status 403"), None);
     }
 

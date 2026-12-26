@@ -1,6 +1,6 @@
 //! What happens after a capture: save, copy, upload, remember.
 
-use crate::faults::{self, Code};
+use crate::faults::{self, Code, Told};
 use crate::history::{self, Item, Kind};
 use crate::locks::Mutex;
 use crate::textindex::Index;
@@ -156,24 +156,19 @@ static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 
 /// The running program's, for what goes wrong where it isn't at hand.
 pub fn is_shared(s: &Arc<Shared>) {
-    let _ = SHARED.set(s.clone());
-}
-
-/// Whether there is one to tell the person something.
-pub fn has_window() -> bool {
-    SHARED.get().is_some()
+    if SHARED.set(s.clone()).is_ok() {
+        let to = s.clone();
+        faults::tell_through(move |told| {
+            to.send(match told {
+                Told::Says(says) => Event::Failed(says),
+                Told::Fault(fault) => Event::Fault(fault),
+            })
+        });
+    }
 }
 
 pub fn shared() -> Option<&'static Arc<Shared>> {
     SHARED.get()
-}
-
-/// Tell the person that something didn't work, where that is no fault of a task: those go through `faults` (the log only, in a program without the window).
-pub fn failed(says: String) {
-    match SHARED.get() {
-        Some(s) => s.send(Event::Failed(says)),
-        None => crate::applog::line(&format!("Error: {says}")),
-    }
 }
 
 impl Shared {
@@ -1041,7 +1036,7 @@ pub fn open_path(p: &Path) {
 
 /// The system couldn't open this file, folder or link.
 pub fn not_opened(target: &std::ffi::OsStr) {
-    failed(why_not_opened(target));
+    faults::say(why_not_opened(target));
 }
 
 fn why_not_opened(target: &std::ffi::OsStr) -> String {
