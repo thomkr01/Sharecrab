@@ -4,6 +4,7 @@
 
 use crate::icons::{Turn, Turning};
 use crate::install;
+use crate::locks::Mutex;
 use crate::os::once::Held;
 use crate::shutter::{bytes, is_over, loads, pose, Pose, Start, CLOSES};
 use std::path::Path;
@@ -151,15 +152,23 @@ static CODE: OnceLock<std::result::Result<[Vec<u8>; 2], String>> = OnceLock::new
 
 fn code() -> Result<&'static [Vec<u8>; 2]> {
     let compiled = CODE.get_or_init(|| {
-        let shader = |entry, kind| crate::gpu::compile(include_str!("../../shutter/shutter.hlsl"), entry, kind);
+        let shader = |entry, kind| crate::gpu::compile_soon(include_str!("../../shutter/shutter.hlsl"), entry, kind);
         Ok([shader(s!("whole"), s!("vs_5_0"))?, shader(s!("shutter"), s!("ps_5_0"))?])
     });
     compiled.as_ref().map_err(|e| windows::core::Error::new(E_FAIL, e))
 }
 
+/// Made by `prepare`, for the next shutter.
+static READY: Mutex<Option<Brush>> = Mutex::new(None);
+
 /// Makes ready what takes long, while the setup still works. (An error shows again when it plays.)
 pub fn prepare() {
-    let _ = code();
+    if !crate::sys::pc::moves() {
+        return;
+    }
+    if let Ok(mut ready) = READY.lock() {
+        *ready = Brush::new().and_then(|brush| brush.try_out().map(|()| brush)).ok();
+    }
 }
 
 /// The C on the card: the scale the card is drawn at (1 is 100 %), the middle of the C's picture and half its
@@ -474,6 +483,11 @@ struct Brush {
     told: ID3D11Buffer,
 }
 
+/// A picture of this size to draw on, without a window.
+fn drawn_on((w, h): (u32, u32)) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R8G8B8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() }
+}
+
 fn none() -> windows::core::Error {
     E_FAIL.into()
 }
@@ -512,6 +526,18 @@ impl Brush {
         Ok(())
     }
 
+    /// A picture that nobody sees: the graphics driver makes the shaders ready for its first one.
+    fn try_out(&self) -> Result<()> {
+        let small = (64, 64);
+        let mut to = None;
+        unsafe { self.device.CreateTexture2D(&drawn_on(small), None, Some(&mut to))? };
+        self.turn(&Turning::new().picture(0, small.0))?;
+        let start = Start { at: (0.0, 0.0), half: 32.0, frame: 0.0, card: [-32.0, -32.0, 32.0, 32.0], alone: false };
+        self.draw(&to.ok_or_else(none)?, small, &pose(small, 0.0, &start, 0.0, None))?;
+        unsafe { self.ctx.Flush() };
+        Ok(())
+    }
+
     /// (The shader writes each pixel, so what was there before doesn't matter.)
     fn draw(&self, on: &ID3D11Texture2D, (w, h): (u32, u32), pose: &Pose) -> Result<()> {
         let mut to = None;
@@ -539,7 +565,8 @@ struct Cover {
 
 impl Cover {
     fn new(at: &RECT) -> Result<Cover> {
-        let brush = Brush::new()?;
+        let ready = READY.lock().ok().and_then(|mut ready| ready.take());
+        let brush = ready.map_or_else(Brush::new, Ok)?;
         // (Without a graphics card, the processor would take too long for each picture.)
         let card = unsafe { brush.device.cast::<IDXGIDevice>()?.GetAdapter()?.cast::<IDXGIAdapter1>()?.GetDesc1()? };
         if card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
@@ -652,7 +679,7 @@ pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::
     brush.turn(turning)?;
     let one = |pose: &Pose| unsafe {
         let (w, h) = (pose.frame[0] as u32, pose.frame[1] as u32);
-        let mut desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R8G8B8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+        let mut desc = drawn_on((w, h));
         let (mut to, mut copy) = (None, None);
         brush.device.CreateTexture2D(&desc, None, Some(&mut to))?;
         (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);

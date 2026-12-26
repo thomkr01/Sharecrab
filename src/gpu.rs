@@ -368,7 +368,7 @@ pub use win::*;
 mod win {
     use super::*;
     use windows::core::{s, Interface, PCSTR};
-    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCOMPILE_SKIP_OPTIMIZATION};
     use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
@@ -392,10 +392,19 @@ mod win {
 
     /// One shader of this source, compiled.
     pub fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+        compile_as(source, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3)
+    }
+
+    /// For a large shader, in a third of the time: only the graphics driver makes it fast then.
+    pub fn compile_soon(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+        compile_as(source, entry, target, D3DCOMPILE_SKIP_OPTIMIZATION)
+    }
+
+    fn compile_as(source: &str, entry: PCSTR, target: PCSTR, how: u32) -> Result<Vec<u8>, String> {
         unsafe {
             let mut code: Option<ID3DBlob> = None;
             let mut err: Option<ID3DBlob> = None;
-            let r = D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, target, 1 << 15, 0, &mut code, Some(&mut err));
+            let r = D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, target, how, 0, &mut code, Some(&mut err));
             if let Err(e) = r {
                 let why = err.map(|b| String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).to_string());
                 return Err(why.unwrap_or_else(|| e.to_string()));
