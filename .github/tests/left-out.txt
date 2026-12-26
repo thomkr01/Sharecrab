@@ -39,6 +39,7 @@ windows | sys::windows::capture::window_only::prints_a_window_alone | reads a wi
 windows | testimage::tests::shown_and_captured_exactly | fills the real screen and reads it back
 
 # Keys and the mouse
+windows | sys::windows::keyhook::tests::the_hook_is_put_back | sends a real key press
 windows | sys::windows::native::raw_input_tests::raw_input_reaches_a_window_in_the_background | sends a real key press
 
 # Sound

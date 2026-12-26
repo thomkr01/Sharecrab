@@ -6,6 +6,7 @@ pub use super::rulerbar::{ruler_open, toggle_ruler};
 pub use super::screens::{highlighter_on, monitor_test as test_monitor, toggle_toolbar, toolbar_open, toolbar_place};
 pub use super::alone::{alone, signal_existing_instance};
 pub use super::place::{place_of, placed, put_back};
+use super::keyhook;
 use super::place::{at_most_free, center_over, free_of};
 use crate::actions::{self, do_action, fixed_region, Draws, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF};
 pub use crate::actions::{auto_capture_on, busy};
@@ -372,7 +373,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     match_windows_menu_theme();
     TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
     add_tray(hwnd);
-    start_key_watch();
+    keyhook::start();
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
     crate::trace("hotkeys registered");
@@ -1210,27 +1211,6 @@ static MODIFIER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// How long an early picture stays usable (holding the modifier, then pressing Print Screen).
 const EARLY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Watch modifier keys on a thread of its own (a keyboard hook must answer quickly, and the
-/// helper thread is sometimes busy saving a capture). Hotkeys don't come this way: see
-/// `listen_keys`.
-fn start_key_watch() {
-    std::thread::Builder::new()
-        .name("sharecrab-keys".into())
-        .spawn(|| unsafe {
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_watch), GetModuleHandleW(null()), 0);
-            if hook.is_null() {
-                return;
-            }
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            UnhookWindowsHookEx(hook);
-        })
-        .ok();
-}
-
 /// Ask Windows to tell the helper about every key press, also while another program is in front
 /// ("raw input"). Windows hands key presses to every program that asks for them, before any
 /// program's own keyboard hook could swallow them, and takes nothing away from anyone: so
@@ -1269,6 +1249,7 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
     if got == u32::MAX || raw.header.dwType != RIM_TYPEKEYBOARD {
         return;
     }
+    keyhook::told_of_key(GetMessageTime() as u32);
     let k = raw.data.keyboard;
     // RI_KEY_BREAK = 1 (up), RI_KEY_E0 = 2 (an extended key).
     let down = k.Flags & 1 == 0;
@@ -1348,40 +1329,39 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
     COMBOS.lock().ok()?.iter().find(|(_, k, m)| *k == vk && *m == mods).map(|(row, _, _)| *row)
 }
 
-unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::asked(|| key_seen(code, wp, lp));
-    CallNextHookEx(null_mut(), code, wp, lp)
+/// The keyboard hook sees a key, before any program gets it (`keyhook`). Every key press waits for this.
+/// Hotkeys don't come this way: see `listen_keys`.
+pub(super) fn key_seen(key: u32, down: bool) {
+    if modifier_bit(key) & EARLY_KEYS.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    // Only the first press, not the key repeating while held.
+    if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && unsafe { menu_or_flyout_open() } {
+        // Taken here, before the key reaches the menu, so the menu is still showing.
+        if let Some(copy) = capture::grab_at_once(capture::virtual_screen()) {
+            let at = std::time::Instant::now();
+            crate::trace("menu open as a modifier went down: early picture taken");
+            if let Ok(mut e) = EARLY.lock() {
+                *e = Some((at, copy));
+            }
+            // Not used for a capture: let the memory go again.
+            std::thread::spawn(move || {
+                std::thread::sleep(EARLY_MAX_AGE);
+                if let Ok(mut e) = EARLY.lock() {
+                    if e.as_ref().is_some_and(|(t, _)| *t == at) {
+                        *e = None;
+                    }
+                }
+            });
+        }
+    } else if !down {
+        MODIFIER_DOWN.store(false, Ordering::SeqCst);
+    }
 }
 
-unsafe fn key_seen(code: i32, wp: WPARAM, lp: LPARAM) {
-    if code == HC_ACTION as i32 {
-        let k = &*(lp as *const KBDLLHOOKSTRUCT);
-        if modifier_bit(k.vkCode) & EARLY_KEYS.load(Ordering::SeqCst) != 0 {
-            let down = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
-            // Only the first press, not the key repeating while held.
-            if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && menu_or_flyout_open() {
-                // Taken here, before the key reaches the menu, so the menu is still showing.
-                if let Some(copy) = capture::grab_at_once(capture::virtual_screen()) {
-                    let at = std::time::Instant::now();
-                    crate::trace("menu open as a modifier went down: early picture taken");
-                    if let Ok(mut e) = EARLY.lock() {
-                        *e = Some((at, copy));
-                    }
-                    // Not used for a capture: let the memory go again.
-                    std::thread::spawn(move || {
-                        std::thread::sleep(EARLY_MAX_AGE);
-                        if let Ok(mut e) = EARLY.lock() {
-                            if e.as_ref().is_some_and(|(t, _)| *t == at) {
-                                *e = None;
-                            }
-                        }
-                    });
-                }
-            } else if !down {
-                MODIFIER_DOWN.store(false, Ordering::SeqCst);
-            }
-        }
-    }
+/// The hook missed some keys: one that went up can be among them.
+pub(super) fn modifiers_unknown() {
+    MODIFIER_DOWN.store(false, Ordering::SeqCst);
 }
 
 /// A classic menu (any program's, the taskbar's too) or a Windows 11 taskbar flyout (hidden
@@ -3216,7 +3196,7 @@ mod hotkey_watch_tests {
 }
 
 #[cfg(test)]
-mod raw_input_tests {
+pub(super) mod raw_input_tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
     static SEEN: AtomicU32 = AtomicU32::new(0);
@@ -3233,6 +3213,13 @@ mod raw_input_tests {
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 
+    /// A real key press, of a key that nothing uses.
+    pub fn press_f24() {
+        let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F24, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } };
+        let keys = [key(false), key(true)];
+        assert_eq!(unsafe { SendInput(2, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) }, 2);
+    }
+
     /// A hidden window that isn't in front is told about key presses (F24, which nothing uses).
     /// Sends a real key press, so it's run by hand.
     #[test]
@@ -3245,9 +3232,7 @@ mod raw_input_tests {
             let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             assert!(!hwnd.is_null());
             register_raw_keys(hwnd);
-            let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F24, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } };
-            let keys = [key(false), key(true)];
-            SendInput(2, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            press_f24();
             let start = std::time::Instant::now();
             let mut msg: MSG = std::mem::zeroed();
             while start.elapsed() < std::time::Duration::from_millis(500) && SEEN.load(Ordering::SeqCst) == 0 {

@@ -8,6 +8,7 @@ pub mod dragout;
 mod drawing;
 pub mod inspect;
 pub mod install;
+mod keyhook;
 pub mod livepick;
 pub mod mechcheck;
 pub mod native;
