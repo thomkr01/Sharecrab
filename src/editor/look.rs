@@ -58,6 +58,17 @@ impl Editor {
             return;
         }
         change(&mut self.look);
+        self.drag_on(at, mods);
+    }
+
+    /// The picture moves with the wheel's glide.
+    pub(super) fn glide(&mut self, at: Pos2, mods: Modifiers) {
+        if self.look.follow() {
+            self.drag_on(at, mods);
+        }
+    }
+
+    fn drag_on(&mut self, at: Pos2, mods: Modifiers) {
         if self.press.is_some() {
             self.guide_lines.clear();
             self.drag(at, mods);
@@ -66,8 +77,8 @@ impl Editor {
 
     /// The wheel and a pinch on what lies over the picture are for the picture.
     pub(super) fn looks(over: gpui::Div, cx: &Context<Self>) -> gpui::Div {
-        let wheel = cx.listener(|e, s: &gpui::ScrollEvent, _, cx| {
-            e.look_at(s.position.into(), s.modifiers, |look| look.wheel(s));
+        let wheel = cx.listener(|e, s: &gpui::ScrollEvent, window, cx| {
+            e.look_at(s.position.into(), s.modifiers, |look| look.wheel(s, cx.entity_id(), window, cx));
             cx.notify();
         });
         let pinch = cx.listener(|e, p: &gpui::PinchEvent, _, cx| {
@@ -111,7 +122,7 @@ mod tests {
     }
 
     fn wheel(e: &mut Editor, s: &ScrollEvent) {
-        e.look_at(s.position.into(), s.modifiers, |look| look.wheel(s));
+        e.look_at(s.position.into(), s.modifiers, |look| look.wheel_for_test(s, 1.0));
     }
 
     fn mouse(e: &mut Editor, press: Press, button: MouseButton, at: Pos2) {
@@ -320,6 +331,31 @@ mod tests {
         mouse(&mut e, Press::Up, MouseButton::Left, at);
         assert_eq!(e.shapes[0].bounds(), Rect::from_two_pos(a, b));
         assert!(e.shapes[0].kind == Kind::Rect);
+    }
+
+    /// The same while the picture glides. A press holds it, and what's pressed is what was seen there.
+    #[test]
+    fn a_drag_goes_on_while_it_glides() {
+        let mut e = editor(4000, 3000, 1.0);
+        e.set_tool(Tool::Rect);
+        e.zoom_key(Key::Real);
+        let (from, at) = (AREA.center(), AREA.center() + vec2(100.0, 80.0));
+        let half = |e: &mut Editor| {
+            let s = ScrollEvent { position: at.into(), delta: ScrollDelta::Lines(gpui::point(0.0, -LINES)), ..Default::default() };
+            e.look_at(at, Modifiers::default(), |look| look.wheel_for_test(&s, 0.5));
+        };
+        half(&mut e);
+        let (was, a) = (e.look.view, e.to_img(from));
+        mouse(&mut e, Press::Down, MouseButton::Left, from);
+        e.glide(from, Modifiers::default());
+        assert_eq!(e.look.view, was);
+        mouse(&mut e, Press::Drag, MouseButton::Left, at);
+        half(&mut e);
+        e.glide(at, Modifiers::default());
+        assert_eq!(e.look.view.0.min - was.0.min, vec2(0.0, -60.0));
+        let b = e.to_img(at);
+        assert_eq!(e.live.as_ref().map(Shape::bounds), Some(Rect::from_two_pos(a, b)));
+        assert!((b - a - vec2(100.0, 140.0)).length() < 0.1);
     }
 
     /// On the frozen screen the picture lies over the screen itself: nothing moves it.

@@ -89,9 +89,9 @@ impl Viewer {
 
     /// The wheel, two fingers and a pinch on this are for the picture.
     pub(super) fn looks<E: InteractiveElement>(over: E, cx: &Context<Self>) -> E {
-        let wheel = cx.listener(|view, e: &ScrollEvent, _, cx| {
+        let wheel = cx.listener(|view, e: &ScrollEvent, window, cx| {
             if view.photo().is_some() {
-                view.look.wheel(e);
+                view.look.wheel(e, cx.entity_id(), window, cx);
                 cx.notify();
             }
         });

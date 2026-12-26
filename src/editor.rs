@@ -1301,6 +1301,10 @@ impl Editor {
     fn touch(&mut self, t: Touch) {
         self.guide_lines.clear();
         self.pointer = Some(t.at);
+        if t.press == Press::Down {
+            // What's pressed stays under the pointer.
+            self.look.stay();
+        }
         match (t.press, t.button) {
             (Press::Down, MouseButton::Left) => {
                 self.held = [None; 2];
@@ -2220,6 +2224,8 @@ impl Editor {
             let pic = if self.fit == Fit::Canvas { Pic::new(&self.base) } else { Pic::exact(&self.base) };
             self.tex = Some((self.base.clone(), pic));
         }
+        // (Before the typed text gets its place.)
+        self.glide(window.mouse_position().into(), window.modifiers());
         let ed = cx.entity();
         let paint = {
             let ed = ed.clone();

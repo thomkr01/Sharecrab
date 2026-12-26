@@ -177,6 +177,7 @@ impl Viewer {
             window.focus(&self.focus, cx);
         }
         crate::icons::begin_view(window);
+        self.look.follow();
         // (Nothing draws the near part any more.)
         if !self.look.zoomed() {
             self.look.free(cx);

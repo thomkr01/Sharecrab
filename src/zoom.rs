@@ -2,7 +2,7 @@
 //! with Ctrl it zooms at the pointer, as in the time line of the video editor. For each window that shows one.
 
 use crate::icons::{geo::*, Brush, Pic};
-use gpui::{px, App, PinchEvent, RenderImage, ScrollEvent};
+use gpui::{point, px, App, EntityId, PinchEvent, Pixels as Points, Point, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Window};
 use image::RgbaImage;
 use std::ops::Range;
 use std::sync::Arc;
@@ -51,7 +51,16 @@ pub struct Zoomed {
     ppp: f32,
     /// Where the pointer was last while it moves the picture.
     moving: Option<Pos2>,
+    along: Option<Along>,
     near: Option<Near>,
+}
+
+/// The wheel moves the picture along, as it does the pages. Only until something else moves it.
+struct Along {
+    /// How far it's scrolled: 0 at its start, below 0 further on.
+    scroll: ScrollHandle,
+    /// Where the picture has followed it to.
+    at: Point<Points>,
 }
 
 /// The seen part of the picture, made for the pixels of the screen: the graphics card alone would blur them,
@@ -123,7 +132,7 @@ impl Key {
 
 impl Default for Zoomed {
     fn default() -> Self {
-        Zoomed { view: (Rect::NOTHING, 1.0), canvas: Rect::NOTHING, size: [1, 1], zoom: None, fills: false, fixed: false, ppp: 1.0, moving: None, near: None }
+        Zoomed { view: (Rect::NOTHING, 1.0), canvas: Rect::NOTHING, size: [1, 1], zoom: None, fills: false, fixed: false, ppp: 1.0, moving: None, along: None, near: None }
     }
 }
 
@@ -169,6 +178,9 @@ impl Zoomed {
     /// Lay the picture into the canvas, all of it or as it's zoomed, and on whole screen pixels, so a picture
     /// shown at its size is exactly sharp.
     pub fn place(&mut self, size: [u32; 2], canvas: Rect, ppp: f32) {
+        if (size, canvas, ppp) != (self.size, self.canvas, self.ppp) {
+            self.stay();
+        }
         (self.size, self.canvas, self.ppp, self.fixed) = (size, canvas, ppp, false);
         let whole = self.whole(canvas, ppp);
         // (A small one that fills its area can be shown at its real size too.)
@@ -192,6 +204,7 @@ impl Zoomed {
 
     /// Put here in the window, with this scale. Only `canvas` can be seen of it.
     pub fn put(&mut self, view: (Rect, f32), canvas: Rect, ppp: f32) {
+        self.stay();
         (self.view, self.canvas, self.ppp, self.fixed) = (view, canvas, ppp, true);
     }
 
@@ -214,6 +227,7 @@ impl Zoomed {
 
     /// This near, with what's at `at` in the window staying there.
     fn zoom_to(&mut self, scale: f32, at: Pos2) {
+        self.stay();
         let whole = self.whole(self.canvas, self.ppp) * self.ppp;
         let (point, scale) = (self.exactly_under(at), scale.clamp(whole.min(1.0), whole.max(MOST)));
         self.zoom = ((scale / whole - 1.0).abs() > 0.001).then(|| Zoom { scale, middle: point + (self.canvas.center() - at) * (self.ppp / scale) });
@@ -235,11 +249,40 @@ impl Zoomed {
 
     /// Move it along, as far as there is more of it.
     fn move_by(&mut self, by: Vec2) {
-        if !self.has_more() {
-            return;
+        if self.has_more() {
+            self.show_at(self.exactly_under(self.canvas.center() - by));
         }
-        self.zoom = Some(Zoom { scale: self.scale(), middle: self.exactly_under(self.canvas.center() - by) });
+    }
+
+    /// This place in the picture is in the middle.
+    fn show_at(&mut self, middle: Pos2) {
+        self.zoom = Some(Zoom { scale: self.scale(), middle });
         self.place(self.size, self.canvas, self.ppp);
+    }
+
+    /// The way that the wheel gave it ends here.
+    pub fn stay(&mut self) {
+        if let Some(along) = self.along.take() {
+            // A glide ends when it finds another place than its last one. (None is above 0.)
+            along.scroll.set_offset(point(px(1.0), px(1.0)));
+        }
+    }
+
+    /// Goes as far as the wheel has moved it by now. Whether that's another place.
+    pub fn follow(&mut self) -> bool {
+        let Some(along) = &mut self.along else { return false };
+        let at = along.scroll.offset();
+        if std::mem::replace(&mut along.at, at) == at {
+            return false;
+        }
+        let corner = self.start() + Pos2::from(at).to_vec2();
+        self.show_at(((self.canvas.center() - corner) / self.view.1).to_pos2());
+        true
+    }
+
+    /// Where the corner of the picture is when its start is seen.
+    fn start(&self) -> Pos2 {
+        self.canvas.min + vec2(1.0, 1.0) * self.beside()
     }
 
     /// Whether the pointer moves the picture now.
@@ -249,8 +292,13 @@ impl Zoomed {
 
     /// The button that moves the picture is down at a place in the window (None: not any more).
     pub fn move_with(&mut self, at: Option<Pos2>) {
-        if let (Some(from), Some(at)) = (self.moving, at) {
-            self.move_by(at - from);
+        match (self.moving, at) {
+            (Some(from), Some(at)) if at != from => {
+                self.stay();
+                self.move_by(at - from);
+            }
+            (None, Some(_)) => self.stay(),
+            _ => {}
         }
         self.moving = at.filter(|_| self.has_more());
     }
@@ -275,25 +323,64 @@ impl Zoomed {
 
     /// All of it again, from the next time that it's laid.
     pub fn show_all(&mut self) {
+        self.stay();
         self.zoom = None;
     }
 
-    /// The wheel or two fingers over the picture: along, or with Ctrl nearer and farther.
-    pub fn wheel(&mut self, e: &ScrollEvent) {
+    /// The wheel or two fingers over the picture: along, or with Ctrl nearer and farther. A wheel glides, and
+    /// `view` is drawn for each step of that: it has to `follow`.
+    pub fn wheel(&mut self, e: &ScrollEvent, view: EntityId, window: &mut Window, cx: &mut App) {
+        if let Some((scroll, way, most)) = self.way_of(e) {
+            scroll.scroll_by_event(&way, px(LINE), most, view, window, cx);
+            self.follow();
+        }
+    }
+
+    /// Zooms with Ctrl. Else: what moves, the way it's to go, and how far it can.
+    fn way_of(&mut self, e: &ScrollEvent) -> Option<(ScrollHandle, ScrollEvent, Point<Points>)> {
         if !self.can_zoom() {
-            return;
+            return None;
         }
         let by = Pos2::from(e.delta.pixel_delta(px(LINE))).to_vec2();
         if e.modifiers.control {
             // (Windows can be set to many lines for one step of the wheel. It's one step here.)
             let by = if by.y != 0.0 { by.y } else { by.x };
             self.zoom_by(STEP.powf((by / (LINES * LINE)).clamp(-1.0, 1.0)), e.position.into());
-        } else {
-            // (Some systems turn it sideways for Shift themselves.)
-            let by = if e.modifiers.shift && by.x == 0.0 { vec2(by.y, 0.0) } else { by };
-            // (Or to a whole page.)
-            let most = self.canvas.size() * 0.9;
-            self.move_by(vec2(by.x.clamp(-most.x, most.x), by.y.clamp(-most.y, most.y)));
+            return None;
+        }
+        if !self.has_more() {
+            return None;
+        }
+        // (Some systems turn it sideways for Shift themselves.)
+        let by = if e.modifiers.shift && by.x == 0.0 { vec2(by.y, 0.0) } else { by };
+        // (Or to a whole page.)
+        let page = self.canvas.size() * 0.9;
+        let by = point(px(by.x.clamp(-page.x, page.x)), px(by.y.clamp(-page.y, page.y)));
+        let shown = self.canvas.size() - vec2(2.0, 2.0) * self.beside();
+        let most = vec2(self.size[0] as f32, self.size[1] as f32) * self.view.1 - shown;
+        let most = point(px(most.x.max(0.0)), px(most.y.max(0.0)));
+        if self.along.is_none() {
+            let middle = self.exactly_under(self.canvas.center());
+            let corner = self.canvas.center() - middle.to_vec2() * self.view.1 - self.start();
+            let at = point(px(corner.x).clamp(-most.x, px(0.0)), px(corner.y).clamp(-most.y, px(0.0)));
+            let scroll = ScrollHandle::new();
+            scroll.set_offset(at);
+            self.along = Some(Along { scroll, at });
+        }
+        let scroll = self.along.as_ref()?.scroll.clone();
+        Some((scroll, ScrollEvent { delta: ScrollDelta::Pixels(by), ..e.clone() }, most))
+    }
+
+    /// The same without a window: a part of the way at once, and what's left of it at the next `follow`.
+    /// (Who glides, and for how long, is the handle's: this doesn't show that.)
+    #[cfg(test)]
+    pub fn wheel_for_test(&mut self, e: &ScrollEvent, part: f32) {
+        if let Some((scroll, way, most)) = self.way_of(e) {
+            let (from, by) = (scroll.offset(), way.delta.pixel_delta(px(LINE)));
+            let to = |part: f32| point((from.x + by.x * part).clamp(-most.x, px(0.0)), (from.y + by.y * part).clamp(-most.y, px(0.0)));
+            scroll.set_offset(to(part));
+            self.follow();
+            scroll.set_offset(to(1.0));
         }
     }
 
@@ -365,7 +452,49 @@ mod tests {
     const AREA: Rect = Rect::from_min_max(pos2(0.0, 32.0), pos2(960.0, 640.0));
 
     fn wheel(z: &mut Zoomed, up: f32, control: bool) {
-        z.wheel(&ScrollEvent { position: AREA.center().into(), delta: ScrollDelta::Lines(gpui::point(0.0, up * LINES)), modifiers: Modifiers { control, ..Default::default() }, ..Default::default() });
+        turn(z, up, control, 1.0);
+    }
+
+    fn turn(z: &mut Zoomed, up: f32, control: bool, part: f32) {
+        z.wheel_for_test(&ScrollEvent { position: AREA.center().into(), delta: ScrollDelta::Lines(point(0.0, up * LINES)), modifiers: Modifiers { control, ..Default::default() }, ..Default::default() }, part);
+    }
+
+    /// It goes the way of the wheel in steps, and what's left of it is gone once something else moves it.
+    #[test]
+    fn a_glide_ends_when_something_else_moves_it() {
+        for ppp in [1.0, 1.5] {
+            let start = || {
+                let mut z = Zoomed::filling();
+                z.place([3000, 9000], AREA, ppp);
+                z.key(Key::Real);
+                let was = z.view.0.min;
+                turn(&mut z, -1.0, false, 0.4);
+                assert!((z.view.0.min - was - vec2(0.0, -24.0)).length() <= 0.5 / ppp);
+                (z, was)
+            };
+            let (mut z, was) = start();
+            z.place([3000, 9000], AREA, ppp);
+            assert!(z.follow() && !z.follow());
+            assert!((z.view.0.min - was - vec2(0.0, -60.0)).length() <= 0.5 / ppp);
+            let others: [fn(&mut Zoomed); 6] = [
+                |z| z.move_with(Some(AREA.center())),
+                |z| assert!(z.key(Key::Nearer)),
+                |z| assert!(z.key(Key::All)),
+                |z| turn(z, 1.0, true, 1.0),
+                |z| z.place([3000, 9000], AREA.expand(-5.0), 1.0),
+                |z| z.put((AREA, 1.0), AREA, 1.0),
+            ];
+            for other in others {
+                let (mut z, _) = start();
+                let glides = z.along.as_ref().map(|a| a.scroll.clone()).unwrap();
+                let last = glides.offset();
+                other(&mut z);
+                assert_ne!(glides.offset(), last, "so its glide ends too");
+                let there = z.view;
+                assert!(!z.follow());
+                assert_eq!(z.view, there);
+            }
+        }
     }
 
     /// A long capture in the viewer: all of it, at its real size, up to its ends, and all of it again.
