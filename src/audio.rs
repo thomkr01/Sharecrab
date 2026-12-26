@@ -584,18 +584,23 @@ fn to_stereo(bytes: &[u8], frames: usize, channels: usize, kind: Sample, silent:
     out
 }
 
-/// A plain .wav file (48 kHz stereo 24 bit) written as the sound comes in.
+/// A plain .wav file (48 kHz stereo 24 bit) written as the sound comes in. Each second its head says how much
+/// there is, so it plays up to there however Sharecrab ends.
 struct Wav {
     file: std::io::BufWriter<std::fs::File>,
     bytes: u32,
+    said: u32,
+    _keeper: Option<crate::keeper::Keeper>,
 }
 
 impl Wav {
     fn create(p: &std::path::Path) -> Option<Wav> {
         use std::io::Write;
-        let mut file = std::io::BufWriter::new(std::fs::File::create(p).ok()?);
+        let file = std::fs::File::create(p).ok()?;
+        let _keeper = crate::keeper::Keeper::of(&file);
+        let mut file = std::io::BufWriter::new(file);
         file.write_all(&header(0)).ok()?;
-        Some(Wav { file, bytes: 0 })
+        Some(Wav { file, bytes: 0, said: 0, _keeper })
     }
 
     fn write(&mut self, samples: &[f32]) {
@@ -608,15 +613,24 @@ impl Wav {
         if self.file.write_all(&b).is_ok() {
             self.bytes = self.bytes.saturating_add(b.len() as u32);
         }
+        if self.bytes - self.said >= RATE * 6 {
+            self.say();
+        }
+    }
+
+    /// Writes how much there is into the head.
+    fn say(&mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+        self.said = self.bytes;
+        let head = header(self.bytes);
+        // (Each of these brings what is still in memory into the file first.)
+        let _ = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(&head)).and_then(|()| self.file.seek(SeekFrom::End(0)));
     }
 
     fn finish(mut self) {
-        use std::io::{Seek, SeekFrom, Write};
+        use std::io::Write;
+        self.say();
         let _ = self.file.flush();
-        if let Ok(f) = self.file.get_mut().seek(SeekFrom::Start(0)).map(|_| ()) {
-            let _ = f;
-            let _ = self.file.get_mut().write_all(&header(self.bytes));
-        }
     }
 }
 
@@ -640,6 +654,20 @@ fn header(data: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cut off at any moment, a sound beside a recording has all but its last second.
+    #[test]
+    fn a_wav_that_was_cut_off_plays() {
+        let path = std::env::temp_dir().join(format!("sharecrab-wav-{:x}.wav", crate::naming::random_u64()));
+        let mut wav = Wav::create(&path).unwrap();
+        (0..25).for_each(|_| wav.write(&[0.5; 9600]));
+        std::mem::forget(wav);
+        let left = std::fs::read(&path).unwrap();
+        let says = u32::from_le_bytes(left[40..44].try_into().unwrap());
+        assert_eq!((says, u32::from_le_bytes(left[4..8].try_into().unwrap())), (2 * RATE * 6, 36 + 2 * RATE * 6));
+        assert!(left.len() - 44 >= says as usize && left[44..44 + says as usize].chunks(3).all(|s| s == [0, 0, 64]));
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// A microphone chosen by name that isn't there: replay takes no other one, says so once and
     /// goes on looking.
