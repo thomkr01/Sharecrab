@@ -46,7 +46,7 @@ impl App {
                 Event::Uploaded { item, url, key, copied, quiet } => {
                     // Removed from the history meanwhile: back again, as its line holds what deletes it.
                     if key.is_some() {
-                        self.needed(&item);
+                        self.needed(&item, cx);
                     }
                     self.change_item(item.id, |it| it.uploaded(url.clone(), key));
                     if quiet {

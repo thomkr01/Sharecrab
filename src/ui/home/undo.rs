@@ -119,16 +119,43 @@ impl App {
     }
 
     /// This one is needed in the history, as it was when `item` was made: it comes back when it was removed.
-    pub(in crate::ui) fn needed(&mut self, item: &Item) {
+    pub(in crate::ui) fn needed(&mut self, item: &Item, cx: &mut Context<Self>) {
         if !self.items.iter().any(|i| i.id == item.id) {
+            let one = self.undo.as_mut().and_then(|u| u.take(item.id));
+            // (The others that were removed with it can still come back, and so can their text.)
+            let (tell, rest) = mpsc::channel();
+            let text = match &mut self.undo {
+                Some(Undo::Removed(r)) if one.is_some() => Some(std::mem::replace(&mut r.text, rest)),
+                _ => None,
+            };
             // (Removed long ago: where its time fits.)
-            let one = self.undo.as_mut().and_then(|u| u.take(item.id)).unwrap_or_else(|| (Some(0), item.clone()));
-            put_back(&mut self.items, vec![one]);
+            self.come_back(vec![one.unwrap_or_else(|| (Some(0), item.clone()))], text, tell, cx);
             if self.undo.as_mut().is_some_and(|u| matches!(u, Undo::Removed(r) if r.items.is_empty())) {
                 self.undo = None;
                 self.toasts.retain(|t| !t.undo);
             }
         }
+    }
+
+    /// Into the list, the history's file and all copies of it, and the text of their pictures. `rest` gets the text of
+    /// the others. How many came back.
+    fn come_back(&mut self, removed: Vec<(Option<u64>, Item)>, text: Option<mpsc::Receiver<Known>>, rest: mpsc::Sender<Known>, cx: &mut Context<Self>) -> usize {
+        let back = put_back(&mut self.items, removed);
+        history::put_back(&back.iter().map(|i| i.id).collect(), &self.items);
+        let n = back.len();
+        // (After the text has left the disk: else that would take it again.)
+        self.change_text(cx, move |index| {
+            let mut known = text.and_then(|t| t.recv().ok()).unwrap_or_default();
+            // (What doesn't come back is read from the picture again.)
+            if let Err(e) = index.put_back(&mut known, &back) {
+                crate::applog::line(&format!("Error: the text of pictures couldn't be put back: {e}"));
+            }
+            let _ = rest.send(known);
+        }, |app, cx| {
+            // (Files can have gone meanwhile, or changed.)
+            app.look_for_files(cx);
+        });
+        n
     }
 
     /// "Undo", or Ctrl+Z. Whether there was something to say or do.
@@ -143,21 +170,8 @@ impl App {
             Some(Undo::Removed(r)) => r,
         };
         self.toasts.retain(|t| !t.undo);
-        let back = put_back(&mut self.items, items);
-        history::put_back(&back.iter().map(|i| i.id).collect(), &self.items);
-        let n = back.len();
+        let n = self.come_back(items, Some(text), mpsc::channel().0, cx);
         self.toast(if n == 1 { "Back in the history".to_string() } else { format!("{n} back in the history") }, false);
-        // (After the text has left the disk: else that would take it again.)
-        self.change_text(cx, move |index| {
-            let known = text.recv().unwrap_or_default();
-            // (What doesn't come back is read from the picture again.)
-            if let Err(e) = index.put_back(known, &back) {
-                crate::applog::line(&format!("Error: the text of pictures couldn't be put back: {e}"));
-            }
-        }, |app, cx| {
-            // (Files can have gone meanwhile, or changed.)
-            app.look_for_files(cx);
-        });
         true
     }
 }
@@ -221,6 +235,26 @@ mod tests {
             assert!(matches!(app.undo, Some(Undo::Removed(_))) && ids(&app.items) == [3]);
             app.files_deleted(&[("3".to_string(), (3, None))].into(), Instant::now(), cx);
             assert!(matches!(app.undo, Some(Undo::Deleted)));
+        });
+    }
+
+    /// Its upload ended after it was removed: it's in the copies of the history again too, and the others can still come back.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_needed_one_comes_back_whole() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            *app.items = items(&[73, 72, 71]);
+            app.items.iter().rev().for_each(|i| _ = history::append(i));
+            app.remove_with_undo(&[72, 71].into(), cx);
+            let one = items(&[72]).remove(0);
+            app.needed(&one, cx);
+            assert_eq!(ids(&app.items), [73, 72]);
+            // (The line of the removal is what the copies go by.)
+            let text = std::fs::read_to_string(history::path()).unwrap();
+            let last = text.lines().rfind(|l| l.contains("\"id\":72,"));
+            assert!(last.is_some_and(|l| !l.contains("\"path\":\"\"")), "{text}");
+            assert!(app.undo_removal(cx));
+            assert_eq!(ids(&app.items), [73, 72, 71]);
         });
     }
 }

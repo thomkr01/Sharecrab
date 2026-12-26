@@ -341,15 +341,15 @@ impl Index {
         Known(joined(known.into_iter()))
     }
 
-    /// They are in the history again. Not the text of a picture that was changed meanwhile.
-    pub fn put_back(&self, known: Known, items: &[Item]) -> Result<()> {
+    /// They are in the history again: their text leaves `known`. Not the text of a picture that was changed meanwhile.
+    pub fn put_back(&self, known: &mut Known, items: &[Item]) -> Result<()> {
         if !self.is_on() || known.0.is_empty() {
             return Ok(());
         }
         // (Before the lock: a drive that doesn't answer takes long.)
         let paths: HashMap<u64, &str> = items.iter().map(|i| (i.id, &*i.path)).collect();
         let same = |l: &Line| paths.get(&l.id).is_some_and(|p| time(Path::new(p)).is_ok_and(|t| t == l.time));
-        let lines: Vec<Line> = known.0.into_iter().filter(same).collect();
+        let lines: Vec<Line> = known.0.extract_if(.., |l| paths.contains_key(&l.id)).filter(same).collect();
         let lock = self.lock();
         lock.held()?;
         // (Switched off meanwhile: nothing may be kept.)
@@ -825,16 +825,16 @@ mod tests {
         let c = p.read(3, "c.png", "secret");
         p.read(4, "d.png", "stays");
         let items = p.items();
-        let known = p.1.removed([1, 2, 3].into());
+        let mut known = p.1.removed([1, 2, 3].into());
         assert!(!p.anywhere("first words") && !p.anywhere(&simple("The title")) && p.anywhere("stays"));
         p.later(&c);
-        p.1.put_back(known, &items).unwrap();
+        p.1.put_back(&mut known, &items).unwrap();
         let texts = p.1.texts();
         assert!(texts[&1].text == "first words" && texts[&2].window == simple("The title") && texts[&4].text == "stays");
         assert!(!texts.contains_key(&3) && !p.anywhere("secret"));
-        let known = p.1.removed([1].into());
+        let mut known = p.1.removed([1].into());
         p.1.switch(false).unwrap();
-        p.1.put_back(known, &items).unwrap();
+        p.1.put_back(&mut known, &items).unwrap();
         assert!(!p.1.is_on() && !p.anywhere("first words"));
     }
 
