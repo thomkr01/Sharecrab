@@ -242,6 +242,22 @@ impl Rect {
     pub fn contains_rect(&self, o: Rect) -> bool {
         self.contains(o.min) && self.contains(o.max)
     }
+    /// The part of a line that is in it.
+    pub fn part_of(&self, [a, b]: [Pos2; 2]) -> Option<[Pos2; 2]> {
+        let d = b - a;
+        let (mut from, mut to) = (0.0f32, 1.0f32);
+        for (at, way, least, most) in [(a.x, d.x, self.min.x, self.max.x), (a.y, d.y, self.min.y, self.max.y)] {
+            if way == 0.0 {
+                if at < least || at > most {
+                    return None;
+                }
+            } else {
+                let (one, other) = ((least - at) / way, (most - at) / way);
+                (from, to) = (from.max(one.min(other)), to.min(one.max(other)));
+            }
+        }
+        (from <= to).then(|| [a + d * from, a + d * to])
+    }
     pub fn is_finite(&self) -> bool {
         [self.min.x, self.min.y, self.max.x, self.max.y].iter().all(|v| v.is_finite())
     }

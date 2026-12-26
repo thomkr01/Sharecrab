@@ -4,6 +4,7 @@
 //! resolution with the same font as on screen.
 
 mod hide;
+mod look;
 mod paint;
 mod shapes;
 mod tools;
@@ -12,6 +13,7 @@ use crate::faults::{self, Code};
 use crate::stepnumbers::Numbering;
 use crate::style::*;
 use crate::icons::{geo::*, *};
+use crate::zoom::{self, Zoomed};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, Window};
 use crate::letters::{lift, text_rect};
 use paint::{render, Screen};
@@ -115,10 +117,8 @@ pub struct Editor {
     /// Only this part of the picture (its pixels, at least one of them) is drawn on, changed and in the
     /// finished picture. None: all of it.
     pub part: Option<Rect>,
-    /// Where the picture is in the window, and its scale.
-    view: (Rect, f32),
-    /// The area it's shown in.
-    canvas: Rect,
+    /// Where the picture is in the window, and how near.
+    look: Zoomed,
     /// The picture as it was opened (for leaving without the edits).
     original: Arc<RgbaImage>,
     /// The colour picker's recent and favourite colours (kept in the settings).
@@ -238,8 +238,7 @@ impl Editor {
             start_on: [false; 2],
             fit: Fit::Canvas,
             part: None,
-            view: (Rect::NOTHING, 1.0),
-            canvas: Rect::NOTHING,
+            look: Default::default(),
             recent_colors: Vec::new(),
             favorite_colors: Vec::new(),
             paste_count: 0,
@@ -291,6 +290,7 @@ impl Editor {
 
     /// Its pictures go off the graphics card (it's being closed).
     pub fn free(&mut self, cx: &mut gpui::App) {
+        self.look.free(cx);
         if let Some((_, pic)) = self.tex.take() {
             pic.free(cx);
         }
@@ -446,11 +446,15 @@ impl Editor {
                 self.paste_count += 1;
                 let k = 16.0 * self.paste_count as f32;
                 let d = vec2(k, k);
-                match (self.part, there) {
-                    // What would land outside of the part that's drawn on comes into its middle.
-                    (Some(part), Some(r)) if !part.intersects(r.translate(d)) => {
+                let seen = self.seen();
+                match there {
+                    // What would land out of sight comes into the middle of what's seen.
+                    // The next one goes on from there.
+                    Some(r) if !seen.intersects(r.translate(d)) => {
                         self.paste_count = 0;
-                        part.center() - r.center()
+                        let d = seen.center() - r.center();
+                        self::clip().iter_mut().for_each(|s| s.shift(d));
+                        d
                     }
                     _ => d,
                 }
@@ -466,7 +470,7 @@ impl Editor {
         if line.is_empty() {
             return;
         }
-        let c = at.or(self.pointer.map(|p| self.to_img(p))).unwrap_or(self.area().center());
+        let c = at.or(self.pointer.map(|p| self.to_img(p))).unwrap_or(self.seen().center());
         let r = text_rect(Pos2::ZERO, &line, self.style.size);
         let s = self.text(c - r.center().to_vec2(), line);
         self.add_copies(vec![s], Vec2::ZERO);
@@ -965,6 +969,10 @@ impl Editor {
     /// Another picture under the shapes. The adjustments start again from this one: they would
     /// bring the old one back, with what was redacted in it.
     fn new_base(&mut self, base: Arc<RgbaImage>) {
+        // (Cut or turned: all of it is shown again.)
+        if self.base.dimensions() != base.dimensions() {
+            self.look.show_all();
+        }
         self.base = base;
         (self.adjusting, self.sliding) = (None, None);
     }
@@ -1001,17 +1009,30 @@ impl Editor {
         self.shapes.push(shape);
     }
 
+    /// The whole pixels that a tool changes from `a` to `b`: a cut goes to the nearest ones, the others
+    /// take each pixel that was touched, so nothing that should be hidden stays at an edge.
+    fn pixels(&self, tool: Tool, a: Pos2, b: Pos2) -> Rect {
+        let area = self.area();
+        let r = Rect::from_two_pos(a, b);
+        let r = if tool == Tool::Crop {
+            Rect::from_min_max(r.min.round(), r.max.round())
+        } else {
+            // (What is off by less than this is only the arithmetic.)
+            const NONE: f32 = 0.01;
+            Rect::from_min_max(pos2((r.min.x + NONE).floor(), (r.min.y + NONE).floor()), pos2((r.max.x - NONE).ceil(), (r.max.y - NONE).ceil()))
+        };
+        r.intersect(area)
+    }
+
     /// A tool that changes the picture itself, from `a` to `b`.
     fn raster_op(&mut self, tool: Tool, a: Pos2, b: Pos2) {
-        let area = self.area();
-        let (from, to) = (a.min(b).max(area.min).min(area.max), a.max(b).max(area.min).min(area.max));
-        let (x0, y0, x1, y1) = (from.x as u32, from.y as u32, to.x as u32, to.y as u32);
-        if x1 <= x0 + 2 || y1 <= y0 + 2 {
+        let (r, drawn) = (self.pixels(tool, a, b), Rect::from_two_pos(a, b));
+        if drawn.width() < self.slip() || drawn.height() < self.slip() || !r.is_positive() {
             return;
         }
         if let Does::Change(change) = tool.info().does {
             self.snapshot();
-            change(self, (x0, y0, x1 - x0, y1 - y0));
+            change(self, (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32));
         }
     }
 
@@ -1137,42 +1158,6 @@ fn screen_rect(r: Rect, to_screen: &dyn Fn(Pos2) -> Pos2) -> Rect {
 // ------------------------------------------------------------ keys and the pointer
 
 impl Editor {
-    fn to_screen(&self, p: Pos2) -> Pos2 {
-        self.view.0.min + p.to_vec2() * self.view.1
-    }
-
-    fn to_img(&self, p: Pos2) -> Pos2 {
-        let q = (p - self.view.0.min) / self.view.1;
-        let area = self.area();
-        q.to_pos2().max(area.min).min(area.max)
-    }
-
-    /// How near counts for a pick: a few screen points, in picture pixels.
-    fn tol(&self) -> f32 {
-        7.0 / self.view.1
-    }
-
-    /// How near a guideline catches, in picture pixels.
-    fn catch(&self) -> f32 {
-        CATCH / self.view.1
-    }
-
-    /// Fit the picture into the canvas: at most one picture pixel per screen pixel (also on
-    /// scaled-up screens), and on whole screen pixels, so a picture shown at its size is exactly sharp.
-    fn place(&mut self, canvas: Rect, ppp: f32) {
-        self.canvas = canvas;
-        if let Fit::Fixed { at, scale } = self.fit {
-            self.view = (at, scale);
-            return;
-        }
-        let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
-        let scale = ((canvas.width() - 8.0) / iw).min((canvas.height() - 8.0) / ih).min(1.0 / ppp).max(0.02);
-        let snap = |v: f32| (v * ppp).round() / ppp;
-        let size = vec2(iw, ih) * scale;
-        let corner = canvas.center() - size / 2.0;
-        self.view = (Rect::from_min_size(pos2(snap(corner.x), snap(corner.y)), size), scale);
-    }
-
     /// A key pressed; `typing`: a text box has the keys, and only saving and closing work.
     /// `pasted` is text copied in another program. Returns whether the key was the editor's, and
     /// what was chosen with it.
@@ -1186,6 +1171,7 @@ impl Editor {
             "s" if ctrl && held => return (true, Some(Outcome::SaveOnly(self.finish()))),
             "s" if ctrl => return (true, Some(Outcome::Done(self.finish()))),
             "w" if ctrl => return (true, Some(Outcome::Close)),
+            _ if ctrl && zoom::Key::of(key).is_some_and(|z| self.zoom_key(z)) => return (true, None),
             _ if typing => return (false, None),
             _ => {}
         }
@@ -1315,6 +1301,8 @@ impl Editor {
                 self.guide_lines.clear();
             }
             (Press::Down, MouseButton::Right) => self.right_click(t.at),
+            (Press::Down | Press::Drag, MouseButton::Middle) => self.look.move_with(Some(t.at)),
+            (Press::Up, MouseButton::Middle) => self.look.move_with(None),
             _ => {}
         }
     }
@@ -1387,7 +1375,7 @@ impl Editor {
         // (Also when another tool was chosen meanwhile.)
         let freely = self.live.as_ref().is_some_and(|s| s.can().drawn == Drawn::Freely);
         if let (true, Some(Shape { place: Place::Way(points), .. })) = (freely, &mut self.live) {
-            if points.last().is_none_or(|l| l.distance(b) > 1.0 / self.view.1) {
+            if points.last().is_none_or(|l| l.distance(b) > 1.0 / self.look.view.1) {
                 points.push(b);
             }
         } else {
@@ -1414,13 +1402,13 @@ impl Editor {
     fn end_drag(&mut self, p: Pos2) {
         let live = self.live.take();
         if self.tool == Tool::Select {
-            self.end_select_drag(3.0 / self.view.1);
+            self.end_select_drag(3.0 / self.look.view.1);
         } else if let Some(a) = self.drag_start.take() {
             let b = self.to_img(p);
             if self.tool.changes() {
                 self.raster_op(self.tool, a, b);
             } else if let Some(shape) = live {
-                if a.distance(b) > 3.0 || shape.can().drawn == Drawn::Freely {
+                if a.distance(b) > self.slip() || shape.can().drawn == Drawn::Freely {
                     self.commit(shape);
                 }
             }
@@ -1526,6 +1514,9 @@ impl Editor {
     }
 
     fn cursor(&self) -> Option<CursorStyle> {
+        if self.look.moving() {
+            return Some(CursorStyle::ClosedHand);
+        }
         if self.turning() {
             return None;
         }
@@ -1868,6 +1859,8 @@ impl Editor {
             .children(crate::sys::can_have(crate::sys::Depends::Pin).then(|| btn(crate::sys::Depends::Pin.name()).click(Self::say(cx, |e| Outcome::Pin(e.finish())))))
             .child(btn("Close").tip("Ctrl+W").click(Self::say(cx, |_| Outcome::Close)))
             .child(weak(format!("{} × {}", self.base.width(), self.base.height())))
+            // (As wide with every number, so nothing moves.)
+            .child(weak(self.look.percent()).id("shown-size").min_w(px(44.0)).tip(zoom::TIP))
             .children(sel)
     }
 
@@ -1944,11 +1937,11 @@ impl Editor {
             _ => return None,
         };
         let hidden = self.typing.is_none().then(|| gpui::ContentMask { bounds: gpui::Bounds::default() });
-        let size = (self.style.size * self.view.1).max(12.0);
+        let size = (self.style.size * self.look.view.1).max(12.0);
         let at = self.to_screen(*pos) + vec2(0.0, lift(window, t, size, (size * 1.3).round()));
         const HINT: &str = "Type, then Enter";
         let shown = if t.is_empty() { HINT } else { t };
-        let wide = ((shown.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.canvas.right() - at.x).max(40.0));
+        let wide = ((shown.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.look.canvas.right() - at.x).max(40.0));
         let change = Self::set(cx, |e, t| {
             if let Some(i) = e.ready_text() {
                 e.edit_text(i);
@@ -1959,7 +1952,7 @@ impl Editor {
         });
         let text = field(format!("editor-text-{}", self.typed), t.clone(), change).bare().focus(focus).width(wide).font_size(size).color(self.style.color).hint(HINT);
         // (The hint is read on it. Typed text shows as it will be, on the picture.)
-        let text = div().w(px(wide)).occlude().when(t.is_empty(), |d| d.bg(pal().field)).child(text);
+        let text = Self::looks(div(), cx).w(px(wide)).occlude().when(t.is_empty(), |d| d.bg(pal().field)).child(text);
         // Put there by hand: laid out with the rest, it would go to the nearest whole point.
         let put = move |_, window: &mut Window, cx: &mut App| {
             let mut text = text.into_any_element();
@@ -1970,12 +1963,12 @@ impl Editor {
     }
 
     fn paint(&mut self, b: &mut Brush, canvas: Rect, over: bool) {
-        let before = self.view;
+        let before = self.look.view;
         // While the button is down the picture stays where it is, whatever happens around it.
         if self.press.is_none() {
             self.place(canvas, b.window.scale_factor());
         }
-        if self.view != before {
+        if self.look.view != before {
             // The picture moved: the typed text and the cursor follow.
             b.window.request_animation_frame();
         }
@@ -1986,13 +1979,13 @@ impl Editor {
         b.clip(canvas, |b| self.paint_inside(b));
     }
 
-    fn paint_inside(&self, b: &mut Brush) {
-        let accent = pal().accent;
-        let (img_rect, scale) = self.view;
-        let to_screen = |p: Pos2| self.to_screen(p);
-        if let Some((_, pic)) = &self.tex {
-            b.pic(img_rect, pic, 0.0);
+    fn paint_inside(&mut self, b: &mut Brush) {
+        if let Some((base, pic)) = &self.tex {
+            self.look.paint(b, base, pic);
         }
+        let accent = pal().accent;
+        let (img_rect, scale) = self.look.view;
+        let to_screen = |p: Pos2| self.to_screen(p);
         // Behind what's drawn, so the edges that meet on a line stay in sight.
         self.paint_guides(b);
         let draw = |b: &mut Brush| {
@@ -2007,7 +2000,7 @@ impl Editor {
         }
         // Area tools show the area being chosen.
         if let (true, Some(a), Some(p)) = (self.tool.changes(), self.drag_start, self.pointer) {
-            let r = Rect::from_two_pos(to_screen(a), to_screen(self.to_img(p)));
+            let r = screen_rect(self.pixels(self.tool, a, self.to_img(p)), &to_screen);
             b.edge(r.expand(1.5), 0.0, 1.5, Color32::WHITE);
             b.edge(r.expand(2.5), 0.0, 1.0, Color32::BLACK);
         }
@@ -2021,7 +2014,7 @@ impl Editor {
             }
         }
         for s in self.selected.iter().filter(|i| self.editing != Some(**i)).filter_map(|&i| self.shapes.get(i)) {
-            b.dashed(&outline(s), true, 1.5, 5.0, 3.0, accent);
+            b.dashed_in(self.look.canvas, &outline(s), 1.5, 5.0, 3.0, accent);
         }
         if !matches!(self.sel_drag, Some(SelDrag::Move { .. })) {
             let frame_angle = self.sel_frame().map(|f| f.1).unwrap_or(0.0);
@@ -2169,7 +2162,7 @@ impl Editor {
         });
         let canvas = popup("editor-menu", pad("editor-canvas", paint, touch).cursor(self.cursor().unwrap_or_default()), move |_, cx| ed.update(cx, |e, cx| e.context_menu(cx))).right_click().full();
         let text = self.focuses(cx).1;
-        div().relative().flex().flex_1().min_h_0().w_full().overflow_hidden().child(canvas).children(self.typing_box(&text, window, cx))
+        Self::looks(div(), cx).relative().flex().flex_1().min_h_0().w_full().overflow_hidden().child(canvas).children(self.typing_box(&text, window, cx))
     }
 }
 
@@ -2311,7 +2304,7 @@ mod tests {
         e.paste(None);
         assert_eq!(e.shapes.last().unwrap().bounds().center(), part.center());
         *clip() = vec![r(Pos2::new(130.0, 90.0), Pos2::new(140.0, 100.0))];
-        for at in [Pos2::new(151.0, 111.0), part.center(), Pos2::new(151.0, 111.0)] {
+        for at in [Pos2::new(151.0, 111.0), part.center(), part.center() + vec2(16.0, 16.0)] {
             e.paste(None);
             assert_eq!(e.shapes.last().unwrap().bounds().center(), at);
         }

@@ -1425,6 +1425,11 @@ impl Pic {
         Pic { size: [size.width.0 as u32, size.height.0 as u32], levels: vec![picture] }
     }
 
+    /// The size of its largest copy, against its own: less than 1 for one that is too large to be drawn.
+    pub fn finest(&self) -> f32 {
+        self.levels[0].size(0).width.0 as f32 / self.size[0] as f32
+    }
+
     /// The copy for this many screen pixels across: the smallest that isn't smaller.
     pub fn at(&self, wide: f32) -> Arc<RenderImage> {
         self.levels.iter().rev().find(|l| l.size(0).width.0 as f32 >= wide - 0.5).unwrap_or(&self.levels[0]).clone()
@@ -1636,6 +1641,19 @@ impl Brush<'_> {
 
     pub fn dashed(&mut self, pts: &[Pos2], closed: bool, w: f32, dash: f32, gap: f32, c: Color32) {
         self.built(PathBuilder::stroke(px(w)).dash_array(&[px(dash), px(gap)]), pts, closed, c);
+    }
+
+    /// The same around `pts`, only in `r`: a line far out of it would have thousands of dashes.
+    pub fn dashed_in(&mut self, r: Rect, pts: &[Pos2], w: f32, dash: f32, gap: f32, c: Color32) {
+        let near = r.expand(dash + gap);
+        if pts.iter().all(|p| near.contains(*p)) {
+            return self.dashed(pts, true, w, dash, gap, c);
+        }
+        for (i, p) in pts.iter().enumerate() {
+            if let Some(part) = near.part_of([*p, pts[(i + 1) % pts.len()]]) {
+                self.dashed(&part, false, w, dash, gap, c);
+            }
+        }
     }
 
     pub fn poly(&mut self, pts: &[Pos2], c: Color32) {

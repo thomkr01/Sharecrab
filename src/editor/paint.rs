@@ -14,6 +14,9 @@ pub struct Screen<'a, 'b> {
     pub scale: f32,
 }
 
+/// From this size on, text on the screen is drawn from its outlines.
+const LARGE: f32 = 160.0;
+
 impl Screen<'_, '_> {
     fn at(&self, p: Pos2) -> Pos2 {
         self.origin + p.to_vec2() * self.scale
@@ -36,9 +39,11 @@ impl Surface for Screen<'_, '_> {
     }
 
     fn oval(&mut self, r: Rect, angle: f32, ink: Ink, color: Color32) {
-        let points: Vec<Pos2> = (0..72)
+        // (So many that no corner shows, however large it is.)
+        let many = (8.0 * (r.width().max(r.height()) / 2.0 * self.scale).sqrt()).clamp(72.0, 1000.0) as usize;
+        let points: Vec<Pos2> = (0..many)
             .map(|i| {
-                let t = Vec2::angled(i as f32 / 72.0 * std::f32::consts::TAU);
+                let t = Vec2::angled(i as f32 / many as f32 * std::f32::consts::TAU);
                 self.at(r.center() + rot(vec2(t.x * r.width() / 2.0, t.y * r.height() / 2.0), angle))
             })
             .collect();
@@ -63,12 +68,13 @@ impl Surface for Screen<'_, '_> {
 
     fn text(&mut self, pos: Pos2, text: &str, size: f32, angle: f32, color: Color32) {
         let px = size * self.scale;
-        if angle == 0.0 {
+        // (Larger letters would each be kept as a picture.)
+        if angle == 0.0 && px <= LARGE {
             let at = self.at(pos) + vec2(0.0, lift(self.b.window, text, px, px * 1.2));
             self.b.text(at, At::LeftTop, text, px, color);
             return;
         }
-        // Turned about the middle of its letters, as it's saved: their outlines, filled.
+        // As it's saved, turned about the middle of its letters: their outlines, filled.
         let Some(font) = label_font() else { return };
         let l = layout_text(&font, text, size);
         let c = l.ink.translate(pos.to_vec2()).center();

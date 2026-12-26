@@ -206,6 +206,7 @@ mod viewer;
 mod waves;
 mod webcam;
 mod working;
+mod zoom;
 
 use crate::locks::Mutex;
 use std::path::PathBuf;
