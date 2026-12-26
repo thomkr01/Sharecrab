@@ -343,7 +343,7 @@ impl App {
             .children((whole && g.kind != Kind::Layered).then(|| slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v)))
             .children(whole.then(|| slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v)));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);
-        let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &crate::sys::files::kinds(&["json"])).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
+        let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &crate::sys::files::kinds(&["json"])).pick_file().map(|f| read_file(&f, "glass")), |app, f, cx| app.open_glass(f, cx)));
         let share = App::on(cx, |app, _, cx| write_file(cx, "glass", &own_file(&app.shared.settings())));
         col()
             .gap(px(SPACE_XL))
@@ -363,8 +363,8 @@ impl App {
     }
 
     /// A glass file becomes the own glass, when it can be read.
-    fn open_glass(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        match read_file(path, "glass").and_then(|f| Glass::of_file(&f).map(|g| (file_name(&f), g)).ok_or_else(|| "It has no glass in it.".to_string())) {
+    fn open_glass(&mut self, file: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
+        match file.and_then(|f| Glass::of_file(&f).map(|g| (file_name(&f), g)).ok_or_else(|| "It has no glass in it.".to_string())) {
             // (By another name when that is kept already: it isn't to take its place.)
             Ok((name, g)) => self.replace_own(cx, |s| (s.glass_kind, s.own_glass) = (OWN.into(), g.to_file(&new_name(&s.saved_glasses, &name)).to_string())),
             Err(e) => self.toast(format!("Couldn't open the glass file. {e}"), true),

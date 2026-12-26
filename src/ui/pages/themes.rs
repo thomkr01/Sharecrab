@@ -58,7 +58,7 @@ pub(super) fn keep_file(list: &mut Vec<String>, file: &serde_json::Value) -> boo
     true
 }
 
-/// Read a theme or glass file that somebody made.
+/// Read a theme or glass file that somebody made. (Not on the window's thread: it can lie on a drive that sleeps.)
 pub(super) fn read_file(path: &std::path::Path, what: &str) -> Result<serde_json::Value, String> {
     use std::io::Read;
     let mut text = String::new();
@@ -493,7 +493,7 @@ pub(super) fn theme_preview(c: Palette) -> Div {
 
 /// Open, save and the guide for theme files.
 pub(super) fn theme_files(cx: &Context<App>) -> Div {
-    let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &crate::sys::files::kinds(&["json"])).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
+    let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &crate::sys::files::kinds(&["json"])).pick_file().map(|f| read_file(&f, "theme")), |app, f, cx| app.open_theme(f, cx)));
     let save = App::on(cx, |app, _, cx| {
         let Some(theme) = app.theme_draft.as_ref().map(|d| &d.theme) else { return };
         write_file(cx, "theme", &theme.to_file(&theme.name));
@@ -584,8 +584,8 @@ impl App {
     }
 
     /// A theme file becomes the custom theme, when it can be read.
-    pub(super) fn open_theme(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let theme = read_file(path, "theme").and_then(|f| Theme::parse(&f, true));
+    pub(super) fn open_theme(&mut self, file: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
+        let theme = file.and_then(|f| Theme::parse(&f, true));
         match theme {
             Ok(theme) => {
                 let file = theme.to_file(&theme.name);
