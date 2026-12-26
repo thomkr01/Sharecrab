@@ -180,7 +180,7 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
             }
         };
         // (No try: a drive that is full now can have room at the next start.)
-        if let Err(why) = about.gif.as_ref().map_or(Ok(()), |gif| has_room(&about, gif)) {
+        if let Err(why) = has_room(&about) {
             crate::applog::line(&format!("A recording that broke off waits for the next start: {why}"));
             note.stays();
             continue;
@@ -231,11 +231,23 @@ pub fn needed() -> Option<Vec<PathBuf>> {
     Some(needed)
 }
 
-/// Room for a GIF, and for its pictures, which are read into another such file.
-fn has_room(about: &About, gif: &Gif) -> Result<(), String> {
-    let (kept, folder) = (Path::new(&gif.kept), Path::new(&about.path).parent().ok_or("it has no folder")?);
+/// Room to finish it.
+fn has_room(about: &About) -> Result<(), String> {
+    let film = Path::new(&about.path);
+    let folder = film.parent().ok_or("it has no folder")?;
+    let Some(gif) = &about.gif else {
+        // (A WebM is copied, an MP4 only gets its index.)
+        let long = film.metadata().map_or(0, |m| m.len());
+        return savefile::has_room(folder, if film.extension().is_some_and(|e| e == "webm") { long } else { (long / 100).max(1 << 20) });
+    };
+    // For a GIF, and for its pictures, which are read into another such file.
+    let kept = Path::new(&gif.kept);
     let bytes = kept.metadata().map_or(0, |m| m.len());
-    savefile::has_room(&crate::os::files::working_folder(), bytes)?;
+    let working = crate::os::files::working_folder();
+    if crate::os::files::one_drive(&working, folder) {
+        return savefile::has_room(folder, bytes + gifrec::needs(bytes));
+    }
+    savefile::has_room(&working, bytes)?;
     savefile::has_room(folder, gifrec::needs(bytes))
 }
 
@@ -303,7 +315,6 @@ fn webm(film: &Path) -> Result<(), String> {
         return Ok(());
     }
     let made = savefile::half_name(film);
-    savefile::has_room(film.parent().ok_or("it has no folder")?, film.metadata().map_err(|e| e.to_string())?.len())?;
     let done = matroska::copy(film, &made, 0., 0.).and_then(|_| {
         if pictures(&made) != has || crate::mkvcues::lacks_index(&made) {
             return Err("the finished file isn't whole".into());
@@ -348,6 +359,39 @@ mod tests {
         called_off();
         assert_eq!(tried(), TRIES);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A full drive is no try, for a video as for a GIF.
+    #[test]
+    fn a_video_waits_for_room() {
+        let dir = own_folder("full");
+        let film = dir.join("film").with_extension(crate::movie::RECORDED);
+        std::fs::write(&film, b"half a film").unwrap();
+        std::fs::write(dir.join("drive is full"), b"").unwrap();
+        let runs = note_in(&folder(), &About { path: film.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+        let note = runs.path.clone();
+        // (The program is gone: its note stays, and nobody holds it.)
+        std::mem::ManuallyDrop::new(runs).file = None;
+        finish_all(|_, _| {});
+        let tried = std::fs::read(&note).ok().and_then(|t| serde_json::from_slice::<About>(&t).ok()).map(|a| a.tried);
+        let _ = std::fs::remove_file(&note);
+        std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(tried, Some(0));
+    }
+
+    /// The pictures are read into a second file, and the GIF comes beside it: one drive needs room for both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gif_asks_for_room_for_both() {
+        let dir = crate::os::files::working_folder().join(format!("sharecrab-both-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("pictures.tmp");
+        // (Room for the pictures, and for the GIF, but not for both.)
+        File::create(&kept).unwrap().set_len(savefile::room(&dir).unwrap() / 4 * 3).unwrap();
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+        let room = has_room(&About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() });
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(room.is_err());
     }
 
     /// Records at the speed of the clock until it's ended from outside.
