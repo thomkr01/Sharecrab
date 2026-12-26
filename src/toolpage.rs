@@ -285,7 +285,7 @@ impl ToolPage {
 
     /// The gallery comes up in place of the page.
     pub fn pick(&mut self) {
-        self.picking = Some(Picking { tool: self.tool, filter: String::new(), chosen: Vec::new() });
+        self.picking = Some(Picking { tool: self.tool, filter: String::new(), chosen: Vec::new(), shown: None });
     }
 
     /// Whether a tool works now, also one that isn't shown.

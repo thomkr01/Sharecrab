@@ -114,7 +114,7 @@ pub struct App {
     /// So many pictures are read, of so many.
     read: (usize, usize),
     /// The files of `items` that are gone, as last looked at (`look_for_files`).
-    gone: std::collections::HashSet<String>,
+    gone: std::rc::Rc<std::collections::HashSet<String>>,
     /// What `gone` was looked up for: how many items, and the newest.
     looked: (usize, Option<u64>),
     pub(crate) thumbs: Thumbs,

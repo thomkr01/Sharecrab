@@ -556,12 +556,12 @@ impl App {
         cx.spawn(async move |this, cx| {
             let Some(gone) = job.await else { return };
             let _ = this.update(cx, |app: &mut App, cx| {
-                if app.gone != gone {
+                if *app.gone != gone {
                     // Those that are back get their small pictures now.
                     for back in app.gone.difference(&gone) {
                         app.thumbs.forget(back, cx);
                     }
-                    app.gone = gone;
+                    app.gone = gone.into();
                     cx.notify();
                 }
             });

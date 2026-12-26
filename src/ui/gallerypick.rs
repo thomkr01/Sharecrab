@@ -3,6 +3,7 @@
 
 use super::*;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// The picker while it's open.
 pub struct Picking {
@@ -11,6 +12,28 @@ pub struct Picking {
     pub filter: String,
     /// Picked with Ctrl+click so far.
     pub chosen: Vec<PathBuf>,
+    pub shown: Option<Shown>,
+}
+
+/// What the tool can take, and what that was made from: with many captures it takes too long for each draw.
+pub struct Shown {
+    found: Rc<Vec<usize>>,
+    gone: Rc<HashSet<String>>,
+    choices: Rc<Vec<usize>>,
+}
+
+impl Shown {
+    /// `found` is a new one after each change of the history or the search, and `gone` after each look at the files.
+    fn follow(this: &mut Option<Shown>, found: Rc<Vec<usize>>, gone: &Rc<HashSet<String>>, items: &[Item], takes: &[&str]) -> Rc<Vec<usize>> {
+        match this {
+            Some(s) if Rc::ptr_eq(&s.found, &found) && Rc::ptr_eq(&s.gone, gone) => s.choices.clone(),
+            _ => {
+                let choices = Rc::new(choices(&found, items, takes, gone));
+                *this = Some(Shown { found, gone: gone.clone(), choices: choices.clone() });
+                choices
+            }
+        }
+    }
 }
 
 /// The gallery's items that can be taken, in the order the search gave them, each file once.
@@ -63,7 +86,12 @@ impl App {
         let tool = self.tool_page.tool;
         let (filter, chosen) = self.tool_page.picking.as_ref().map(|k| (k.filter.clone(), k.chosen.clone())).unwrap_or_default();
         let found = self.found_for(&filter, cx);
-        let found = std::rc::Rc::new(choices(&found, &self.items, tool.takes(), &self.gone));
+        // (For another tool there is another `Picking`.)
+        let mut shown = self.tool_page.picking.as_mut().and_then(|k| k.shown.take());
+        let found = Shown::follow(&mut shown, found, &self.gone, &self.items, tool.takes());
+        if let Some(k) = &mut self.tool_page.picking {
+            k.shown = shown;
+        }
         self.thumbs.sharp = s.sharp_gallery;
         let one = tool.one_file();
         let cancel = App::on(cx, |app, _, _| app.tool_page.picking = None);
@@ -129,6 +157,19 @@ mod tests {
         assert_eq!(choices(&found, &items, &["mp4", "webm"], &gone), [4, 2]);
         assert_eq!(choices(&found, &items, &[], &gone), [4, 2, 1]);
         assert_eq!(choices(&[9], &items, &[], &gone), [0usize; 0]);
+    }
+
+    #[test]
+    fn made_again_when_something_changed() {
+        let items = [item(1, "/a.mp4"), item(2, "/b.png"), item(3, "/c.mp4")];
+        let (all, none) = (Rc::new(vec![0, 1, 2]), Rc::new(HashSet::new()));
+        let mut shown = None;
+        let first = Shown::follow(&mut shown, all.clone(), &none, &items, &["mp4"]);
+        assert_eq!(*first, [0, 2]);
+        assert!(Rc::ptr_eq(&first, &Shown::follow(&mut shown, all.clone(), &none, &items, &["mp4"])));
+        let gone = Rc::new(HashSet::from(["/a.mp4".to_string()]));
+        assert_eq!(*Shown::follow(&mut shown, all, &gone, &items, &["mp4"]), [2]);
+        assert_eq!(*Shown::follow(&mut shown, Rc::new(vec![0]), &none, &items, &["mp4"]), [0]);
     }
 
     #[test]
