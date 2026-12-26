@@ -35,7 +35,10 @@ impl App {
 
     fn write_settings(&mut self) {
         self.unwritten = None;
-        self.shared.settings().save();
+        // (Under the lock: replay can go off by itself, and an older copy would switch it on again in the file.)
+        if let Ok(now) = self.shared.settings.lock() {
+            now.save();
+        }
     }
 }
 

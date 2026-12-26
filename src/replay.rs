@@ -359,6 +359,8 @@ pub trait Eyes {
     fn press(&self, shelf: &Arc<Mutex<Shelf>>, fps: u32, kbps: u32) -> Result<Press, String>;
     /// The next picture is drawn whole: the last ones are gone.
     fn forget(&mut self) {}
+    /// The PC is locked, and nothing is read. Now and then.
+    fn look_away(&mut self) {}
     /// Now and then: is a game in front?
     fn look_around(&mut self) {}
     /// Nothing more can come from it.
@@ -448,9 +450,10 @@ impl Replay {
         open(&self.own.state).clone()
     }
 
-    /// It ends by itself, without anybody waiting for it.
+    /// It ends by itself, without anybody waiting for it, and nobody has to answer for it any more.
     fn leave(&self) {
         self.own.stop.store(true, Ordering::SeqCst);
+        own::take_back(&self.own.stop);
     }
 
     fn ended(&self) -> bool {
@@ -461,10 +464,6 @@ impl Replay {
     fn end(&mut self, until: Instant) {
         self.leave();
         let Some(t) = self.thread.take() else { return };
-        // (One that has ended asks nothing. The question can be another film's.)
-        if !t.is_finished() && self.state() != State::On {
-            own::take_back();
-        }
         while !t.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -624,6 +623,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
             }
             eyes.fault()?;
             if locked {
+                eyes.look_away();
                 tried = turn;
             } else if eyes.reopen() {
                 // (That can wait for the person. The PC didn't sleep.)

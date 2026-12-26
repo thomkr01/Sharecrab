@@ -191,6 +191,7 @@ const RULES: &[Rule] = &[
             ("sys/windows/native.rs", 4, "the area taken last, where the toolbar is, the file type of the video editor, and the keys over administrator programs"),
             ("tasks.rs", 1, "`Shared::settings` itself: gives a copy"),
             ("ui.rs", 1, "`App::edit` itself"),
+            ("ui/keeping.rs", 1, "writes them to their file"),
             ("ui/setup.rs", 3, "pictures of the pages for tests, and the switch that a fault left behind"),
             ("ui/updating.rs", 2, "which update was installed"),
         ],

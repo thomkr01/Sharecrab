@@ -981,7 +981,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         for line in group {
             let id = match line.does {
                 traymenu::Does::Action(a) => 1000 + number_of(a),
-                traymenu::Does::Replay => REPLAY_ITEM,
+                traymenu::Does::Replay(_) => REPLAY_ITEM,
                 traymenu::Does::Exit => 2000,
             };
             let keys = line.keys.map(|k| format!("\t{k}")).unwrap_or_default();
@@ -1018,7 +1018,7 @@ unsafe fn tray_menu(hwnd: HWND) {
             s.send(Event::Exit { ask: true });
         }
     } else if cmd as usize == REPLAY_ITEM {
-        switch_replay();
+        switch_replay(!now.replay);
     } else if cmd >= 1000 {
         if let Some(a) = action_of(cmd as usize - 1000) {
             act(a, false);
@@ -2093,9 +2093,9 @@ fn show_replay(keeps: bool, tip: String) {
 }
 
 /// The tray menu's switch.
-unsafe fn switch_replay() {
+unsafe fn switch_replay(on: bool) {
     let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) else { return };
-    crate::replay::films::switch(&shared, hotkey_free);
+    crate::replay::films::switch(&shared, on, hotkey_free);
     look_after_replay(true);
     reload_hotkeys();
 }

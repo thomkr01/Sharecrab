@@ -53,7 +53,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Sharecrab ends: what is still going on is called off.
 static LEAVING: AtomicBool = AtomicBool::new(false);
 static IN_TRAY: AtomicBool = AtomicBool::new(false);
-static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+pub(super) static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -428,7 +428,7 @@ pub fn spawn(shared: Arc<Shared>) {
             // (Such as a recording that began or ended.)
             super::leaving::settle();
         }
-        replay::finish();
+        replay::finish(&shared);
         recording::finish(&shared);
         drop(icon);
         // Where the toolbar was, for next time.
@@ -636,9 +636,9 @@ fn chosen(does: traymenu::Does) {
                 shared.send(Event::Exit { ask: true });
             }
         }
-        traymenu::Does::Replay => {
+        traymenu::Does::Replay(on) => {
             if let Some(shared) = SHARED.get() {
-                crate::replay::films::switch(shared, hotkey_free);
+                crate::replay::films::switch(shared, on, hotkey_free);
                 replay::renew(shared);
                 renew_tray();
                 reload_hotkeys();

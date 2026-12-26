@@ -6,9 +6,10 @@ use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock, PoisonError,
+        Mutex, OnceLock, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -137,12 +138,22 @@ fn asking<T>(
 ) -> Result<T> {
     // One question at a time: who comes second uses the answer to the first.
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = loop {
+        match ONE.try_lock() {
+            Ok(one) => break one,
+            Err(TryLockError::Poisoned(one)) => break one.into_inner(),
+            // (The other question can stay open for long.)
+            Err(TryLockError::WouldBlock) => {
+                ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
     let (question, taken_back) = async_channel::bounded::<()>(1);
     {
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
         ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
-        open.push(question);
+        open.push((of(called_off), question));
     }
     // Nothing is ever sent: it ends when the other side is dropped.
     let taken_back = async || {
@@ -170,16 +181,22 @@ fn asking<T>(
         bail!(NoPicture::Refused)
     });
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    open.retain(|open| !open.is_closed());
+    open.retain(|(_, open)| !open.is_closed());
     answer
 }
 
-/// The questions that the person has not answered yet.
-static OPEN: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
+/// The questions that the person has not answered yet, and whose they are.
+static OPEN: Mutex<Vec<(usize, async_channel::Sender<()>)>> = Mutex::new(Vec::new());
 
-/// Takes back the questions that are open now, as if the person had said no.
-pub fn take_back() {
-    OPEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
+/// Whose question it is: each asks with a `called_off` of its own, which stays where it is meanwhile.
+fn of(called_off: &AtomicBool) -> usize {
+    std::ptr::from_ref(called_off).addr()
+}
+
+/// Takes back the question that was asked with this `called_off`, as if the person had said no.
+pub fn take_back(called_off: &AtomicBool) {
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    open.retain(|(whose, _)| *whose != of(called_off));
 }
 
 async fn ask(
@@ -280,4 +297,25 @@ fn answer_file(names: &str) -> Option<PathBuf> {
 fn remember(file: &Path, answer: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(file.parent().unwrap_or(file))?;
     std::fs::write(file, answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window chooser of a recording stays open when a film of replay ends.
+    #[test]
+    fn only_the_own_question_is_taken_back() {
+        let (replay, recording) = (AtomicBool::new(false), AtomicBool::new(false));
+        let ask = |called_off: &AtomicBool| {
+            let (question, taken_back) = async_channel::bounded(1);
+            OPEN.lock().unwrap().push((of(called_off), question));
+            taken_back
+        };
+        let (first, second) = (ask(&replay), ask(&recording));
+        take_back(&replay);
+        assert_eq!((first.is_closed(), second.is_closed()), (true, false));
+        take_back(&recording);
+        assert!(second.is_closed());
+    }
 }

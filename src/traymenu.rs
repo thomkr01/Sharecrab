@@ -7,8 +7,8 @@ use crate::settings::{Action, Hotkey};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Does {
     Action(Action),
-    /// Switches replay on or off.
-    Replay,
+    /// Switches replay on (true) or off: the other way than the line shows, whatever it is by then.
+    Replay(bool),
     /// Ends Sharecrab, also while a capture is busy.
     Exit,
 }
@@ -60,7 +60,7 @@ pub fn lines(now: Now, hotkeys: &[Hotkey], offers: impl Fn(Action) -> bool) -> V
         vec![line(Action::RecordVideo, "Screen recording"), line(Action::RecordGif, "Screen recording (GIF)")]
     };
     let replay = if now.listens { "Replay on, microphone listening" } else { "Replay" };
-    record.push(offers(Action::SaveReplay).then_some(Line { text: replay, keys: None, on: Some(now.replay), does: Does::Replay }));
+    record.push(offers(Action::SaveReplay).then_some(Line { text: replay, keys: None, on: Some(now.replay), does: Does::Replay(!now.replay) }));
     let rest = vec![
         line(Action::UploadClipboard, "Upload from clipboard"),
         line(Action::OpenScreenshotsFolder, "Screenshots folder"),

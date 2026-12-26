@@ -48,12 +48,31 @@ pub trait Film: Send {
     /// `None` if the pointer is not on this screen, or if the desktop does not tell.
     fn pointer(&self) -> Option<((i32, i32), bool)>;
 
+    /// Since when the desktop sends nothing any more, also if the film ended before for another reason.
+    /// It can go on after a moment, and then this is `None` again. That is always so where nobody else
+    /// can end a film.
+    fn stopped(&self) -> Option<Instant> {
+        None
+    }
+
     /// How large the desktop draws in these pictures, for what is laid over them: 2 where all is
     /// twice as large. 1 if the desktop does not tell.
     fn scale(&self) -> f64 {
         1.
     }
 }
+
+/// The sharing ended before the first picture came. See [`Film::stopped`].
+#[derive(Debug)]
+pub struct Stopped(pub Instant);
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the screen is no longer shared")
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 /// What a film does with the mouse pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,13 +117,19 @@ pub fn is_asked_for() -> bool {
     *ASKED_FOR.get_or_init(|| session() == Some(Session::Wayland) && !copy::can())
 }
 
-/// Closes the desktop's question about a film. Set its `called_off` first.
-pub fn take_back() {
-    super::cast::take_back();
+/// Closes the desktop's question about the film with this `called_off`. Set that first.
+pub fn take_back(called_off: &AtomicBool) {
+    super::cast::take_back(called_off);
+}
+
+/// When the desktop's own program for sharing last ended, which ends all films. Known from the first
+/// call on.
+pub fn sharing_fell_over() -> Option<Instant> {
+    super::portal::fell_over()
 }
 
 /// Films these screens, in this order. The first picture can take a moment. Once it is `called_off`,
-/// the person is not asked any more, and it fails.
+/// the person is not asked any more, and it fails. The error is [`Stopped`] if the sharing ended at once.
 pub fn open(
     screens: &[Screen],
     pointer: Pointer,

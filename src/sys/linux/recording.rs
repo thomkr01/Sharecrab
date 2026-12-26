@@ -14,7 +14,7 @@ use crate::record::{self, Recording};
 use crate::action::Filmed;
 use crate::settings::Settings;
 use crate::tasks::{Event, Shared};
-use sharecrab_linux::film::{self as films, Pointer};
+use sharecrab_linux::film::{self as films, Pointer, Stopped};
 use sharecrab_linux::{around, Seen};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
@@ -291,6 +291,8 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
             let game = now().game;
             record::start(shared, area, gif, game, info)
         },
+        // (That too.)
+        Err(e) if e.is::<Stopped>() => Err(String::new()),
         Err(e) => {
             native::unread(&e);
             native::say_unread(shared);
@@ -412,13 +414,24 @@ pub fn abort(shared: &Arc<Shared>) {
 
 /// Ends the recording with `how`. One that is counting down is called off.
 fn end(shared: &Arc<Shared>, how: fn(Arc<Shared>, Recording) -> JoinHandle<()>) {
-    let (pending, starting, recording) = {
+    let (pending, starting, ends) = {
         let mut now = now();
         let starting = now.starting && !CALLED_OFF.swap(true, Ordering::SeqCst);
-        (now.pending.take(), starting, now.recording.take())
+        let (pending, recording) = (now.pending.take(), now.recording.take());
+        let ends = pending.is_some() || recording.is_some();
+        if ends {
+            RECORDING.store(false, Ordering::SeqCst);
+            now.tip.clear();
+        }
+        if let Some(rec) = recording {
+            // (In one step: it is `busy` until it is saved, or replay would begin before that.)
+            now.finishing.retain(|j| !j.is_finished());
+            now.finishing.push(how(shared.clone(), rec));
+        }
+        (pending, starting, ends)
     };
     if starting {
-        films::take_back();
+        films::take_back(&CALLED_OFF);
     }
     if pending.is_some() {
         // (That of a chosen window is open already.)
@@ -428,14 +441,8 @@ fn end(shared: &Arc<Shared>, how: fn(Arc<Shared>, Recording) -> JoinHandle<()>) 
         shared.send(Event::Recording(false));
         shared.send(Event::Status("The recording was called off before it started.".into()));
     }
-    if pending.is_some() || recording.is_some() {
-        over();
-    }
-    if let Some(rec) = recording {
-        let job = how(shared.clone(), rec);
-        let mut now = now();
-        now.finishing.retain(|j| !j.is_finished());
-        now.finishing.push(job);
+    if ends {
+        native::renew_tray();
     }
 }
 

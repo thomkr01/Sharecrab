@@ -41,7 +41,7 @@ use pipewire::{
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Film, Memory, Order, Pointer, Reads, window::Changing, x11};
+use super::{Film, Memory, Order, Pointer, Reads, Stopped, window::Changing, x11};
 use crate::{
     NoPicture, Picture, Place, Screen,
     system::{cast, pixels, wayland},
@@ -72,16 +72,31 @@ pub fn films(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> R
     let (shown, running) = start(screens, mode, called_off)?;
     let end = Instant::now() + LONGEST_WAIT;
     for shown in &shown {
-        shown.wait(end)?;
+        shown.wait(end).map_err(|error| match shown.stopped() {
+            Some(at) => Stopped(at).into(),
+            None => error,
+        })?;
     }
     // A sharing of its own, as a desktop that tells the pointer beside the pictures sends fewer of them.
     // The film goes on without it.
     let place = || {
+        // (Nothing is shared anew when that has just been ended.)
+        if shown.iter().any(|shown| shown.stopped().is_some()) {
+            return None;
+        }
         start(screens, CursorMode::METADATA, called_off)
             .inspect_err(|error| log::warn!("no place of the pointer: {error:#}"))
             .ok()
     };
     let pointing = pointer.told.then(place).flatten();
+    // (Also when it is called off: the person's word comes first.)
+    for shown in &shown {
+        // (GNOME lets the first sharing rest for a moment when the second one begins.)
+        while let Some(at) = shown.stopped() {
+            ensure!(shown.state().stopped.is_none(), Stopped(at));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
     ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
     let films = shown.into_iter().enumerate().map(|(index, shown)| {
         Ok(Cast {
@@ -368,6 +383,10 @@ impl Film for Cast {
         Some(((here(at.0), here(at.1)), false))
     }
 
+    fn stopped(&self) -> Option<Instant> {
+        self.shown.stopped()
+    }
+
     fn scale(&self) -> f64 {
         self.scale
     }
@@ -414,6 +433,8 @@ struct State {
     look: Option<Look>,
     /// Since when the desktop sends nothing, if the film may go on.
     rests: Option<Instant>,
+    /// Since when it is no longer shared. The film can have ended before, for another reason.
+    stopped: Option<Instant>,
     ended: Option<String>,
 }
 
@@ -450,6 +471,21 @@ impl Shown {
         self.tell();
     }
 
+    fn stopped(&self) -> Option<Instant> {
+        let state = self.state();
+        state.stopped.or(state.rests)
+    }
+
+    /// The desktop ended the sharing.
+    fn stop(&self, why: &anyhow::Error) {
+        let mut state = self.state();
+        // (It can have rested first.)
+        let since = state.rests.unwrap_or_else(Instant::now);
+        state.stopped.get_or_insert(since);
+        drop(state);
+        self.end(why);
+    }
+
     /// Ends a film that rests for too long.
     fn end_rested(&self) {
         let rested = self
@@ -457,7 +493,7 @@ impl Shown {
             .rests
             .is_some_and(|since| since.elapsed() >= LONGEST_REST);
         if rested {
-            self.end(&anyhow!(NOT_SHARED));
+            self.stop(&anyhow!(NOT_SHARED));
         }
     }
 
@@ -779,13 +815,13 @@ fn listen(
         .state_changed({
             let shown = shown.clone();
             move |_, _, before, state| match state {
-                StreamState::Error(error) => shown.end(&anyhow!(error)),
+                StreamState::Error(error) => shown.stop(&anyhow!(error)),
                 StreamState::Streaming => shown.state().rests = None,
                 StreamState::Paused if can_rest && before == StreamState::Streaming => {
                     shown.state().rests = Some(Instant::now());
                 }
                 // The person or the desktop stopped the sharing.
-                _ if before == StreamState::Streaming => shown.end(&anyhow!(NOT_SHARED)),
+                _ if matches!(before, StreamState::Streaming | StreamState::Paused) => shown.stop(&anyhow!(NOT_SHARED)),
                 _ => {}
             }
         })

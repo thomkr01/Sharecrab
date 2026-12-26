@@ -68,7 +68,7 @@ pub fn note() -> &'static str {
 }
 
 /// (Windows asks nobody before a screen is read.)
-pub fn take_back() {}
+pub fn take_back(_: &AtomicBool) {}
 
 #[derive(Clone, Default)]
 pub struct Pc {

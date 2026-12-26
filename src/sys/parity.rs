@@ -49,6 +49,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("rec_native.rs", 51, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
     ("record.rs", 7, "light of HDR screens, and what is known about a window and a game"),
     ("replay.rs", 6, "light of HDR screens, and how each encoder keeps its parts"),
+    ("replay/films.rs", 1, "on Linux, the thread that looks after the films ends only when none is left"),
     ("settings.rs", 2, "which keys GNOME leaves free"),
     ("sharex_import.rs", 3, "ShareX is a program for Windows"),
     ("sound.rs", 1, "only the encoder on Linux waits longer for a late track"),

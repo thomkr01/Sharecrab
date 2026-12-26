@@ -80,10 +80,6 @@ impl<W: World> Films<W> {
         let gone: Vec<_> = self.films.extract_if(.., |f| f.seen.elapsed() > GONE).collect();
         for gone in gone {
             gone.replay.leave();
-            // Nobody has to answer for it any more. (While another film waits, the question can be that one's.)
-            if gone.replay.state() != State::On && self.films.iter().all(|f| f.replay.state() == State::On) {
-                own::take_back();
-            }
             self.leaving.push(gone.replay);
         }
         // Those that may come back stand behind the others.
@@ -131,12 +127,24 @@ impl<W: World> Films<W> {
     }
 }
 
-impl<W: World> Drop for Films<W> {
-    fn drop(&mut self) {
+impl<W: World> Films<W> {
+    /// Switches them all off. The person's word against all films, when it came just before.
+    pub fn finish(mut self) -> Option<String> {
+        self.end();
+        self.pc.over()
+    }
+
+    fn end(&mut self) {
         // All at once, so ending them takes no longer than one.
         self.films.iter().for_each(|f| f.replay.leave());
         let until = Instant::now() + PATIENCE;
         self.films.iter_mut().map(|f| &mut f.replay).chain(&mut self.leaving).for_each(|r| r.end(until));
+    }
+}
+
+impl<W: World> Drop for Films<W> {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -206,17 +214,11 @@ pub struct Host {
 }
 
 impl Host {
-    /// The person said no to the desktop: the setting goes off too, and they are told why.
+    /// See `off`.
     pub fn end_when_over(&mut self, shared: &Shared) {
         let Some(why) = self.on.as_ref().and_then(|(_, films)| films.over()) else { return };
         self.on = None;
-        if let Some(s) = shared.settings.lock().ok().map(|mut s| {
-            s.replay = false;
-            s.clone()
-        }) {
-            s.save();
-        }
-        shared.send(Event::Failed(why));
+        off(shared, why);
     }
 
     /// Start replay, stop it or start it anew, as the settings want it, but only when it `may` (never
@@ -230,7 +232,12 @@ impl Host {
         self.wanted = wanted.clone();
         let on = wanted.is_some();
         // (Another plan: what was kept goes first.)
-        self.on.take_if(|(plan, _)| !may || settled && wanted.as_ref() != Some(plan));
+        if let Some((_, films)) = self.on.take_if(|(plan, _)| !may || settled && wanted.as_ref() != Some(plan)) {
+            if let Some(why) = films.finish() {
+                off(shared, why);
+                return (false, String::new());
+            }
+        }
         if let (None, Some(plan)) = (&self.on, wanted.filter(|_| may)) {
             self.on = Some((plan, Films::new(own::Pc::default())));
         }
@@ -251,6 +258,12 @@ impl Host {
         self.on.take().map(|on| on.1)
     }
 
+    /// There are films, also when they only wait.
+    #[cfg(target_os = "linux")]
+    pub fn runs(&self) -> bool {
+        self.on.is_some()
+    }
+
     /// It hears the microphone now.
     pub fn listens(&self) -> bool {
         self.on.as_ref().is_some_and(|(plan, _)| plan.mic.is_some()) && crate::audio::microphone_open()
@@ -259,6 +272,16 @@ impl Host {
     pub fn saver(&self) -> Option<Savers> {
         self.on.as_ref().map(|(_, films)| films.saver())
     }
+}
+
+/// The person said no to the desktop: the setting goes off too, and they are told why.
+pub fn off(shared: &Shared, why: String) {
+    if let Ok(mut s) = shared.settings.lock() {
+        s.replay = false;
+        // (Under the lock: else an older copy could be written after it.)
+        s.save();
+    }
+    shared.send(Event::Failed(why));
 }
 
 /// What a recording tells when it ends replay.
@@ -277,15 +300,14 @@ pub fn save(shared: &Arc<Shared>, saver: Option<Savers>, front: fn() -> NameInfo
 }
 
 /// The tray menu's switch: only the setting. (`free`: see `Settings::set_replay`.)
-pub fn switch(shared: &Shared, free: fn(&Hotkey) -> bool) {
-    let s = {
+pub fn switch(shared: &Shared, on: bool, free: fn(&Hotkey) -> bool) {
+    let on = {
         let Ok(mut s) = shared.settings.lock() else { return };
-        let on = !s.replay;
         s.set_replay(on, free);
-        s.clone()
+        s.save();
+        s.replay
     };
-    s.save();
-    shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
+    shared.send(Event::Status(if on { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
 }
 
 /// What films in these states keep. `mic`: whether the wanted microphone is really open; None when none is

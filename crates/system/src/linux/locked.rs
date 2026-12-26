@@ -93,8 +93,9 @@ const ROOT: u32 = 0;
 const NOBODY: u32 = 65534;
 const UNKNOWN: u32 = u32::MAX;
 
-/// A desktop can show its lock a moment before it tells of it.
-const SHOWN_BEFORE: Duration = Duration::from_millis(500);
+/// A desktop can show its lock a moment before it tells of it. So much earlier than the news a lock
+/// counts from.
+pub const SHOWN_BEFORE: Duration = Duration::from_millis(500);
 
 /// How long one program may take to answer.
 const PATIENCE: Duration = Duration::from_secs(5);

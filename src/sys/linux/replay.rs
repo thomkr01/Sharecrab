@@ -219,29 +219,47 @@ fn told(screen: &Screen) -> (Rect, String) {
     (Rect { x: at.x, y: at.y, w: w as i32, h: h as i32 }, screen.name.clone())
 }
 
-/// When the screens were last seen to be others (one came or went, moved or changed its size), or a question
-/// about them was taken back.
-struct Changes {
-    now: Vec<Screen>,
+/// The screens at the last look, and when each one that went was first missed.
+struct Seen {
+    now: Vec<String>,
+    gone: Vec<(String, Instant)>,
+    /// When the last look began.
     at: Option<Instant>,
 }
 
-static CHANGES: Mutex<Changes> = Mutex::new(Changes { now: Vec::new(), at: None });
+static SEEN: Mutex<Seen> = Mutex::new(Seen { now: Vec::new(), gone: Vec::new(), at: None });
 
-impl Changes {
-    fn look(&mut self, all: &[Screen]) {
-        if self.now != all {
-            self.at = (!self.now.is_empty()).then(Instant::now);
-            self.now = all.to_vec();
+impl Seen {
+    fn look(&mut self, all: &[Screen], began: Instant) {
+        // (Several ask, and an older answer can come later.)
+        if self.at.is_some_and(|at| at > began) {
+            return;
         }
+        self.at = Some(began);
+        let all: Vec<_> = all.iter().map(|s| s.name.clone()).collect();
+        // (One can be back before all films have looked.)
+        self.gone.retain(|(_, missed)| missed.elapsed() < REMEMBERED);
+        let went = self.now.iter().filter(|name| !all.contains(name));
+        self.gone.extend(went.map(|name| (name.clone(), Instant::now())));
+        self.now = all;
+    }
+
+    /// One of these went at that moment, and not only before or after it.
+    fn went(&self, names: &[String], at: Instant) -> bool {
+        self.gone.iter().any(|(name, missed)| names.contains(name) && *missed + SAME >= at && *missed <= at + PROMPT)
     }
 }
 
+/// All screens now, also when there's none. An error: nobody tells it.
+fn list() -> Result<Vec<Screen>, String> {
+    let began = Instant::now();
+    let all = screens::list().map_err(|e| format!("{e:#}"))?;
+    open(&SEEN).look(&all, began);
+    Ok(all)
+}
+
 fn ask() -> Vec<Screen> {
-    let now = screens::list().and_then(|all| Ok((screens::main()?.name, all)));
-    if let Ok((_, all)) = &now {
-        open(&CHANGES).look(all);
-    }
+    let now = list().and_then(|all| Ok((screens::main().map_err(|e| e.to_string())?.name, all)));
     let screens = now.map(|(main, all)| in_order(all, &main)).unwrap_or_default();
     *open(&SCREENS) = Some((Instant::now(), screens.clone()));
     screens
@@ -269,16 +287,16 @@ fn lately() -> Vec<Screen> {
     last.map_or_else(ask, |(_, screens)| screens)
 }
 
-/// Takes back the question that the desktop asks the person for replay.
-pub fn take_back() {
-    // (GNOME's own part can fall over when the question's screen is gone. Then all its films end at once,
-    // and that isn't the person's word.)
-    open(&CHANGES).at = Some(Instant::now());
-    film::take_back();
+/// Takes back the question that the desktop asks the person for the film with this `called_off`.
+pub fn take_back(called_off: &AtomicBool) {
+    film::take_back(called_off);
 }
 
+/// The names of all screens that are shared together with a film. If one of them goes, all its films end.
+type Together = Arc<[String]>;
+
 /// Films that one question gave for the other screens, until those take theirs.
-type Spare = Vec<(String, Box<dyn film::Film>)>;
+type Spare = Vec<(String, Box<dyn film::Film>, Together)>;
 
 /// What Settings says about it besides.
 pub fn note() -> &'static str {
@@ -293,6 +311,7 @@ const REFUSED: &str = "Replay is off: the desktop doesn't let Sharecrab see the 
 const SOME_SCREENS: &str = "Replay is off: share all screens with Sharecrab when the desktop asks. The settings choose which of them it keeps. Switch replay on again to be asked once more.";
 const NO_FILM: &str = "Replay is off: the desktop gives Sharecrab no pictures of the screen. Switch replay on again to try once more.";
 const ENDED: &str = "Replay is off, as the screen is no longer shared. What it kept is gone.";
+const OFF_TOO: &str = "Replay is off now too.";
 
 pub struct Pc {
     /// The name of the screen to film. None: the main one, whichever that is.
@@ -304,6 +323,8 @@ pub struct Pc {
     asked: Cell<Instant>,
     /// The person's word: it's for all screens.
     over: Arc<Mutex<Option<String>>>,
+    /// So many films have stopped, and it isn't known yet whether that was the person. None starts meanwhile.
+    doubts: Arc<AtomicUsize>,
     /// The desktop gives no film of this screen.
     given_up: Arc<AtomicBool>,
     /// How often in a row that was so, without a reason of the person's.
@@ -321,6 +342,7 @@ impl Default for Pc {
             lock: Arc::new(locked::watch()),
             asked: Instant::now().into(),
             over: Default::default(),
+            doubts: Default::default(),
             given_up: Default::default(),
             failed: Default::default(),
             spare: Arc::new(Mutex::new((Instant::now(), Spare::new()))),
@@ -340,8 +362,9 @@ impl World for Pc {
     }
 
     fn of(&self, screen: Option<String>) -> Pc {
-        let (told, lock, over, spare) = (self.told.clone(), self.lock.clone(), self.over.clone(), self.spare.clone());
-        Pc { which: screen, told, lock, asked: Instant::now().into(), over, given_up: Default::default(), failed: Default::default(), spare }
+        let (told, lock, spare) = (self.told.clone(), self.lock.clone(), self.spare.clone());
+        let (over, doubts) = (self.over.clone(), self.doubts.clone());
+        Pc { which: screen, told, lock, asked: Instant::now().into(), over, doubts, given_up: Default::default(), failed: Default::default(), spare }
     }
 
     fn screen(&self) -> Option<(Rect, String)> {
@@ -363,6 +386,8 @@ impl World for Pc {
         let screen = self.find(&ask()).ok_or("The screen isn't there.")?.clone();
         let mut eyes = Filmed {
             film: None,
+            together: Arc::new([]),
+            stop: None,
             ended: None,
             screen,
             area,
@@ -374,12 +399,12 @@ impl World for Pc {
             buffers: Default::default(),
             lock: self.lock.clone(),
             over: self.over.clone(),
+            doubts: self.doubts.clone(),
             given_up: self.given_up.clone(),
             spare: self.spare.clone(),
             alone: self.which.is_none(),
             called_off: called_off.clone(),
             tried: Instant::now(),
-            may: false,
             failed: self.failed.clone(),
             unread: None,
         };
@@ -400,8 +425,11 @@ impl Pc {
 
 /// The film of one screen.
 struct Filmed {
-    /// None: it ended.
+    /// None: there is none now. One that ended stays until it's known why.
     film: Option<Box<dyn film::Film>>,
+    together: Together,
+    /// The desktop sends nothing any more, or rests.
+    stop: Option<Stop>,
     /// Since when it's gone.
     ended: Option<Instant>,
     screen: Screen,
@@ -416,18 +444,139 @@ struct Filmed {
     buffers: Buffers,
     lock: Arc<locked::Watch>,
     over: Arc<Mutex<Option<String>>>,
+    doubts: Arc<AtomicUsize>,
     given_up: Arc<AtomicBool>,
     spare: Arc<Mutex<(Instant, Spare)>>,
     /// No other screen is filmed.
     alone: bool,
     /// Replay is switched off: the person isn't asked any more.
     called_off: Arc<AtomicBool>,
-    /// When it was last tried to open it again, and whether that's known to be all right.
+    /// When it was last tried to open it again.
     tried: Instant,
-    may: bool,
     failed: Arc<AtomicUsize>,
     /// Since when its pictures can't be read.
     unread: Option<Instant>,
+}
+
+struct Stop {
+    at: Instant,
+    noticed: Instant,
+    /// One of the shared screens went at that moment.
+    gone: bool,
+}
+
+impl Stop {
+    /// (Asked for at once: later, a screen can have gone since.)
+    fn new(at: Instant, shared: &[String]) -> Stop {
+        let gone = list().is_ok() && open(&SEEN).went(shared, at);
+        Stop { at, noticed: Instant::now(), gone }
+    }
+
+    /// Whether it was the person. None: that isn't known yet.
+    fn by_person(&self, lock: &locked::Watch) -> Option<bool> {
+        let lock = lock.locked_since().map(|since| (since, Instant::now())).or_else(|| lock.last_lock());
+        let by_other = Around { gone: self.gone, lock, fell_over: film::sharing_fell_over() }.explains(self.at);
+        (by_other || self.noticed.elapsed() >= KNOWN).then_some(!by_other)
+    }
+}
+
+/// The sharing of a recording, where the desktop asks the person. Who ends it there doesn't want the screen
+/// filmed any more, and can't know that replay would begin again after the recording.
+pub struct Sharing {
+    screens: Vec<String>,
+    lock: locked::Watch,
+    stop: Option<Stop>,
+}
+
+impl Sharing {
+    /// From before the question on. None: this desktop doesn't ask.
+    pub fn begin() -> Option<Sharing> {
+        film::is_asked_for().then(|| {
+            // (Both know only what comes from now on.)
+            film::sharing_fell_over();
+            // (All screens are shared, also for an area on one of them.)
+            let screens = list().unwrap_or_default().into_iter().map(|s| s.name).collect();
+            Sharing { screens, lock: locked::watch(), stop: None }
+        })
+    }
+
+    /// `stopped`: since when its films stand. (They can also rest for a moment.)
+    pub fn follow(&mut self, stopped: Option<Instant>) {
+        match stopped {
+            Some(at) if self.stop.is_none() => self.stop = Some(Stop::new(at, &self.screens)),
+            None => self.stop = None,
+            _ => {}
+        }
+    }
+
+    /// Whether the person ended it. That takes a moment. `stopped` is asked meanwhile. `broke`: its films gave
+    /// an error, which can come before the end is told.
+    pub fn by_person(mut self, broke: bool, stopped: impl Fn() -> Option<Instant>) -> bool {
+        let until = Instant::now() + if broke { SAME } else { Duration::ZERO };
+        loop {
+            self.follow(stopped());
+            match &self.stop {
+                None if Instant::now() >= until => return false,
+                None => {}
+                Some(stop) => {
+                    if let Some(by_person) = stop.by_person(&self.lock) {
+                        return by_person;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Switches replay off after the person ended the sharing of a recording, with one message for both. `says`
+/// what became of the recording, if they don't know it.
+pub fn off_too(says: Option<String>) {
+    match super::native::SHARED.get().filter(|shared| shared.settings().replay) {
+        Some(shared) => films::off(shared, says.map_or_else(|| ENDED.into(), |says| format!("{says} {OFF_TOO}"))),
+        None => says.into_iter().for_each(crate::faults::say),
+    }
+}
+
+/// What was seen around the end of a film where the desktop asks the person. They can also end it there. That is
+/// their word, and it holds whatever else happens then: only what surely ended the film speaks against it.
+struct Around {
+    gone: bool,
+    /// The last lock: from when until when. (It counts from a moment before the news.)
+    lock: Option<(Instant, Instant)>,
+    fell_over: Option<Instant>,
+}
+
+impl Around {
+    /// (The desktop ends all films when a shared screen goes or it locks, and also when its own program for
+    /// sharing breaks off. GNOME's does, when a question about a screen that is gone is closed.)
+    fn explains(&self, stopped: Instant) -> bool {
+        let locked = self.lock.is_some_and(|(since, until)| since + locked::SHOWN_BEFORE <= stopped + LOCKS && stopped <= until);
+        // (That comes on another way than the end itself, so either can be here first.)
+        let fell_over = self.fell_over.is_some_and(|at| at <= stopped + BESIDE && stopped <= at + Duration::from_secs(1));
+        self.gone || locked || fell_over
+    }
+}
+
+/// Stands for a film whose sharing ended before its first picture came.
+struct Ended(Instant);
+
+impl film::Film for Ended {
+    fn look(&mut self) -> Result<Option<Instant>, sharecrab_linux::Error> {
+        Err(film::Stopped(self.0).into())
+    }
+
+    fn hold(&mut self, _: Place, _: film::Reads) -> Result<(), sharecrab_linux::Error> {
+        Err(film::Stopped(self.0).into())
+    }
+
+    fn pointer(&self) -> Option<((i32, i32), bool)> {
+        None
+    }
+
+    fn stopped(&self) -> Option<Instant> {
+        Some(self.0)
+    }
 }
 
 /// The last picture.
@@ -445,6 +594,19 @@ const STANDS: Duration = Duration::from_secs(2);
 /// So long after a lock the desktop can still give a picture of it.
 const CLEARS: Duration = Duration::from_millis(500);
 
+/// A screen that is missed so long before a film ends can still be the reason.
+const SAME: Duration = Duration::from_millis(250);
+/// So long it is known that a screen was missed.
+const REMEMBERED: Duration = Duration::from_secs(60);
+/// The screens are asked for so soon after the end of a film. Later, one of them can have gone since.
+const PROMPT: Duration = Duration::from_millis(500);
+const BESIDE: Duration = Duration::from_millis(100);
+/// GNOME ends the films as it begins to lock, and tells of the lock right after that. Nobody ends a film and
+/// locks by hand so quickly.
+const LOCKS: Duration = Duration::from_millis(200);
+/// By then all is known that can speak against the person's word. (A lock is told half a second late at most.)
+const KNOWN: Duration = Duration::from_millis(800);
+
 /// So many films in a row that didn't open, where the desktop asks: then it isn't tried any more.
 const TRIES: usize = 3;
 
@@ -458,35 +620,50 @@ impl Filmed {
     fn start(&mut self) -> Result<(), String> {
         let spare = self.spare.clone();
         let mut spare = open(&spare);
-        if let Some(why) = open(&self.over).clone() {
-            return Err(why);
-        }
-        let all = screens::list().map_err(|e| format!("{e:#}"))?;
+        self.may_start()?;
+        let all = list()?;
         // (Nobody is asked for a film that ends, or for a screen that is gone.)
         if self.called_off.load(Ordering::SeqCst) || !all.iter().any(|s| s.name == self.screen.name) {
             return Err("The screen isn't there.".into());
         }
         let pointer = Pointer { drawn: self.cursor, told: self.highlight };
         // One question brings a film for each screen.
-        if let Some(i) = spare.1.iter().position(|(name, _)| *name == self.screen.name) {
-            let (_, mut film) = spare.1.swap_remove(i);
-            if spare.0.elapsed() <= UNTAKEN && film.look().is_ok() {
+        if let Some(i) = spare.1.iter().position(|(name, ..)| *name == self.screen.name) {
+            let (_, mut film, together) = spare.1.swap_remove(i);
+            // (One that the person ended isn't asked for again. It is judged as the others.)
+            if film.stopped().is_some() || spare.0.elapsed() <= UNTAKEN && film.look().is_ok() {
+                self.together = together;
                 // (What it has now can be older than the last look.)
-                (self.film, self.ended, self.may, self.unread, self.new) = (Some(film), None, false, None, true);
+                (self.film, self.ended, self.unread, self.new) = (Some(film), None, None, true);
+                // (Before the next film may start.)
+                self.follow_stop();
                 return Ok(());
             }
         }
         let mut wanted = vec![self.screen.clone()];
         if film::is_asked_for() && !self.alone {
-            wanted.extend(in_order(all, &self.screen.name).into_iter().filter(|s| s.name != self.screen.name));
+            wanted.extend(in_order(all.clone(), &self.screen.name).into_iter().filter(|s| s.name != self.screen.name));
+        }
+        if film::is_asked_for() {
+            // (It listens from now on.)
+            film::sharing_fell_over();
         }
         let opened = film::open(&wanted, pointer, &self.called_off);
+        if let Err(Some(at)) = opened.as_ref().map_err(|e| e.downcast_ref::<film::Stopped>().map(|s| s.0)) {
+            self.film = Some(Box::new(Ended(at)));
+            (self.ended, self.unread) = (None, None);
+            self.together = all.into_iter().map(|s| s.name).collect();
+            self.follow_stop();
+            return Ok(());
+        }
         let films = opened.map_err(|e| {
             // (It was taken back, or its screen went before the answer. That is no word against the others.)
             if self.called_off.load(Ordering::SeqCst) {
                 return format!("{e:#}");
             }
             let says = match e.downcast_ref::<NoPicture>() {
+                // (A screen came or went while the person was asked. The next question is about the new ones.)
+                Some(NoPicture::SomeScreens) | None if list().is_ok_and(|now| now != all) => return "The screens are others now.".into(),
                 Some(NoPicture::SomeScreens) => SOME_SCREENS,
                 Some(_) => REFUSED,
                 // (Each try can be a question to the person.)
@@ -499,11 +676,63 @@ impl Filmed {
             *open(&self.over) = Some(says.into());
             says.into()
         })?;
+        // (What the person ended meanwhile counts for this one too.)
+        let until = Instant::now() + Duration::from_secs(2);
+        while self.doubts.load(Ordering::SeqCst) > 0 && Instant::now() < until && !self.called_off.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.may_start()?;
         self.failed.store(0, Ordering::SeqCst);
+        self.together = all.into_iter().map(|s| s.name).collect();
         let mut films = films.into_iter();
-        (self.film, self.ended, self.may, self.unread) = (films.next(), None, false, None);
-        *spare = (Instant::now(), wanted.into_iter().skip(1).map(|s| s.name).zip(films).collect());
+        (self.film, self.ended, self.unread) = (films.next(), None, None);
+        *spare = (Instant::now(), wanted.into_iter().skip(1).map(|s| s.name).zip(films).map(|(name, film)| (name, film, self.together.clone())).collect());
         Ok(())
+    }
+
+    /// The person has said nothing against it, as far as that is known.
+    fn may_start(&self) -> Result<(), String> {
+        let over = open(&self.over).clone();
+        match over {
+            Some(why) => Err(why),
+            None if self.doubts.load(Ordering::SeqCst) > 0 => Err("The screen is no longer shared.".into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the desktop still sends pictures. What else happens at the moment when it stops is only seen
+    /// at once.
+    fn follow_stop(&mut self) {
+        match (self.film.as_ref().and_then(|film| film.stopped()), &self.stop) {
+            (Some(at), None) => {
+                self.doubts.fetch_add(1, Ordering::SeqCst);
+                self.stop = Some(Stop::new(at, &self.together));
+            }
+            // (GNOME lets a film rest for a moment.)
+            (None, Some(_)) => self.settle(),
+            _ => {}
+        }
+    }
+
+    fn settle(&mut self) {
+        if self.stop.take().is_some() {
+            self.doubts.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether it was the person who ended the film. None: that isn't known yet.
+    fn by_person(&mut self) -> Option<bool> {
+        self.follow_stop();
+        let Some(stop) = &self.stop else { return Some(false) };
+        let by_person = stop.by_person(&self.lock)?;
+        if by_person {
+            open(&self.over).get_or_insert(ENDED.into());
+        }
+        // (Its film goes too: nothing is asked about it again.)
+        self.film = None;
+        self.ended.get_or_insert_with(Instant::now);
+        self.settle();
+        Some(by_person)
     }
 
     /// The ring around the pointer.
@@ -516,7 +745,7 @@ impl Filmed {
     fn lose(&mut self, why: &str) {
         crate::applog::line(&format!("Warning: replay can't see the screen now: {why}"));
         self.tried = Instant::now();
-        (self.film, self.ended) = (None, Some(self.tried));
+        self.ended = Some(self.tried);
     }
 
     /// The film's newest picture as video has it.
@@ -547,8 +776,22 @@ impl Filmed {
     }
 }
 
+impl Drop for Filmed {
+    /// The person's word isn't lost when the film goes right after it.
+    fn drop(&mut self) {
+        // (One that only rests goes on within half a second.)
+        while self.by_person().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Eyes for Filmed {
     fn changed(&mut self) -> Option<bool> {
+        self.follow_stop();
+        if self.ended.is_some() {
+            return None;
+        }
         match self.film.as_mut()?.look() {
             Ok(new) => self.new |= new.is_some(),
             Err(e) => {
@@ -560,26 +803,19 @@ impl Eyes for Filmed {
         Some(self.new || self.last.as_ref().is_none_or(|last| last.ring != ring))
     }
 
-    /// Where the desktop asks the person, they can also end it there, and that is their word. But it
-    /// ends by itself too, when the screen is locked or the screens change.
+    /// Not when the person ended it: see `Around`.
     fn reopen(&mut self) -> bool {
-        let Some(ended) = self.ended else { return self.film.is_some() };
+        if self.ended.is_none() {
+            return self.film.is_some();
+        }
         if film::is_asked_for() {
             const SOON: Duration = Duration::from_secs(2);
-            if self.tried.elapsed() < SOON {
+            if self.by_person() != Some(false) || self.tried.elapsed() < SOON {
                 return false;
             }
             self.tried = Instant::now();
-            let locked = self.lock.last_locked().is_some_and(|at| at + SOON > ended);
-            // (Not against those at its start: a screen can come, and go again.)
-            ask();
-            let changed = open(&CHANGES).at.is_some_and(|at| at + SOON > ended);
-            self.may |= changed || locked;
-            if !self.may {
-                *open(&self.over) = Some(ENDED.into());
-                return false;
-            }
         }
+        self.film = None;
         self.start().is_ok()
     }
 
@@ -594,6 +830,11 @@ impl Eyes for Filmed {
 
     fn ready(&mut self) -> bool {
         true
+    }
+
+    /// (What ended a film is known best at once: another lock can follow.)
+    fn look_away(&mut self) {
+        self.by_person();
     }
 
     fn forget(&mut self) {
@@ -683,8 +924,10 @@ pub fn renew(shared: &Arc<Shared>) {
                 *open(&HOST) = None;
                 (wait * 2).min(LOOKS * 60)
             };
+            // (Switched off after that look: the next one ends the films.)
+            let runs = open(&HOST).as_ref().is_some_and(Host::runs);
             let mut wake = open(&WAKE);
-            if !shared.settings().replay && told.try_recv().is_err() {
+            if !runs && !shared.settings().replay && told.try_recv().is_err() {
                 *wake = None;
                 return;
             }
@@ -737,20 +980,24 @@ pub fn saver() -> Option<Savers> {
 /// A recording starts: replay ends, and starts again after it.
 pub fn make_way(shared: &Shared) {
     let was = open(&HOST).as_mut().and_then(|host| {
-        // (Else the person would be asked again after the recording.)
         host.end_when_over(shared);
         host.take()
     });
-    if was.is_some() {
-        shared.send(Event::Status(films::MAKES_WAY.into()));
+    // (Else a film that the person ended just now would begin again after the recording.)
+    match was.map(films::Films::finish) {
+        Some(Some(why)) => films::off(shared, why),
+        Some(None) => shared.send(Event::Status(films::MAKES_WAY.into())),
+        None => {}
     }
 }
 
 /// Sharecrab ends: nothing it kept is left.
-pub fn finish() {
+pub fn finish(shared: &Shared) {
     ENDS.store(true, Ordering::SeqCst);
     let was = open(&HOST).as_mut().and_then(Host::take);
-    drop(was);
+    if let Some(why) = was.and_then(films::Films::finish) {
+        films::off(shared, why);
+    }
 }
 
 #[cfg(test)]
@@ -810,6 +1057,33 @@ pub mod tests {
         assert_eq!(open(&shelf).clip(i64::MAX).unwrap().key, 85 * SECOND);
     }
 
+    fn filmed(film: impl film::Film + 'static) -> Filmed {
+        Filmed {
+            film: Some(Box::new(film)),
+            together: Arc::new([]),
+            stop: None,
+            ended: None,
+            screen: Screen { name: "one".into(), place: Place { x: 0, y: 0, width: 64, height: 64 }, pixels: (64, 64) },
+            area: Rect { x: 0, y: 0, w: 64, h: 64 },
+            cursor: true,
+            highlight: false,
+            new: false,
+            ring_drawn: None,
+            last: None,
+            buffers: Default::default(),
+            lock: Arc::new(locked::watch()),
+            over: Default::default(),
+            doubts: Default::default(),
+            given_up: Default::default(),
+            spare: Arc::new(Mutex::new((Instant::now(), Spare::new()))),
+            alone: true,
+            called_off: Default::default(),
+            tried: Instant::now(),
+            failed: Default::default(),
+            unread: None,
+        }
+    }
+
     /// A screen that's drawn again and again and always looks the same.
     struct Same;
 
@@ -833,28 +1107,7 @@ pub mod tests {
     /// Without a key picture nothing before it could ever go.
     #[test]
     fn what_is_drawn_again_and_looks_the_same_gets_its_key_picture_too() {
-        let mut eyes = Filmed {
-            film: Some(Box::new(Same)),
-            ended: None,
-            screen: Screen { name: "one".into(), place: Place { x: 0, y: 0, width: 64, height: 64 }, pixels: (64, 64) },
-            area: Rect { x: 0, y: 0, w: 64, h: 64 },
-            cursor: true,
-            highlight: false,
-            new: false,
-            ring_drawn: None,
-            last: None,
-            buffers: Default::default(),
-            lock: Arc::new(locked::watch()),
-            over: Default::default(),
-            given_up: Default::default(),
-            spare: Arc::new(Mutex::new((Instant::now(), Spare::new()))),
-            alone: true,
-            called_off: Default::default(),
-            tried: Instant::now(),
-            may: false,
-            failed: Default::default(),
-            unread: None,
-        };
+        let mut eyes = filmed(Same);
         let mut next = || {
             assert_eq!(eyes.changed(), Some(true));
             let picture = eyes.draw().unwrap();
@@ -881,21 +1134,97 @@ pub mod tests {
         assert!(was.recv_timeout(Duration::from_secs(20)).is_ok());
     }
 
-    /// The main screen comes first, and screens that show the same are one.
-    #[test]
-    fn a_screen_that_comes_and_goes_is_a_change_each_time() {
-        let screen = |name: &str| Screen { name: name.into(), place: Place { x: 0, y: 0, width: 800, height: 600 }, pixels: (800, 600) };
-        let mut changes = Changes { now: Vec::new(), at: None };
-        changes.look(&[screen("1")]);
-        assert_eq!(changes.at, None, "the first look is no change");
-        changes.look(&[screen("1"), screen("2")]);
-        assert!(changes.at.take().is_some(), "one came");
-        changes.look(&[screen("1"), screen("2")]);
-        assert_eq!(changes.at, None);
-        changes.look(&[screen("1")]);
-        assert!(changes.at.is_some(), "the same screens as at the start, and yet a change");
+    fn screen(name: &str) -> Screen {
+        Screen { name: name.into(), place: Place { x: 0, y: 0, width: 800, height: 600 }, pixels: (800, 600) }
     }
 
+    /// Only a screen of the sharing itself that goes at the same moment can have ended it.
+    #[test]
+    fn a_screen_that_goes_counts_only_at_that_moment() {
+        let mut seen = Seen { now: Vec::new(), gone: Vec::new(), at: None };
+        let shared = ["1".to_string(), "2".to_string()];
+        let went = |seen: &Seen| seen.went(&shared, Instant::now());
+        seen.look(&[screen("1"), screen("2")], Instant::now());
+        assert!(!went(&seen), "the first look");
+        seen.look(&[screen("1"), screen("2"), screen("3")], Instant::now());
+        assert!(!went(&seen), "one came");
+        seen.look(&[screen("1"), screen("2")], Instant::now());
+        assert!(!went(&seen), "one went that was never shared");
+        seen.look(&[screen("1")], Instant::now());
+        assert!(went(&seen));
+        let ago = |seen: &mut Seen, time: Duration| seen.gone.iter_mut().for_each(|(_, at)| *at -= time);
+        ago(&mut seen, SAME * 2);
+        assert!(!went(&seen), "that was before, and the film had gone on");
+        assert!(!seen.went(&shared, Instant::now() - SAME * 2 - PROMPT * 2), "that was after");
+        seen.look(&[screen("1"), screen("2")], Instant::now());
+        assert!(!went(&seen), "it is back, long after");
+        seen.look(&[], Instant::now());
+        assert!(went(&seen), "all are switched off");
+        seen.look(&[screen("1"), screen("2")], Instant::now() - PROMPT);
+        assert!(went(&seen), "an older answer that came later");
+        seen.look(&[screen("1"), screen("2")], Instant::now());
+        assert!(went(&seen), "it was gone, if only for a moment");
+    }
+
+    /// Whatever isn't known for sure is the person's word.
+    #[test]
+    fn only_a_proven_reason_lets_replay_go_on() {
+        let at = Instant::now();
+        let (before, after) = (|ms| at - Duration::from_millis(ms), |ms| at + Duration::from_millis(ms));
+        // A lock counts from a moment before the news of it.
+        let told = |at: Instant| at - locked::SHOWN_BEFORE;
+        let none = Around { gone: false, lock: None, fell_over: None };
+        assert!(!none.explains(at));
+        assert!(Around { gone: true, ..none }.explains(at));
+        for (lock, by_it) in [
+            ((told(after(50)), after(5000)), true),
+            // Ended first, locked then.
+            ((told(after(300)), after(5000)), false),
+            // Unlocked first, ended then.
+            ((before(5000), before(100)), false),
+        ] {
+            assert_eq!(Around { lock: Some(lock), ..none }.explains(at), by_it);
+        }
+        for (fell_over, by_it) in [(before(20), true), (after(20), true), (after(400), false), (before(3000), false)] {
+            assert_eq!(Around { fell_over: Some(fell_over), ..none }.explains(at), by_it);
+        }
+    }
+
+    #[test]
+    fn a_recording_tells_who_ended_its_sharing() {
+        let sharing = || Sharing { screens: vec!["none".into()], lock: locked::watch(), stop: None };
+        assert!(!sharing().by_person(false, || None), "it was stopped in Sharecrab");
+        let at = Instant::now();
+        assert!(sharing().by_person(false, || Some(at)));
+        // The error came first.
+        assert!(sharing().by_person(true, || (at.elapsed() > KNOWN + SAME / 2).then_some(at)));
+        assert!(!sharing().by_person(true, || None), "the pictures broke off for another reason");
+        // The film rested for a moment, and went on.
+        let mut rests = sharing();
+        rests.follow(Some(at));
+        assert!(!rests.by_person(false, || None));
+        let mut gone = sharing();
+        gone.stop = Some(Stop { at, noticed: at, gone: true });
+        assert!(!gone.by_person(false, || Some(at)), "a screen went");
+    }
+
+    #[test]
+    fn the_persons_word_holds_when_the_film_goes_right_after_it() {
+        // The desktop shares on.
+        let by_itself = filmed(Same);
+        let over = by_itself.over.clone();
+        drop(by_itself);
+        assert_eq!(*open(&over), None);
+        let mut by_person = filmed(Ended(Instant::now()));
+        let (over, doubts) = (by_person.over.clone(), by_person.doubts.clone());
+        assert_eq!(by_person.changed(), None);
+        assert_eq!(doubts.load(Ordering::SeqCst), 1, "nothing else starts meanwhile");
+        // (A setting that changes, a recording, another size of the screen.)
+        drop(by_person);
+        assert_eq!((open(&over).as_deref(), doubts.load(Ordering::SeqCst)), (Some(ENDED), 0));
+    }
+
+    /// The main screen comes first, and screens that show the same are one.
     #[test]
     fn each_picture_is_filmed_once() {
         let at = |name: &str, x: i32, width: u32, height: u32| Screen { name: name.into(), place: Place { x, y: 0, width, height }, pixels: (width, height) };

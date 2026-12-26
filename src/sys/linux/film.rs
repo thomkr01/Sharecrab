@@ -1,6 +1,7 @@
 //! Frames for a recording: a part of the plane of all screens, at a steady rate.
 
 use super::capture::Plane;
+use super::replay::{self, Sharing};
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::locks::Mutex;
@@ -29,6 +30,8 @@ struct Films {
     gaps: bool,
     /// When the newest picture was on the screen, if `is_ready` was told that already.
     told: Option<Instant>,
+    /// None: only a window is shared, or the desktop doesn't ask.
+    sharing: Option<Sharing>,
 }
 
 #[derive(Clone)]
@@ -102,17 +105,29 @@ impl Films {
     fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
         if let [part @ Part { of: Of::Window(window, place), .. }] = &parts[..] {
             let film = film::of_window(window, *place, pointer)?.ok_or_else(|| Error::msg("this desktop films no window by itself"))?.film;
-            return Ok(Films { parts: vec![(part.clone(), film)], larger: Larger::default(), gaps: false, told: None });
+            return Ok(Films { parts: vec![(part.clone(), film)], larger: Larger::default(), gaps: false, told: None, sharing: None });
         }
         let screen = |p: &Part| match &p.of {
             Of::Screen(screen) => Some(screen.clone()),
             Of::Window(..) | Of::Chosen => None,
         };
         let screens: Vec<_> = parts.iter().filter_map(screen).collect();
-        let films = super::capture::asking(|| film::open(&screens, pointer, called_off))?;
+        let sharing = Sharing::begin();
+        let films = match super::capture::asking(|| film::open(&screens, pointer, called_off)) {
+            Ok(films) => films,
+            Err(e) => {
+                let Some(film::Stopped(at)) = e.downcast_ref::<film::Stopped>() else { return Err(e) };
+                let by_person = sharing.is_some_and(|sharing| sharing.by_person(false, || Some(*at)));
+                if !by_person {
+                    return Err(Error::msg(format!("{e:#}")));
+                }
+                replay::off_too(Some("The screen is no longer shared, so nothing is recorded.".into()));
+                return Err(e);
+            }
+        };
         let all = Rect { x: 0, y: 0, ..area };
         let filmed: i64 = parts.iter().filter_map(|p| p.to.intersect(&all)).map(|p| i64::from(p.w) * i64::from(p.h)).sum();
-        Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None })
+        Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None, sharing })
     }
 
     /// The parts that can be filmed now, after the screens changed. What is where can be another place,
@@ -126,6 +141,11 @@ impl Films {
             fits.then(|| Part { of: Of::Screen(screen.clone()), ..p.clone() })
         };
         Ok(parts.iter().filter_map(still).collect())
+    }
+
+    /// Since when the desktop sends nothing any more, or rests.
+    fn stopped(&self) -> Option<Instant> {
+        self.parts.iter().find_map(|(_, film)| film.stopped())
     }
 
     /// When the newest picture was on the screen, if there is a new one.
@@ -170,7 +190,7 @@ impl Films {
 static READY: Mutex<Option<(Rect, Pointer, Films)>> = Mutex::new(None);
 
 /// Opens the films for a recording before it starts: the desktop can ask the person first, but not any
-/// more once it was `called_off`.
+/// more once it was `called_off`. `Stopped`: the person ended the sharing meanwhile, and was told what that means.
 pub fn prepare(area: Rect, pointer: Pointer, called_off: &AtomicBool) -> Result<(), Error> {
     let films = Films::open(area, parts(area)?, pointer, called_off)?;
     ready().replace((area, pointer, films));
@@ -203,7 +223,7 @@ pub fn prepare_chosen(pointer: Pointer, called_off: &AtomicBool) -> Result<Rect,
 fn ready_window(film::Filmed { film, size: (w, h), .. }: film::Filmed, (x, y): (i32, i32), of: Of, pointer: Pointer) -> Rect {
     let area = crate::rec_native::recorded_area(Rect { x, y, w: w as i32, h: h as i32 });
     let from = Place { x: 0, y: 0, width: area.w as u32, height: area.h as u32 };
-    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: Rect { x: 0, y: 0, ..area } }, film)], larger: Larger::default(), gaps: false, told: None }));
+    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: Rect { x: 0, y: 0, ..area } }, film)], larger: Larger::default(), gaps: false, told: None, sharing: None }));
     area
 }
 
@@ -218,8 +238,12 @@ pub fn is_ready() -> bool {
 
 /// Closes the films of `prepare` when the recording didn't start.
 pub fn forget() {
-    let films = ready().take();
-    drop(films);
+    let films = ready().take().map(|ready| ready.2);
+    let Some(mut films) = films else { return };
+    // (It can be the person who ended them: then replay doesn't film on either.)
+    if films.sharing.take().is_some_and(|sharing| sharing.by_person(false, || films.stopped())) {
+        replay::off_too(None);
+    }
 }
 
 fn ready() -> MutexGuard<'static, Option<(Rect, Pointer, Films)>> {
@@ -248,10 +272,12 @@ pub fn capture_loop(
     let pointer = Pointer { drawn: cursor, told: extras.highlight };
     let (mut cam_was, mut ring_was, mut ring_drawn) = (0u64, None, None);
     // (A window stays the one that was prepared, also if the pointer's settings changed since: its area can
-    // be nowhere on the screens.)
-    let fits = |r: &(Rect, Pointer, Films)| r.0 == area && (r.1 == pointer || r.2.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
+    // be nowhere on the screens. The person isn't asked twice either.)
+    let fits = |r: &(Rect, Pointer, Films)| r.0 == area && (r.1 == pointer || film::is_asked_for() || r.2.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
     let prepared = ready().take().filter(fits).map(|r| r.2);
     let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, pointer, &AtomicBool::new(false)))));
+    let mut sharing = films.as_mut().and_then(|f| f.sharing.take());
+    let mut follow = |films: &Films| sharing.iter_mut().for_each(|sharing| sharing.follow(films.stopped()));
     let mut wanted: Vec<Part> = films.iter().flat_map(|f| &f.parts).map(|(part, _)| part.clone()).collect();
     let mut tried = Instant::now();
     // A picture came; the screens' newest one isn't in a frame yet, and is from then.
@@ -264,12 +290,17 @@ pub fn capture_loop(
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     let begun = Instant::now();
+    // The films that gave an error. They still know why.
+    let mut broken = None;
+    // What the person has to know about its end.
+    let mut says = None;
     while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
         if films.is_none() && tried.elapsed() >= TRY_AGAIN {
             if wanted.is_empty() {
                 wanted = told(parts(area)).unwrap_or_default();
             }
+            broken = None;
             films = told(Films::there(&wanted).and_then(|parts| Films::open(area, parts, pointer, &AtomicBool::new(false))));
             tried = Instant::now();
         }
@@ -281,14 +312,16 @@ pub fn capture_loop(
             }
             tried = Instant::now();
         }
-        match films.as_mut().map(Films::look) {
+        let look = films.as_mut().map(Films::look);
+        films.iter().for_each(&mut follow);
+        match look {
             Some(Ok(new)) => {
                 any |= new.is_some();
                 waiting = new.or(waiting);
             }
             Some(Err(e)) => {
                 lost(&e);
-                (films, any, tried) = (None, false, Instant::now());
+                (broken, any, tried) = (films.take(), false, Instant::now());
             }
             None => {}
         }
@@ -296,7 +329,7 @@ pub fn capture_loop(
             // The person or the desktop ended it, and the person isn't asked again.
             let window = wanted.iter().any(|part| !matches!(part.of, Of::Screen(_)));
             let what = if window { "The window was closed or is no longer shared" } else { "The screen is no longer shared" };
-            crate::faults::say(format!("{what}, so the recording ended there. It is being saved."));
+            says = Some(format!("{what}, so the recording ended there. It is being saved."));
             break;
         }
         if held(&clock, &stop, last_time >= 0) {
@@ -326,7 +359,8 @@ pub fn capture_loop(
         };
         if let Err(e) = films_now.read(&mut buf, w) {
             lost(&e);
-            (films, any, tried) = (None, false, Instant::now());
+            follow(films_now);
+            (broken, any, tried) = (films.take(), false, Instant::now());
             made -= 1; // that buffer is gone; another may be made
             continue;
         }
@@ -366,6 +400,15 @@ pub fn capture_loop(
     // the encoder to finish.
     let end = clock.ticks().max(last_time + 1);
     let _ = frames.send(Frame { px: Vec::new(), time: end });
+    drop(frames);
+    // (Replay waits for the end of this thread. Its setting is off before that.)
+    let broke = films.is_none();
+    let films = films.or(broken);
+    let by_person = sharing.is_some_and(|sharing| sharing.by_person(broke, || films.as_ref().and_then(Films::stopped)));
+    match says {
+        says if by_person => replay::off_too(says),
+        says => says.into_iter().for_each(crate::faults::say),
+    }
 }
 
 fn told<T>(got: Result<T, Error>) -> Option<T> {

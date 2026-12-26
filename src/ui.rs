@@ -501,6 +501,10 @@ impl App {
             if s.last_region == before.last_region {
                 s.last_region = g.last_region;
             }
+            // (Replay goes off by itself when the desktop's sharing is ended.)
+            if s.replay == before.replay {
+                s.replay = g.replay;
+            }
             *g = s.clone();
         }
         if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind, &s.glass_tone) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind, &before.glass_tone) {

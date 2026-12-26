@@ -6,7 +6,8 @@ use std::{
     future::Future,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Mutex, Once, PoisonError},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -62,6 +63,49 @@ pub async fn unless_gone<T>(
         bail!("the desktop portal ended")
     };
     future::or(work, gone).await
+}
+
+/// When the portal, or the part of it that belongs to the desktop, last left the bus. The first call
+/// starts to listen.
+pub fn fell_over() -> Option<Instant> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static LISTENS: Once = Once::new();
+    LISTENS.call_once(|| {
+        let listen = async {
+            let connection = zbus::Connection::session().await?;
+            let news = zbus::MessageStream::for_match_rule(NEWS, &connection, None);
+            let mut news = news.await?;
+            while let Some(message) = news.next().await {
+                let message = message?;
+                let body = message.body();
+                let (name, _, now): (&str, &str, &str) = body.deserialize()?;
+                if now.is_empty() && shares(name) {
+                    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                }
+            }
+            anyhow::Ok(())
+        };
+        let thread = std::thread::Builder::new().name("portal-ends".into());
+        let listens = thread.spawn(move || {
+            if let Err(error) = future::block_on(listen) {
+                log::warn!("the end of the desktop portal is not noticed: {error:#}");
+            }
+        });
+        if let Err(error) = listens {
+            log::warn!("the end of the desktop portal is not noticed: {error}");
+        }
+    });
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const NEWS: &str = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
+                    arg0namespace='org.freedesktop'";
+
+/// Whether the sharing of screens ends with the program of this name. The part for GTK, which runs
+/// beside the desktop's own, shares none.
+fn shares(name: &str) -> bool {
+    let part = name.strip_prefix("org.freedesktop.impl.portal.desktop.");
+    name == DESKTOP || part.is_some_and(|part| part != "gtk")
 }
 
 pub const DESKTOP: &str = "org.freedesktop.portal.Desktop";
@@ -229,6 +273,12 @@ mod tests {
         assert_eq!(inside(none).count(), 0);
         let two = "<node>\n  <node name=\"ashpd_a1\"/>\n  <node name=\"ashpd_b2\"/>\n</node>";
         assert_eq!(inside(two).collect::<Vec<_>>(), ["ashpd_a1", "ashpd_b2"]);
+    }
+
+    #[test]
+    fn only_the_programs_that_share_screens_count() {
+        let names = [super::DESKTOP, "org.freedesktop.impl.portal.desktop.gnome", "org.freedesktop.impl.portal.desktop.gtk", "org.freedesktop.Notifications"];
+        assert_eq!(names.map(super::shares), [true, true, false, false]);
     }
 
     #[test]
