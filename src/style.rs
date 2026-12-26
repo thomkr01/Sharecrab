@@ -52,6 +52,8 @@ pub const PREVIEW_ROW_H: f32 = 24.0;
 pub const SPIN_FADE: f32 = 0.3;
 /// Seconds of one turn of the About logo.
 pub const TURN: f32 = 3.0;
+/// Seconds the waves over the empty gallery move before they stand still.
+pub const WELCOME: f32 = 5.0;
 /// Seconds a switch's knob takes to glide over.
 pub const SWITCH_GLIDE: f32 = 0.1;
 /// The spinning arc: its time starts over after this many milliseconds (about one turn), and it goes

@@ -24,6 +24,8 @@ struct Clock {
     /// When the window showed it first.
     began: Cell<Option<Instant>>,
     skipped: Cell<bool>,
+    /// The window was drawn anew when it opened.
+    opened: Cell<bool>,
     /// The window's scale. (Wayland tells it only after the window was made.)
     scale: Cell<f32>,
 }
@@ -32,6 +34,11 @@ impl Clock {
     /// Seconds as `pose` counts them.
     fn now(&self) -> f32 {
         -TURNS + self.began.get().map_or(0.0, |began| began.elapsed().as_secs_f32())
+    }
+
+    /// It's closed by then, and opens.
+    fn opens(&self) -> bool {
+        self.now() >= first((0, 0), 1.0).closes()
     }
 
     fn is_over(&self) -> bool {
@@ -78,6 +85,8 @@ fn an_update_in_the_tray_never_shows_the_shutter() {
 /// The main window was made: the shutter is over it from its first picture on, if it's wanted.
 /// `after`: called when it's gone, or at the first picture without it. It can be called twice.
 pub fn start(window: &mut Window, cx: &App, after: fn()) {
+    // (The window before can have been closed while it played.)
+    PLAYS.take();
     // (Without a graphics card, the processor would take too long for each picture.)
     let quick = || window.gpu_specs().is_some_and(|card| !card.is_software_emulated);
     let clock = Rc::new(Clock::default());
@@ -110,6 +119,9 @@ fn next(clock: Rc<Clock>, window: &mut Window, after: fn()) {
             window.refresh();
             return after();
         }
+        if clock.opens() && !clock.opened.replace(true) {
+            window.refresh();
+        }
         clock.scale.set(window.scale_factor());
         window.request_presentation();
         next(clock, window, after);
@@ -133,6 +145,19 @@ pub fn over(content: AnyElement, window: &Window) -> AnyElement {
         .child(div().absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| skip(&clock, cx)))
         .into_any_element()
 }
+
+/// Whether the shutter is still over the main window.
+pub fn behind() -> bool {
+    PLAYS.with_borrow(Option::is_some)
+}
+
+/// Whether it still closes: nothing of the window is seen yet.
+pub fn covers() -> bool {
+    PLAYS.with_borrow(|p| p.as_ref().is_some_and(|(_, clock)| !clock.opens()))
+}
+
+/// For something that begins when the shutter opens: the window is drawn anew then, as it is.
+pub fn wait(_: &Window) {}
 
 struct Blades {
     clock: Rc<Clock>,

@@ -7,6 +7,7 @@ mod history_page;
 mod menu;
 mod gallery;
 mod deleting;
+mod welcome;
 
 #[cfg(test)]
 use history_page::*;

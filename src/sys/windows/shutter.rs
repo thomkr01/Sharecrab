@@ -120,9 +120,24 @@ impl Under {
     }
 }
 
+/// The shutter of the setup that started this Sharecrab.
+fn started_under() -> Option<Under> {
+    Under::from_arguments(&std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+}
+
 /// Whether this Sharecrab is still behind the shutter of the setup.
 pub fn behind() -> bool {
-    Under::from_arguments(&std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()).is_some_and(|under| under.goes_on())
+    started_under().is_some_and(|under| under.goes_on())
+}
+
+/// Whether it still closes: nothing of the window is seen yet.
+pub fn covers() -> bool {
+    started_under().is_some_and(|under| under.goes_on() && !crate::updates::held(&under.closed()))
+}
+
+/// For something that begins when the shutter opens: the window is drawn again until then.
+pub fn wait(window: &gpui::Window) {
+    window.request_animation_frame();
 }
 
 /// Whether Windows leaves out how it opens, minimises and closes this window.

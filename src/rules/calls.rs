@@ -382,7 +382,8 @@ const RULES: &[Rule] = &[
         of: everywhere,
         known: &[
             ("crates/picker/src/draw.rs", 1, "the screen itself, one pixel for each"),
-            ("icons.rs", 7, "`Pic` itself, and the logo, the wave and the banner, which are made in just their size"),
+            ("icons.rs", 6, "`Pic` itself, and the logo and the banner, which are made in just their size"),
+            ("icons/waves.rs", 1, "the waves, made in just their size"),
             ("sys/linux/dragout.rs", 1, "the small picture at the pointer, made in its size"),
             ("sys/linux/screentest.rs", 1, "the monitor test, one pixel for each"),
             ("sys/linux/toast.rs", 1, "the card in the corner, made in its size"),

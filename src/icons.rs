@@ -16,6 +16,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod waves;
+pub use waves::*;
+
 /// What the controls ask of the program they are in. main.rs gives it before there is any window.
 pub struct Program {
     /// The saved theme: its name, the text of its file, and whether the colour-blind colours are on.
@@ -627,57 +630,6 @@ fn pose_frame(turn: f32) -> usize {
     (turn.clamp(0.0, 1.0) * LOADING_FRAMES as f32).round() as usize % LOADING_FRAMES
 }
 
-/// The glowing wave of the README banner, `width` by `height`: its waves run to the right, and a light runs along it
-/// from left to right. It fades in when it's first shown and, once `done`, fades out; then it's over
-/// (the bool) and its picture is freed. With Windows animations off it stands still, without the light.
-/// `began`: when it began, if it did elsewhere.
-fn wave(key: &'static str, width: f32, height: f32, done: bool, began: Option<Instant>, window: &mut Window, cx: &mut App) -> (Div, bool) {
-    struct Wave {
-        began: Instant,
-        ended: Option<Instant>,
-        picture: Option<Arc<RenderImage>>,
-    }
-    let state = window.use_keyed_state(key, cx, |_, cx| {
-        cx.on_release(|w: &mut Wave, cx| {
-            if let Some(old) = w.picture.take() {
-                cx.defer(move |cx| cx.drop_image(old, None));
-            }
-        })
-        .detach();
-        Wave { began: Instant::now(), ended: None, picture: None }
-    });
-    let moving = crate::os::pc::moves();
-    let (w, h) = ((width * window.scale_factor()).round().max(1.0) as u32, (height * window.scale_factor()).round().max(1.0) as u32);
-    let (picture, old, shown, over) = state.update(cx, |s, _| {
-        s.began = began.unwrap_or(s.began);
-        if done && s.ended.is_none() {
-            s.ended = Some(Instant::now());
-        }
-        let since_end = s.ended.map(|e| e.elapsed().as_secs_f32());
-        let over = !moving && done || since_end.is_some_and(|e| e >= SPIN_FADE);
-        if over {
-            // Gone: nothing drawn, and its picture is let go.
-            return (None, s.picture.take(), 0.0, true);
-        }
-        let (t, shown) = if moving { (s.began.elapsed().as_secs_f32(), spin_shown(s.began.elapsed().as_secs_f32(), since_end)) } else { (0.0, if done { 0.0 } else { 1.0 }) };
-        let old = s.picture.replace(render_image(wave_rgba(theme(), w, h, t, moving)));
-        (s.picture.clone(), old, shown, false)
-    });
-    if let Some(old) = old {
-        let _ = window.drop_image(old);
-    }
-    if moving && !over {
-        window.request_animation_frame();
-    }
-    (div().flex_none().w(px(width)).h(px(height)).opacity(shown).children(picture.map(|p| gpui::img(p).size_full())), over)
-}
-
-/// The waves, back to front: how high, how long, seconds to run one length, how far down, where it starts
-/// (of a length), how strong, how wide its glow. docs/images/banner.svg is made from the same numbers.
-const WAVES: [(f32, f32, f32, f32, f32, f32, f32); 3] = [(30.0, 1150.0, 9.5, -14.0, 0.6, 0.3, 0.4), (16.0, 560.0, 6.5, 16.0, 0.3, 0.5, 0.6), (26.0, 800.0, 4.0, 0.0, 0.0, 1.0, 1.0)];
-/// A wave's glow, outside in: how strong, how wide (times the line).
-const WAVE_GLOW: [(f32, f32); 5] = [(0.05, 11.5), (0.07, 8.0), (0.1, 5.0), (0.16, 2.75), (1.0, 1.0)];
-
 /// The space between the stacked lines of the setup card: the title and its line, the last line and the buttons.
 pub const TEXT_GAP: f32 = 2.0;
 /// The title of the setup card.
@@ -975,71 +927,6 @@ fn svg_rgba(svg: &str, w: u32, h: u32) -> image::RgbaImage {
     let k = (w as f32 / tree.size().width()).min(h as f32 / tree.size().height());
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
     straight(pixmap)
-}
-
-/// One picture of the wave, `t` seconds in (the banner's drawing: 1600 wide, the line between 340 and 500).
-pub fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaImage {
-    use resvg::tiny_skia::{Color, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, SpreadMode, Stroke, Transform};
-    let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
-    // Three waves that run to the right, each at its own speed, over a line that climbs from 460 to
-    // 390: the main one in front, two fainter ones behind. Points every 100, joined smoothly (Catmull-Rom).
-    let (sx, sy) = (w as f32 / 1600.0, h as f32 / 220.0);
-    let at = |x: f32, y: f32| (x * sx, (y - 310.0) * sy);
-    let path_of = |&(high, long, secs, shift, phase, _, _): &(f32, f32, f32, f32, f32, f32, f32)| {
-        let wave_y = |x: f32| 460.0 - 70.0 * x / 1600.0 + shift + high * (std::f32::consts::TAU * (x / long - t / secs + phase)).sin();
-        let knots: Vec<(f32, f32)> = (0..19).map(|i| -100.0 + 100.0 * i as f32).map(|x| (x, wave_y(x))).collect();
-        let mut pb = PathBuilder::new();
-        let (x, y) = at(knots[1].0, knots[1].1);
-        pb.move_to(x, y);
-        for i in 1..17 {
-            let (b, c, n, nn) = (knots[i - 1], knots[i], knots[i + 1], knots[i + 2]);
-            let one = at(c.0 + (n.0 - b.0) / 6.0, c.1 + (n.1 - b.1) / 6.0);
-            let two = at(n.0 - (nn.0 - c.0) / 6.0, n.1 - (nn.1 - c.1) / 6.0);
-            let to = at(n.0, n.1);
-            pb.cubic_to(one.0, one.1, two.0, two.1, to.0, to.1);
-        }
-        pb.finish()
-    };
-    let Some(mut pixmap) = Pixmap::new(w, h) else { return image::RgbaImage::new(w, h) };
-    let core = (h as f32 * 0.05).max(1.5);
-    let blades = with_theme(theme, Theme::blades);
-    let colour = |c: Color32, a: f32| Color::from_rgba8(c.r(), c.g(), c.b(), (a * 255.0).round() as u8);
-    // From the last blade's colour on the left to the first one's on the right, as in the banner.
-    let along = |a: f32| -> Vec<GradientStop> { blades.iter().rev().enumerate().map(|(i, c)| GradientStop::new(i as f32 / 4.0, colour(*c, a))).collect() };
-    let stroke = |pixmap: &mut Pixmap, path: &resvg::tiny_skia::Path, stops: Vec<GradientStop>, from: f32, to: f32, width: f32| {
-        let Some(shader) = LinearGradient::new(Point::from_xy(from, 0.0), Point::from_xy(to, 0.0), stops, SpreadMode::Pad, Transform::identity()) else { return };
-        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-        let line = Stroke { width, line_cap: resvg::tiny_skia::LineCap::Round, ..Stroke::default() };
-        pixmap.stroke_path(path, &paint, &line, Transform::identity(), None);
-    };
-    let mut front = None;
-    for wave in &WAVES {
-        let Some(path) = path_of(wave) else { continue };
-        let (strength, glow) = (wave.5, wave.6);
-        let glows: &[(f32, f32)] = if glow >= 1.0 { &WAVE_GLOW } else { &WAVE_GLOW[2..] };
-        for &(a, k) in glows {
-            let width = core * k * if k > 1.0 { glow } else if glow < 1.0 { 0.75 } else { 1.0 };
-            stroke(&mut pixmap, &path, along((a * strength).min(1.0)), 0.0, w as f32, width);
-        }
-        front = Some(path);
-    }
-    let Some(path) = front else { return image::RgbaImage::new(w, h) };
-    if light {
-        let x = (-460.0 + 2100.0 * smooth((t / 3.5).fract())) * sx;
-        let white = |a: f32| Color32::from_rgba_unmultiplied(255, 255, 255, (a * 255.0) as u8);
-        for (a, k) in [(0.12, 7.5), (0.25, 3.5), (0.85, 1.0)] {
-            let stops = [0.0, a, 0.0].iter().enumerate().map(|(i, v)| GradientStop::new(i as f32 / 2.0, colour(white(1.0), *v))).collect();
-            stroke(&mut pixmap, &path, stops, x, x + 420.0 * sx, core * k);
-        }
-    }
-    // The ends fade away, so the glow has no edge.
-    let mut img = straight(pixmap);
-    let fade = (w as f32 * 0.12).max(1.0);
-    for (x, _, p) in img.enumerate_pixels_mut() {
-        let edge = ((x as f32 + 0.5).min(w as f32 - x as f32 - 0.5) / fade).min(1.0);
-        p[3] = (p[3] as f32 * smooth(edge)).round() as u8;
-    }
-    img
 }
 
 /// 180 pictures, 60 a second. They hold light, not colour, so one set does for all themes. Each has two
@@ -4507,20 +4394,6 @@ mod tests {
         let (a, b) = (bounds(&pose), bounds(&still));
         assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= side / 60), "turning {a:?}, still {b:?} at {side}");
         }
-    }
-
-    #[test]
-    fn wave_moves_round() {
-        let (w, h) = (600, 60);
-        let still = super::wave_rgba(0, w, h, 0.0, false);
-        assert!((0..h).all(|y| still.get_pixel(0, y)[3] == 0 && still.get_pixel(w - 1, y)[3] == 0));
-        assert!(still.pixels().filter(|p| p[3] > 200).count() > w as usize);
-        // It moves, a little from one frame to the next; the light is out of sight at the start.
-        let apart = |a: &image::RgbaImage, b: &image::RgbaImage| a.pixels().zip(b.pixels()).map(|(x, y)| (0..4).map(|c| x[c].abs_diff(y[c]) as f64).sum::<f64>()).sum::<f64>() / (w * h) as f64;
-        let (next, later) = (super::wave_rgba(0, w, h, 1.0 / 60.0, false), super::wave_rgba(0, w, h, 1.0, false));
-        assert!(apart(&still, &next) > 0.0 && apart(&still, &next) * 10.0 < apart(&still, &later));
-        assert_eq!(super::wave_rgba(0, w, h, 0.0, true), still);
-        assert_ne!(super::wave_rgba(0, w, h, 2.5, true), super::wave_rgba(0, w, h, 2.5, false));
     }
 
     /// The updater's banner: the letters are found in docs/images/banner.svg, the whole word lies inside

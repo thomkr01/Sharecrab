@@ -2,7 +2,7 @@
 //! the screen, with the C and the waves as far as they are there. From there it goes to where Sharecrab's
 //! window was. (Up to version 0.5.0, Sharecrab shows its card in the middle of the screen.)
 
-use crate::icons::{banner_back, banner_c, theme, titled_top, wave_rgba, Turning, LOADING_FRAMES, WAVE_HIGH};
+use crate::icons::{banner_back, banner_c, light_at, logo_colours, theme, titled_top, wave_rgba, Glow, Turning, LOADING_FRAMES, WAVE_HIGH};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -141,7 +141,7 @@ fn waves_of(card: &RgbaImage, behind: &RgbaImage, turns: f32) -> Option<f32> {
     let rows = h - h / 10;
     let time = |n: usize| turns + n as f32 / RATE;
     closest(BEHIND, |n| {
-        let mut waves = wave_rgba(theme(), w, h, time(n), true);
+        let mut waves = wave_rgba(logo_colours(theme()), w, h, time(n), Some(light_at(time(n))), Glow::Card);
         crate::icons::premultiply(&mut waves);
         differs(card, behind, (0, card.height() - h), &waves, rows)
     })
@@ -250,7 +250,7 @@ fn how_far_the_waves_are_is_known_from_a_picture_of_the_card() {
     let back = banner_back(theme(), w, h);
     for (turns, ahead) in [(1.3, 0), (4.9, 7), (31.0, 24)] {
         let mut card = back.clone();
-        image::imageops::overlay(&mut card, &wave_rgba(theme(), w, 105, turns + ahead as f32 / RATE, true), 0, 270);
+        image::imageops::overlay(&mut card, &wave_rgba(logo_colours(theme()), w, 105, turns + ahead as f32 / RATE, Some(light_at(turns + ahead as f32 / RATE)), Glow::Card), 0, 270);
         assert_eq!(waves_of(&card, &back, turns), Some(turns + ahead as f32 / RATE));
     }
 }

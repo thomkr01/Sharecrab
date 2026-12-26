@@ -43,7 +43,7 @@ impl App {
             return div().flex().child(div().min_w(px(252.0)).p(px(SPACE_S)).rounded(px(ROUND)).bg(p.window).border_1().border_color(p.button_hover).child(Menu(lines))).into_any_element();
         }
         if self.items.is_empty() {
-            return self.empty_state(s, self.gallery_room(window), cx);
+            return self.empty_state(s, self.gallery_room(window), window, cx);
         }
         self.captures(s, window, cx)
     }
@@ -109,7 +109,7 @@ impl App {
         f32::from(window.viewport_size().width) - self.beside_page(window) - 24.0
     }
 
-    pub(super) fn empty_state(&mut self, s: &Settings, room: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn empty_state(&mut self, s: &Settings, room: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         // What to press, or where the desktop gives no hotkeys, what to bind keys to.
         let commands = crate::sys::key_commands();
@@ -140,8 +140,8 @@ impl App {
             .flex_col()
             .items_center()
             .pl(px(SCROLL_BAR_ROOM))
-            .pt(px(40.0))
-            .child(icon("\u{E722}", 54.0, p.accent))
+            .pt(px(SPACE_WIDE))
+            .child(super::welcome::mark_and_waves(room, window, cx))
             .child(strong("No captures yet").text_size(px(LARGE_TEXT)).line_height(px(28.0)).mt(px(SPACE_XL)))
             .child(weak("Your screenshots and recordings will appear here.").mt(px(SPACE_L)).mb(px(18.0)))
             .child(keys.flex_none())
