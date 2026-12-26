@@ -209,7 +209,7 @@ impl App {
             }),
             Mi::Line,
             line(cx, "Copy a debug report", |app, _| {
-                app.copy(&crate::applog::report(&app.shared.settings()), "Debug report copied: paste it into your message.");
+                app.copy(&crate::logreport::report(&app.shared.settings()), "Debug report copied: paste it into your message.");
             })
             .hint(format!("Version, {}, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue.", words::SYSTEM)),
             line(cx, "Save a debug report\u{2026}", |_, cx| {
@@ -217,7 +217,7 @@ impl App {
                 ask(
                     cx,
                     move || tasks::ask_where(rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]), "txt"),
-                    |app, f, _| match crate::savefile::write_whole(&f, crate::applog::report(&app.shared.settings()).as_bytes()) {
+                    |app, f, _| match crate::savefile::write_whole(&f, crate::logreport::report(&app.shared.settings()).as_bytes()) {
                         Ok(()) => tasks::show_in_folder(&f),
                         Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
                     },

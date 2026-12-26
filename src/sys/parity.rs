@@ -22,7 +22,7 @@ fn why_not_offered(needs: Needs) -> Option<&'static str> {
 /// How often each file outside `src/sys` and `src/os` has code for one system only (without its tests), and what that
 /// is. A new place needs a reason here: can the system's folder answer the question instead?
 const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
-    ("applog.rs", 2, "what a log line says about the computer"),
+    ("applog.rs", 1, "how a full path begins"),
     ("audio.rs", 17, "each system hears and plays sound its own way"),
     ("capture.rs", 1, "what a window tells about itself on Windows"),
     ("cloud.rs", 1, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
@@ -36,6 +36,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("history.rs", 5, "Windows refuses a file that another program has open"),
     ("icons.rs", 4, "measures of the setup, which is a window only on Windows"),
     ("imgtools.rs", 7, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
+    ("logreport.rs", 1, "what a line of the report says about the computer"),
     ("main.rs", 28, "which modules there are, how each system installs, which part of it shows the shutter, and the program that runs a model on the graphics card"),
     ("mkvcues.rs", 1, "a value that only one of the readers needs"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),

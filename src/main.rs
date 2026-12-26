@@ -109,6 +109,7 @@ mod keptedits;
 #[cfg(any(windows, test))]
 mod keypictures;
 mod keptthumbs;
+mod logreport;
 mod monitortest;
 mod movefiles;
 mod naming;
@@ -428,7 +429,7 @@ fn main() -> Ended {
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
     applog::line(&format!("Command line: {}", args.join(" ")));
     applog::line(&format!("Personal path: {}", settings::data_dir().display()));
-    applog::line(&format!("Operating system: {}", applog::system_name()));
+    applog::line(&format!("Operating system: {}", os::pc::name()));
     trace("settings loaded");
     // (Not the test build: starting with Windows and Print Screen stay the installed one's.)
     if shot.is_none() && !bench && !cfg!(debug_assertions) {
