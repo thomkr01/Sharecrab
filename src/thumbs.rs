@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar};
+use std::time::SystemTime;
 
 pub enum Thumb {
     Ready(Pic),
@@ -21,8 +22,7 @@ pub enum Thumb {
 }
 
 pub struct Thumbs {
-    /// Each with the drawing of the window that showed it last.
-    map: HashMap<Key, (Thumb, u64)>,
+    map: HashMap<Key, Held>,
     /// Keep them as big as they're shown (the setting).
     pub sharp: bool,
     pixels: usize,
@@ -33,10 +33,26 @@ pub struct Thumbs {
     rx: Receiver<Made>,
 }
 
+/// A file's size and changed time.
+pub type Stamp = (u64, SystemTime);
+
+pub fn stamp(path: &str) -> Option<Stamp> {
+    std::fs::metadata(path).and_then(|m| Ok((m.len(), m.modified()?))).ok()
+}
+
+struct Held {
+    thumb: Thumb,
+    /// The drawing of the window that showed it last.
+    seen: u64,
+    /// The file as it was read.
+    was: Option<Stamp>,
+}
+
 /// A small picture as a thread made it, with its number in the queue.
 struct Made {
     key: Key,
     number: u64,
+    was: Option<Stamp>,
     /// None: the file changed while it was read.
     made: Option<Result<(Pic, Option<Facts>), String>>,
 }
@@ -123,16 +139,16 @@ fn maker(name: String, video: bool, asked: Arc<Waiting>, done: Sender<Made>, wak
         .spawn(move || {
             while let Some((key, number)) = asked.next(video) {
                 let (side, path) = (key.0, key.1.as_str());
-                let file = || cache_file(path, side);
-                let before = file();
+                let was = stamp(path);
+                let before = cache_file(path, side);
                 // (A file that breaks the reader has no picture. The next one gets its turn.)
                 let made = crate::faults::caught(Code::Background, || make(path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::for_the_card(&t), before.as_deref().and_then(kept_facts)));
-                let made = (file() == before).then_some(made);
+                let made = (stamp(path) == was).then_some(made);
                 if made.is_none() {
                     // (One that is still being written is asked for again and again.)
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
-                let _ = done.send(Made { key, number, made });
+                let _ = done.send(Made { key, number, was, made });
                 wake.wake();
             }
         })
@@ -153,11 +169,17 @@ pub fn keep_only(paths: &[String]) {
 
 /// Delete those of a file that was there with this size and changed time, or else as it is now. False: it is
 /// gone, so nobody knows which they are.
-pub fn forget_kept(path: &str, was: Option<(u64, std::time::SystemTime)>) -> bool {
-    let now = || std::fs::metadata(path).and_then(|m| Ok((m.len(), m.modified()?))).ok();
-    let Some((size, changed)) = was.or_else(now) else { return false };
+pub fn forget_kept(path: &str, was: Option<Stamp>) -> bool {
+    let Some((size, changed)) = was.or_else(|| stamp(path)) else { return false };
     crate::keptthumbs::forget_kept(&cache_dir(), path, size, changed);
     true
+}
+
+/// Those of these files that are another one now than when they were read, as they were then. (One that is gone
+/// isn't among them.)
+pub fn changed(mut held: Vec<(String, Option<Stamp>)>) -> Vec<(String, Option<Stamp>)> {
+    held.retain(|(path, was)| stamp(path).is_some_and(|now| Some(now) != *was));
+    held
 }
 
 /// Named after the file's path, size and time, so a changed file gets a new small picture.
@@ -215,7 +237,7 @@ impl Thumbs {
 
     /// Take in the ones made since the last time. Not `shown`: nobody looks, they're let go again.
     pub fn poll(&mut self, shown: bool, cx: &mut gpui::App) {
-        while let Ok(Made { key, number, made }) = self.rx.try_recv() {
+        while let Ok(Made { key, number, was, made }) = self.rx.try_recv() {
             let wanted = self.asked.change(|q| q.done(&key, number));
             let Some(made) = made.filter(|_| wanted && shown) else { continue };
             let t = match made {
@@ -230,7 +252,7 @@ impl Thumbs {
             };
             // (It can take the place of a lost one.)
             self.drop_one(&key, cx);
-            self.map.insert(key, (t, self.turn));
+            self.map.insert(key, Held { thumb: t, seen: self.turn, was });
             self.make_room(cx);
         }
     }
@@ -238,14 +260,14 @@ impl Thumbs {
     /// Those not shown for the longest time go first, and none that is on the screen.
     fn make_room(&mut self, cx: &mut gpui::App) {
         while self.pixels > MAX_PIXELS {
-            let gone = self.map.iter().filter(|(_, (t, seen))| matches!(t, Thumb::Ready(_)) && *seen < self.turn);
-            let Some(gone) = gone.min_by_key(|(_, (_, seen))| *seen).map(|(key, _)| key.clone()) else { return };
+            let gone = self.map.iter().filter(|(_, h)| matches!(h.thumb, Thumb::Ready(_)) && h.seen < self.turn);
+            let Some(gone) = gone.min_by_key(|(_, h)| h.seen).map(|(key, _)| key.clone()) else { return };
             self.drop_one(&gone, cx);
         }
     }
 
     fn drop_one(&mut self, key: &Key, cx: &mut gpui::App) {
-        if let Some((Thumb::Ready(old), _)) = self.map.remove(key) {
+        if let Some(Held { thumb: Thumb::Ready(old), .. }) = self.map.remove(key) {
             self.pixels = self.pixels.saturating_sub(pixels(&old));
             old.free(cx);
         }
@@ -256,7 +278,7 @@ impl Thumbs {
     pub fn get(&mut self, path: &str, shown: f32) -> Option<&Thumb> {
         let side = if self.sharp { SIZES.into_iter().find(|s| *s as f32 >= shown).unwrap_or(SIZES[3]) } else { MAX_SIDE };
         let mut key = (side, path.to_string());
-        let there = self.map.get(&key).map(|(t, _)| t);
+        let there = self.map.get(&key).map(|h| &h.thumb);
         // One that the graphics card has no more is read again. Its smallest copy stands in.
         if there.is_none_or(|t| matches!(t, Thumb::Ready(pic) if pic.is_lost())) {
             let is_there = there.is_some();
@@ -267,14 +289,33 @@ impl Thumbs {
                 key.0 = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
             }
         }
-        let (thumb, seen) = self.map.get_mut(&key)?;
-        *seen = self.turn;
-        Some(thumb)
+        let held = self.map.get_mut(&key)?;
+        held.seen = self.turn;
+        Some(&held.thumb)
+    }
+
+    /// Of which files there are some, each as it was read. `on_screen`: only those of the last drawing.
+    pub fn held(&self, on_screen: bool) -> Vec<(String, Option<Stamp>)> {
+        self.map.iter().filter(|(_, h)| !on_screen || h.seen == self.turn).map(|((_, path), h)| (path.clone(), h.was)).collect()
+    }
+
+    /// Sharecrab made this file smaller, and the picture in it is the same.
+    pub fn shrunk(&mut self, path: &str, was: Stamp, bytes: u64) {
+        for side in SIZES {
+            if let Some(held) = self.map.get_mut(&(side, path.to_string())).filter(|h| h.was == Some(was)) {
+                held.was = Some((bytes, was.1));
+            }
+        }
+    }
+
+    /// Whether one is held of this file as it was.
+    pub fn is_of(&self, path: &str, was: &Option<Stamp>) -> bool {
+        SIZES.iter().any(|s| self.map.get(&(*s, path.to_string())).is_some_and(|h| h.was == *was))
     }
 
     /// The small picture of a file that is shown already.
     pub fn shown(&self, path: &str) -> Option<&Pic> {
-        SIZES.iter().find_map(|side| match &self.map.get(&(*side, path.to_string()))?.0 {
+        SIZES.iter().find_map(|side| match &self.map.get(&(*side, path.to_string()))?.thumb {
             Thumb::Ready(pic) => Some(pic),
             Thumb::Failed(_) => None,
         })
@@ -283,8 +324,8 @@ impl Thumbs {
     /// Let go of all of them. They're read again from the disk when they're shown.
     pub fn clear(&mut self, cx: &mut gpui::App) {
         self.asked.change(Queue::stop);
-        for (_, (t, _)) in self.map.drain() {
-            if let Thumb::Ready(pic) = t {
+        for (_, h) in self.map.drain() {
+            if let Thumb::Ready(pic) = h.thumb {
                 pic.free(cx);
             }
         }
@@ -294,7 +335,7 @@ impl Thumbs {
     /// The person may have installed what was missing for these.
     pub fn try_photos_again(&mut self) {
         let again = |t: &Thumb| matches!(t, Thumb::Failed(why) if crate::os::photos::needs_a_part(why));
-        self.map.retain(|_, (t, _)| !again(t));
+        self.map.retain(|_, h| !again(&h.thumb));
     }
 
     /// The file changed or goes: what was made of it before isn't shown any more, nor what is being made now.
@@ -317,6 +358,30 @@ impl Drop for Thumbs {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Another program saves over a picture: what was made of it before is told from the file as it is now.
+    #[test]
+    fn a_picture_saved_over_is_found() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-over-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [same, over, gone] = ["same.png", "over.png", "gone.png"].map(|n| dir.join(n).to_string_lossy().into_owned());
+        let mut thumbs = Thumbs::new(Wake::default());
+        for (n, path) in [&same, &over, &gone].into_iter().enumerate() {
+            std::fs::write(path, "before").unwrap();
+            thumbs.map.insert((420, path.clone()), Held { thumb: Thumb::Failed(String::new()), seen: n as u64, was: stamp(path) });
+        }
+        assert!(changed(thumbs.held(false)).is_empty());
+        let was = stamp(&over);
+        std::fs::write(&over, "another one").unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        assert_eq!(changed(thumbs.held(false)), [(over.clone(), was)]);
+        // Only those on the screen are asked about again and again.
+        thumbs.turn = 1;
+        assert_eq!(thumbs.held(true), [(over, was)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The stored small pictures are lossless: read back, every pixel is the same.
     #[test]
     fn stored_thumbnails_are_lossless() {

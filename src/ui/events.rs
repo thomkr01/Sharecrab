@@ -359,6 +359,7 @@ impl App {
                         self.tidy_thumbs(cx);
                     } else if let Some(it) = self.change_item(id, |it| it.bytes = bytes) {
                         let path = it.path.clone();
+                        self.thumbs.shrunk(&path, was, bytes);
                         self.forget_small(vec![(path, Some(was))], cx);
                     }
                 }

@@ -149,6 +149,7 @@ impl App {
         let mut app = App {
             gone: Default::default(),
             looked: Default::default(),
+            watches_shown: false,
             thumbs: Thumbs::new(shared.wake.clone()),
             saved_region: s.last_region,
             unwritten: None,
@@ -553,7 +554,7 @@ impl App {
 
     /// Those of these files go: as each was with this size and time, or else as it is now. A path stands here in
     /// every way it's written.
-    pub(super) fn forget_small(&self, files: Vec<(String, Option<(u64, std::time::SystemTime)>)>, cx: &mut Context<Self>) {
+    pub(super) fn forget_small(&self, files: Vec<(String, Option<crate::thumbs::Stamp>)>, cx: &mut Context<Self>) {
         if self.shot.is_none() && !files.is_empty() {
             let forget = move || files.iter().fold(true, |all, (p, was)| crate::thumbs::forget_kept(p, *was) && all);
             let job = faults::background(cx.background_executor(), Code::Background, forget);
@@ -600,20 +601,70 @@ impl App {
         }
     }
 
-    /// Which files are gone. Asked in the background: a question to the disk for each picture in
+    /// While the window shows small pictures: whether another program saves over one of their files. (On every
+    /// drive and system alike: many network drives don't tell about it.)
+    pub(super) fn watch_shown(&mut self, cx: &mut Context<Self>) {
+        if self.watches_shown || self.shot.is_some() {
+            return;
+        }
+        self.watches_shown = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let Ok(held) = this.update(cx, |app: &mut App, _| {
+                let shown = visible(app.hwnd) && !window::minimised(app.hwnd);
+                let held = if shown { app.thumbs.held(true) } else { Vec::new() };
+                // (The next drawing begins again.)
+                app.watches_shown = !held.is_empty();
+                held
+            }) else {
+                return;
+            };
+            if held.is_empty() {
+                return;
+            }
+            let changed = faults::background(cx.background_executor(), Code::Background, move || crate::thumbs::changed(held)).await;
+            if let Some(changed) = changed.filter(|c| !c.is_empty()) {
+                let _ = this.update(cx, |app: &mut App, cx| {
+                    // Their text is read again. (`check` goes by the time of a file. Where only the size is another,
+                    // Sharecrab or a second one made the file smaller: its text and its window stay.)
+                    if app.saved_over(changed, cx) {
+                        app.change_text(cx, |index| _ = index.check(), |_, _| {});
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// These files are another picture than the small ones held of them, which were made of what they were before. Whether
+    /// there are such. (Some can have been made anew since that was seen.)
+    fn saved_over(&mut self, mut changed: Vec<(String, Option<crate::thumbs::Stamp>)>, cx: &mut Context<Self>) -> bool {
+        changed.retain(|(path, was)| self.thumbs.is_of(path, was));
+        if changed.is_empty() {
+            return false;
+        }
+        changed.iter().for_each(|(p, _)| self.thumbs.forget(p, cx));
+        self.forget_small(changed, cx);
+        cx.notify();
+        true
+    }
+
+    /// Which files are gone or changed. Asked in the background: a question to the disk for each picture in
     /// each frame makes scrolling slow.
     pub(super) fn look_for_files(&mut self, cx: &mut Context<Self>) {
         self.looked.at(&self.items);
         self.looked.running += 1;
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
-        let job = faults::background(cx.background_executor(), Code::Background, move || paths.into_iter().filter(|p| !Path::new(p).exists()).collect());
+        let held = self.thumbs.held(false);
+        let job = faults::background(cx.background_executor(), Code::Background, move || (paths.into_iter().filter(|p| !Path::new(p).exists()).collect(), crate::thumbs::changed(held)));
         let index = self.reader.is_some().then(|| self.index.clone());
         cx.spawn(async move |this, cx| {
-            let gone = job.await;
+            let seen = job.await;
             let _ = this.update(cx, |app: &mut App, cx| {
                 app.looked.running -= 1;
                 app.looked.all = Some(std::time::Instant::now());
-                let Some(gone) = gone else { return };
+                let Some((gone, changed)) = seen else { return };
+                app.saved_over(changed, cx);
                 if *app.gone != gone {
                     // Those that are back get their small pictures now.
                     for back in app.gone.difference(&gone) {
@@ -680,6 +731,32 @@ impl Looked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sharecrab made the file smaller itself: nobody saved over the picture.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_squeezed_picture_is_the_same_one() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            let file = std::env::temp_dir().join(format!("sharecrab-squeezed-{:x}.png", crate::naming::random_u64()));
+            crate::testimage::make().save(&file).unwrap();
+            let path = file.to_string_lossy().into_owned();
+            app.items.insert(0, serde_json::from_value(serde_json::json!({"id": 91, "kind": "Image", "path": path, "unix": 1})).unwrap());
+            app.thumbs.begin();
+            while app.thumbs.get(&path, 100.0).is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+                app.thumbs.poll(true, cx);
+            }
+            // As `squeeze_file` does it: shorter, with the same time.
+            let was = crate::thumbs::stamp(&path).unwrap();
+            let png = std::fs::read(&file).unwrap();
+            std::fs::write(&file, &png[..png.len() - 12]).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(was.1).unwrap();
+            app.shared.send(Event::Shrunk { id: 91, bytes: png.len() as u64 - 12, was });
+            app.handle_events(cx);
+            assert!(crate::thumbs::changed(app.thumbs.held(false)).is_empty());
+            std::fs::remove_file(&file).unwrap();
+        });
+    }
 
     #[test]
     fn only_new_files_are_looked_at() {

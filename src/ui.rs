@@ -138,6 +138,8 @@ pub struct App {
     /// The files of `items` that are gone, as last looked at (`look_for_files`).
     gone: std::rc::Rc<std::collections::HashSet<String>>,
     looked: setup::Looked,
+    /// `watch_shown` goes on.
+    watches_shown: bool,
     pub(crate) thumbs: Thumbs,
     /// Keys go here while no text box has them.
     focus: FocusHandle,
@@ -661,6 +663,7 @@ impl Render for App {
         }
         begin_view(window);
         self.thumbs.begin();
+        self.watch_shown(cx);
         self.check_viewer(window, cx);
         self.look_for_installed();
         self.write_let_go();

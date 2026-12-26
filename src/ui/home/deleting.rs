@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
 /// A file's size and time before it was deleted.
-type Was = Option<(u64, std::time::SystemTime)>;
+type Was = Option<crate::thumbs::Stamp>;
 
 impl App {
     pub(in crate::ui) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -162,7 +162,7 @@ impl App {
 
     /// Something that changes the text file, which can be long: the window doesn't wait for it. One after the other,
     /// as they were asked for.
-    pub(super) fn change_text(&mut self, cx: &mut Context<Self>, job: impl FnOnce(&Index) + Send + 'static, then: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
+    pub(in crate::ui) fn change_text(&mut self, cx: &mut Context<Self>, job: impl FnOnce(&Index) + Send + 'static, then: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
         let index = self.index.clone();
         let (ended, next) = std::sync::mpsc::channel::<()>();
         let before = self.text_changes.replace(next);
