@@ -37,12 +37,13 @@ mod release_check {
     //! Exercise the packaged executable without opening windows or changing settings.
     use crate::{playback, scroll::Stitch};
     use image::{imageops::crop_imm, Rgba, RgbaImage};
+    use std::ffi::OsStr;
     use std::path::Path;
 
     pub fn check() -> i32 {
-        let mut args = std::env::args().skip(2);
-        if args.next().as_deref() != Some(crate::VERSION)
-            || args.next().as_deref() != option_env!("SHARECRAB_REPO")
+        let mut args = std::env::args_os().skip(2);
+        if args.next().as_deref() != Some(OsStr::new(crate::VERSION))
+            || args.next().as_deref() != option_env!("SHARECRAB_REPO").map(OsStr::new)
         {
             return 10;
         }

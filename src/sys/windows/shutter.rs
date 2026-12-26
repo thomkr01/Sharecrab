@@ -122,7 +122,7 @@ impl Under {
 
 /// Whether this Sharecrab is still behind the shutter of the setup.
 pub fn behind() -> bool {
-    Under::from_arguments(&std::env::args().collect::<Vec<_>>()).is_some_and(|under| under.goes_on())
+    Under::from_arguments(&std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()).is_some_and(|under| under.goes_on())
 }
 
 /// Whether Windows leaves out how it opens, minimises and closes this window.

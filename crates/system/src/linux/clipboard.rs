@@ -101,7 +101,7 @@ pub fn keep() {
         let _ = writeln!(std::io::stdout(), "{answer}");
     };
     let kept = || {
-        let kind = std::env::args().nth(2).context("the kind is missing")?;
+        let kind = std::env::args_os().nth(2).and_then(|kind| kind.into_string().ok()).context("the kind is missing")?;
         let mut data = Vec::new();
         std::io::stdin().read_to_end(&mut data)?;
         keep_this(&kind, data, || answer(KEPT))

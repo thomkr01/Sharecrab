@@ -688,7 +688,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
     let own = std::process::id();
     let sc_pids: Vec<u32> = processes("sharecrab.exe").into_iter().map(|p| p.0).filter(|p| *p != own).collect();
     // In the app the running copy is this one; from the command line, another copy in the tray.
-    let sc_pid = sc_pids.first().copied().or_else(|| (!std::env::args().any(|a| a == "--compare")).then_some(own));
+    let sc_pid = sc_pids.first().copied().or_else(|| (!std::env::args_os().any(|a| a == "--compare")).then_some(own));
     let sx_use = sx_pids.first().and_then(|p| usage(*p, Duration::from_secs(3)));
     let sc_use = sc_pid.and_then(|p| usage(p, Duration::from_secs(3)));
     let not_running = |name: &str| format!("{name} isn't running");
