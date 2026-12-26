@@ -443,7 +443,7 @@ pub struct Stitch {
     placed: Vec<i32>,
     /// What stays in the view while the page moves.
     floating: Vec<floating::Thing>,
-    /// After short steps: an earlier picture and its position.
+    /// An earlier picture and its position, until the page moved far enough and all of what stays was seen.
     earlier: Option<(RgbaImage, i32)>,
     pub above: u32,
     pub below: u32,
@@ -665,15 +665,16 @@ impl Stitch {
     fn watch(&mut self, next: &RgbaImage, rows: (usize, usize), dy: i32) {
         use floating::{find, FAR};
         if dy.abs() >= FAR {
-            self.floating = find(&self.last, next, rows, dy);
             self.earlier = None;
-            return;
         }
         let (earlier, at) = self.earlier.get_or_insert_with(|| (self.last.clone(), self.position - dy));
         let dy = self.position - *at;
         if dy.abs() >= FAR {
             self.floating = find(earlier, next, rows, dy);
-            self.earlier = None;
+            // (The next picture can show all of it. Too far away, the two show nothing of the same page.)
+            if dy.abs() >= 2 * FAR || !self.floating.iter().any(|one| one.cut) {
+                self.earlier = None;
+            }
         }
     }
 
@@ -692,6 +693,7 @@ impl Stitch {
                 clean = false;
                 continue;
             }
+            clean &= !one.cut;
             // For each row of the view, the rows of the thing that were joined there.
             let mut its_rows = vec![Vec::new(); next.height() as usize];
             for before in &self.placed {
@@ -738,10 +740,10 @@ impl Stitch {
         let (mut its, mut all) = (0, 0);
         for (y, rows) in its_rows.iter().enumerate().filter(|(y, rows)| !rows.is_empty() && !one.area.y().contains(y)) {
             for x in one.area.x() {
-                let has = self.joined(x, y);
-                if !like(has, floating::pixel(next, x, y)) {
+                let (has, page) = (self.joined(x, y), floating::pixel(next, x, y));
+                if !like(has, page) {
                     all += 1;
-                    its += usize::from(rows.iter().any(|row| one.has(x, *row) && like(has, floating::pixel(next, x, *row))));
+                    its += usize::from(floating::shaded(has, page) || rows.iter().any(|row| one.has(x, *row) && like(has, floating::pixel(next, x, *row))));
                 }
             }
         }
@@ -862,10 +864,14 @@ mod tests {
     /// Such a page with something that stays in the view, scrolled by these steps: it's in the long picture once,
     /// where the last picture that made that longer has it, and the rest is the page.
     fn once_in(name: &str, steps: &[i32], stays: impl Fn(u32, u32) -> Option<image::Rgba<u8>>) {
+        once_on(&text_page(9000), name, steps, |x, y, page| stays(x, y).unwrap_or(page));
+    }
+
+    /// The same on any page: `shown` is what the view has at a place where the page has this pixel.
+    fn once_on(page: &RgbaImage, name: &str, steps: &[i32], shown: impl Fn(u32, u32, image::Rgba<u8>) -> image::Rgba<u8>) {
         const HEADER: u32 = 50;
-        let page = text_page(9000);
         let blue = image::Rgba([20, 60, 120, 255]);
-        let shot = |at: i32| RgbaImage::from_fn(600, 700, |x, y| if y < HEADER { blue } else { stays(x, y).unwrap_or_else(|| *page.get_pixel(x, at as u32 + y)) });
+        let shot = |at: i32| RgbaImage::from_fn(600, 700, |x, y| if y < HEADER { blue } else { shown(x, y, *page.get_pixel(x, at as u32 + y)) });
         let (mut at, mut top, mut end, mut newest) = (3000, 3000, 3000, 3000);
         let mut s = Stitch::new(shot(at));
         for step in steps {
@@ -877,7 +883,10 @@ mod tests {
         }
         let out = s.finish();
         assert_eq!(out.height(), (end - top) as u32 + 700);
-        let right = |x: u32, y: u32| if y < HEADER { blue } else { (y + top as u32).checked_sub(newest as u32).filter(|y| *y < 700).and_then(|y| stays(x, y)).unwrap_or_else(|| *page.get_pixel(x, top as u32 + y)) };
+        let right = |x: u32, y: u32| {
+            let page = *page.get_pixel(x, top as u32 + y);
+            if y < HEADER { blue } else { (y + top as u32).checked_sub(newest as u32).filter(|y| *y < 700).map_or(page, |y| shown(x, y, page)) }
+        };
         let wrong: Vec<u32> = out.enumerate_pixels().filter(|(x, y, p)| **p != right(*x, *y)).map(|(_, y, _)| y).collect();
         assert!(wrong.is_empty(), "{name}, {steps:?}: {} pixels wrong, rows {:?} to {:?}", wrong.len(), wrong.iter().min(), wrong.iter().max());
     }
@@ -912,6 +921,38 @@ mod tests {
         }
         // Without one all of it is the page.
         once_in("nothing", &[120; 12], |_, _| None);
+    }
+
+    /// The shadow of a button is see-through: over coloured things it is never the same twice. On a page with little
+    /// on it, the rows at the end of the view can be the same by chance, with a part of the button in them.
+    #[test]
+    fn a_button_with_a_shadow_is_there_once() {
+        let boxes = |many: i32| {
+            let mut page = text_page(9000);
+            for n in 0..many {
+                let at = |k: i32, to: i32| hash([n, k, 11]) % to as u32;
+                let (x, y, w, h, colour) = (at(1, 560), at(2, 8900), 20 + at(3, 140), 8 + at(4, 252), image::Rgba([at(5, 256) as u8, at(6, 256) as u8, at(7, 256) as u8, 255]));
+                (y..(y + h).min(9000)).for_each(|y| (x..(x + w).min(600)).for_each(|x| page.put_pixel(x, y, colour)));
+            }
+            // (Between its parts there is nothing.)
+            (0..9000).filter(|y| many < 99 && y % 330 > 220).for_each(|y| (0..600).for_each(|x| page.put_pixel(x, y, image::Rgba([250, 250, 252, 255]))));
+            page
+        };
+        let shown = |x: u32, y: u32, page: image::Rgba<u8>| {
+            let from = |down: f32| (x as f32 - 529.5).hypot(y as f32 - 629.5 - down);
+            let dark = (1.0 - (from(4.0) - 28.0).max(0.0) / 14.0).max(0.0) * 0.4;
+            if from(0.0) < 32.0 { image::Rgba([26, 115, 232, 255]) } else { image::Rgba([0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (f32::from(page[c]) * (1.0 - dark)).round() as u8 })) }
+        };
+        assert!(!floating::shaded([30, 30, 40, 255], [250, 250, 252, 255]), "text is no shadow");
+        for page in [boxes(600), boxes(40)] {
+            for step in [40, 57, 100, 120, 240, 360] {
+                once_on(&page, "shadow", &vec![step; (900 / step as usize).max(5)], shown);
+            }
+            for n in 0..16 {
+                let steps: Vec<i32> = (0..30).map(|i| 1 + (hash([n, i, 3]) % [30, 60, 110, 170][n as usize % 4]) as i32).collect();
+                once_on(&page, "shadow", &steps, shown);
+            }
+        }
     }
 
     /// A picture that was joined at a wrong place changes nothing but its own new rows, also on a page with little on it.

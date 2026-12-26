@@ -23,6 +23,8 @@ pub struct Thing {
     pub area: Area,
     /// In each row of the area its columns. (What is between two of its pixels is its own too.)
     own: Vec<Range<usize>>,
+    /// It goes on in rows that are left out. They can be the same by chance: an empty page with only the thing on it.
+    pub cut: bool,
 }
 
 impl Thing {
@@ -30,11 +32,11 @@ impl Thing {
         self.own[y - self.area.y.0].contains(&x)
     }
 
-    /// Nearly all of it is the same in both pictures.
+    /// Much of it is the same in both pictures. (Its shadow is as large as a small button, and changes with the page.)
     pub fn still_there(&self, last: &RgbaImage, next: &RgbaImage) -> bool {
         let all: usize = self.own.iter().map(Range::len).sum();
         let same: usize = self.area.y().zip(&self.own).map(|(y, own)| own.clone().filter(|x| pixel(last, *x, y) == pixel(next, *x, y)).count()).sum();
-        same * 10 >= all * 9
+        same * 3 >= all
     }
 }
 
@@ -76,6 +78,13 @@ impl Area {
 pub fn pixel(img: &RgbaImage, x: usize, y: usize) -> [u8; 4] {
     let at = (y * img.width() as usize + x) * 4;
     img.as_raw()[at..at + 4].try_into().unwrap()
+}
+
+/// This is the page's pixel in a shadow: all its colours are darker by the same share, up to a half. (Black text is
+/// no shadow on a white page.)
+pub fn shaded(has: [u8; 4], page: [u8; 4]) -> bool {
+    let [had, all] = [has, page].map(|p| p[..3].iter().map(|c| u32::from(*c)).sum::<u32>());
+    had < all && had * 2 >= all && has[..3].iter().zip(&page[..3]).all(|(h, p)| (u32::from(*h) * all).abs_diff(u32::from(*p) * had) <= 4 * all)
 }
 
 /// What stays in the rows `lo..hi` while the page moves by `dy` from `last` to `next`.
@@ -126,7 +135,8 @@ pub fn find(last: &RgbaImage, next: &RgbaImage, (lo, hi): (usize, usize), dy: i3
             let first = row.iter().position(|own| *own).unwrap_or(0);
             area.x.0 + first..area.x.0 + row.iter().rposition(|own| *own).map_or(first, |last| last + 1)
         });
-        Thing { own: own.collect(), tight, area }
+        let cut = tight.y.0 == lo && lo > 0 || tight.y.1 == hi && hi < next.height() as usize;
+        Thing { own: own.collect(), tight, area, cut }
     };
     found.into_iter().map(thing).collect()
 }
