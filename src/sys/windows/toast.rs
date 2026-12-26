@@ -240,5 +240,5 @@ unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 /// Says that a recording is being saved, and opens it once its file is sent here.
 pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
-    preview::recording(gif, show_until)
+    preview::recording(gif, crate::tasks::open_path, show_until)
 }

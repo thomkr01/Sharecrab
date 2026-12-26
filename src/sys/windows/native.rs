@@ -1019,7 +1019,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     };
     let (now, hotkeys) = HOST.with(|h| h.borrow().as_ref().map(|x| (now(x), x.shared.settings().hotkeys))).unwrap_or_default();
     let menu = CreatePopupMenu();
-    for (i, group) in traymenu::lines(now, &hotkeys).into_iter().enumerate() {
+    for (i, group) in traymenu::lines(now, &hotkeys, crate::sys::offers).into_iter().enumerate() {
         if i > 0 {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }

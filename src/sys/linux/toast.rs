@@ -73,7 +73,7 @@ pub fn make_way() {
 /// Says that a recording is being saved, and opens it once its file is sent here.
 pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
     if over::can() {
-        return preview::recording(gif, show_until);
+        return preview::recording(gif, crate::tasks::open_path, show_until);
     }
     // (A message can't wait for the file.)
     let (tell, told) = std::sync::mpsc::channel::<std::path::PathBuf>();

@@ -694,7 +694,7 @@ fn tray_menu(shared: &Arc<Shared>) -> Vec<Vec<traymenu::Line>> {
         replay: shared.settings().replay,
         listens: replay::listens(),
     };
-    traymenu::lines(now, &hotkeys)
+    traymenu::lines(now, &hotkeys, crate::sys::offers)
 }
 
 /// The same for the tray, where the desktop draws the menu.

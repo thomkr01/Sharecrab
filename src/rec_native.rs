@@ -459,12 +459,6 @@ fn h265_works(_: Option<()>, _w: u32, _h: u32, _fps: u32, _kbps: u32) -> bool {
     mf::H265.name().is_some()
 }
 
-/// A camera sample's picture (top-down B,G,R,X rows).
-#[cfg(windows)]
-pub fn sample_pixels(sample: &windows::Win32::Media::MediaFoundation::IMFSample, w: u32, h: u32, stride: i32) -> Option<Vec<u8>> {
-    mf::pixels(sample, w, h, stride).ok()
-}
-
 /// Reads the recorded area straight from the graphics card (DXGI desktop duplication): the same
 /// picture Windows shows, without the slow screen copy (BitBlt) of the older way. The driver
 /// also says which parts of the screen changed and whether the pointer moved, so when nothing in

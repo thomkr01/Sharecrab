@@ -34,11 +34,11 @@ pub struct Now {
     pub listens: bool,
 }
 
-/// The menu's lines, in groups with a gap between them. `hotkeys`: as they are set.
-pub fn lines(now: Now, hotkeys: &[Hotkey]) -> Vec<Vec<Line>> {
+/// The menu's lines, in groups with a gap between them. `hotkeys`: as they are set. `offers`: what works here.
+pub fn lines(now: Now, hotkeys: &[Hotkey], offers: impl Fn(Action) -> bool) -> Vec<Vec<Line>> {
     let line = |action: Action, text| {
         let keys = hotkeys.iter().find(|h| h.key != 0 && h.action == action).map(|h| h.text().replace(" + ", "+"));
-        crate::sys::offers(action).then_some(Line { text, keys, on: None, does: Does::Action(action) })
+        offers(action).then_some(Line { text, keys, on: None, does: Does::Action(action) })
     };
     let capture = vec![
         line(Action::Region, "Capture region"),
@@ -60,7 +60,7 @@ pub fn lines(now: Now, hotkeys: &[Hotkey]) -> Vec<Vec<Line>> {
         vec![line(Action::RecordVideo, "Screen recording"), line(Action::RecordGif, "Screen recording (GIF)")]
     };
     let replay = if now.listens { "Replay on, microphone listening" } else { "Replay" };
-    record.push(crate::sys::offers(Action::SaveReplay).then_some(Line { text: replay, keys: None, on: Some(now.replay), does: Does::Replay }));
+    record.push(offers(Action::SaveReplay).then_some(Line { text: replay, keys: None, on: Some(now.replay), does: Does::Replay }));
     let rest = vec![
         line(Action::UploadClipboard, "Upload from clipboard"),
         line(Action::OpenScreenshotsFolder, "Screenshots folder"),
@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     fn texts(now: Now) -> Vec<&'static str> {
-        lines(now, &[]).iter().flatten().map(|l| l.text).collect()
+        lines(now, &[], crate::sys::offers).iter().flatten().map(|l| l.text).collect()
     }
 
     #[test]
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn a_line_names_its_keys() {
         let s = crate::settings::Settings::default();
-        let all = lines(Now::default(), &s.hotkeys);
+        let all = lines(Now::default(), &s.hotkeys, crate::sys::offers);
         let region = all.iter().flatten().find(|l| l.does == Does::Action(Action::Region)).unwrap();
         let set = s.hotkeys.iter().find(|h| h.key != 0 && h.action == Action::Region).map(|h| h.text().replace(" + ", "+"));
         assert_eq!(region.keys, set);

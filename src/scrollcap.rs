@@ -3,7 +3,7 @@
 //! it is, and an outline shows what is taken. All that it needs of the system it asks of a `System`,
 //! so that it is the same on each.
 
-use crate::capture::Rect;
+use crate::area::Rect;
 use crate::locks::Mutex;
 use crate::tasks::{Event, Shared};
 use image::RgbaImage;

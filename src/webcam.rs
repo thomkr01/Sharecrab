@@ -3,7 +3,7 @@
 //! size it's shown at (averaging all the pixels that fall together, so nothing is thrown away); the
 //! recorder lays it over each frame.
 
-use crate::capture::Rect;
+use crate::area::Rect;
 use crate::faults::{self, Code};
 use crate::locks::Mutex;
 use crate::settings::{Corner, Settings};
@@ -466,7 +466,7 @@ mod win {
             let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
             let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-            if let Some(px) = crate::rec_native::sample_pixels(&sample, w, h, stride) {
+            if let Ok(px) = crate::mf::pixels(&sample, w, h, stride) {
                 each(&px, w, h);
             }
         }

@@ -73,7 +73,8 @@ pub mod preview {
     pub type Next = Arc<Mutex<Option<RgbaImage>>>;
 
     /// Give each recording its own receiver so a slow GIF cannot open another capture.
-    pub fn recording(gif: bool, show: impl FnOnce(RgbaImage, Next, Box<dyn Fn() + Send>)) -> mpsc::Sender<PathBuf> {
+    /// `open`: how its file is opened.
+    pub fn recording(gif: bool, open: fn(&std::path::Path), show: impl FnOnce(RgbaImage, Next, Box<dyn Fn() + Send>)) -> mpsc::Sender<PathBuf> {
         let (tx, rx) = mpsc::channel();
         let Some(img) = says(if gif { "Saving GIF" } else { "Saving video" }, "Click to open when ready") else { return tx };
         let (saved, ready) = mpsc::channel::<PathBuf>();
@@ -90,7 +91,7 @@ pub mod preview {
             if let Some(ready) = ready.lock().ok().and_then(|mut slot| slot.take()) {
                 std::thread::spawn(move || {
                     if let Ok(path) = ready.recv() {
-                        crate::tasks::open_path(&path);
+                        open(&path);
                     }
                 });
             }
@@ -123,7 +124,7 @@ pub mod preview {
         #[test]
         fn a_saved_recording_says_so() {
             let mut shown = None;
-            let done = recording(false, |img, next, _| shown = Some((img, next)));
+            let done = recording(false, |_| (), |img, next, _| shown = Some((img, next)));
             let (saving, next) = shown.unwrap();
             assert!(next.lock().unwrap().is_none());
             done.send("a.mp4".into()).unwrap();
