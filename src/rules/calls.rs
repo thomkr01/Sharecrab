@@ -130,7 +130,7 @@ const RULES: &[Rule] = &[
             ("mp4meta.rs", 3, "changes some bytes in a file that was made just now"),
             ("namecount.rs", 1, "under another name first"),
             ("os/linux/files.rs", 4, "what opens a file for the others, and locks"),
-            ("os/windows/files.rs", 2, "what opens a file for the others"),
+            ("os/windows/files.rs", 3, "what opens a file for the others, and a look at whether one can go, which writes nothing"),
             ("rescue.rs", 1, "the code of a fault, for the next start"),
             ("safecopy.rs", 1, "a copy under a free name"),
             ("savefile.rs", 5, "this is the one way itself"),

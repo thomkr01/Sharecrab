@@ -9,6 +9,11 @@ use std::sync::mpsc::Sender;
 /// A file's size and time before it was deleted.
 pub(super) type Was = Option<crate::thumbs::Stamp>;
 
+/// How many weren't deleted. One that was gone before isn't one of them, but one on a drive that is gone is.
+fn stayed(paths: &[&Path], gone: &[bool], drive_there: impl Fn(&Path) -> bool) -> usize {
+    paths.iter().zip(gone).filter(|(path, gone)| !**gone && (path.symlink_metadata().is_ok() || !drive_there(path))).count()
+}
+
 impl App {
     pub(in crate::ui) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let answer = App::with(cx, |app, yes: bool, _, cx| app.delete_asked(yes, cx));
@@ -41,15 +46,16 @@ impl App {
             move || {
                 let paths: Vec<&Path> = all.iter().map(|it| Path::new(&it.path)).collect();
                 let was: Vec<_> = paths.iter().map(|p| std::fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))).ok()).collect();
-                let gone = crate::viewer::recycle(&paths, owner);
-                let kept = gone.iter().filter(|gone| !**gone).count();
+                let (gone, told) = crate::viewer::recycle(&paths, owner);
+                let kept = stayed(&paths, &gone, crate::os::files::drive_there);
                 let gone: HashMap<String, (u64, Was)> = all.iter().zip(was).zip(gone).filter(|(_, gone)| *gone).map(|((it, was), _)| (crate::os::files::one_name(Path::new(&it.path)), (it.id, was))).collect();
-                (gone, kept, all.len())
+                (gone, if told { 0 } else { kept }, all.len())
             },
             move |app, done, cx| {
                 drop(used);
                 let Some((gone, kept, of)) = done else { return };
-                // (Of a single one it's seen. Why was said, unless the person said no to deleting them for good.)
+                // (Of a single one it's seen. Those that couldn't go were told about: these are left, as the person said no to
+                // deleting them for good.)
                 if kept > 0 && of > 1 {
                     app.toast(format!("{kept} of {of} files weren't deleted."), false);
                 }
@@ -246,4 +252,11 @@ fn several_are_asked_about_with_their_number() {
     assert_eq!(asks(Gone::File, &[plain.clone(), plain.clone()]), format!("2 files go to {BIN}."));
     assert!(asks(Gone::File, &[plain.clone(), kept.clone()]).ends_with("stay online."));
     assert!(asks(Gone::File, &[plain.clone(), kept, key.clone()]).contains("3 files go") && asks(Gone::Entry, &[plain, key]).contains("If 1 of them is still online"));
+}
+
+#[test]
+fn files_of_a_drive_that_is_gone_were_not_deleted() {
+    let (there, missing) = (std::env::current_exe().unwrap(), Path::new("no-such-file-here"));
+    let count = |gone: [bool; 2], drive: bool| stayed(&[&there, missing], &gone, |_| drive);
+    assert_eq!([count([false, true], true), count([false, false], true), count([false, false], false), count([true, true], false)], [1, 1, 2, 0]);
 }

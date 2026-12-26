@@ -195,9 +195,69 @@ impl Drop for Placing {
     }
 }
 
-/// Into the Recycle Bin. Where there is none, Windows asks before it deletes for good; it also says
-/// what went wrong. Which files are gone is seen after it.
+/// Whether nothing keeps this file or folder from being deleted.
+fn can_go(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    OpenOptions::new().access_mode(DELETE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path).map(drop)
+}
+
+/// Into the Recycle Bin. Where there is none, Windows asks before it deletes for good, once for all of them.
+/// Which files are gone is seen after it.
 pub fn recycle(paths: &[&Path], owner: isize) -> Result<(), Kept> {
+    all_that_can(paths, |go| into_bin(go, owner))
+}
+
+/// Windows stops at the first one that can't go, says nothing, and leaves all that come after it. So `job` gets
+/// only those that can, and again what is left when it stopped: without the one that it stops at twice.
+fn all_that_can(paths: &[&Path], mut job: impl FnMut(&[&Path]) -> Result<(), i32>) -> Result<(), Kept> {
+    let look = |failed: &[(&Path, io::Error)]| {
+        let (mut go, mut stay) = (Vec::new(), Vec::new());
+        for path in paths.iter().filter(|path| failed.iter().all(|(f, _)| f != *path)) {
+            match can_go(path) {
+                Ok(()) => go.push(*path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => stay.push((*path, e)),
+            }
+        }
+        (go, stay)
+    };
+    let (mut failed, mut before, mut stopped) = (Vec::new(), None, None);
+    let mut stay = loop {
+        let (go, stay) = look(&failed);
+        let Some(&first) = go.first() else { break stay };
+        if let Some(code) = stopped {
+            if before == Some(first) {
+                failed.push((first, no_bin(code)));
+                continue;
+            }
+            before = Some(first);
+        }
+        match job(&go) {
+            Ok(()) => break stay,
+            Err(code) => stopped = Some(code),
+        }
+    };
+    stay.append(&mut failed);
+    let Some((first, why)) = stay.first() else { return Ok(()) };
+    let which = match stay.len() {
+        1 => first.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        n => format!("{n} files"),
+    };
+    let says = if stay.iter().all(|(_, e)| used(e)) { format!("Another program uses {which}.") } else { format!("Couldn't delete {which}: {why}") };
+    Err(Kept { says, why: why.to_string() })
+}
+
+/// What a number of Windows' own delete says: it has some that mean something else everywhere else.
+fn no_bin(code: i32) -> io::Error {
+    match code {
+        0x71..=0x88 | 0xB7 | 0x402 | 0x10000.. => io::Error::other(format!("Windows gives the number {code:#x}.")),
+        _ => io::Error::from_raw_os_error(code),
+    }
+}
+
+/// Fine also when the person said no.
+fn into_bin(paths: &[&Path], owner: isize) -> Result<(), i32> {
+    use windows_sys::Win32::Foundation::ERROR_CANCELLED;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
@@ -209,12 +269,12 @@ pub fn recycle(paths: &[&Path], owner: isize) -> Result<(), Kept> {
         job.wFunc = FO_DELETE;
         job.pFrom = from.as_ptr();
         job.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
-        SHFileOperationW(&mut job);
+        let code = SHFileOperationW(&mut job);
         if com {
             CoUninitialize();
         }
+        if code == 0 || code == ERROR_CANCELLED as i32 || job.fAnyOperationsAborted != 0 { Ok(()) } else { Err(code) }
     }
-    Ok(())
 }
 
 /// This program, to start it again with other arguments.
@@ -287,4 +347,35 @@ pub fn open_alone(p: &Path) -> std::io::Result<File> {
     how.create(true).truncate(false).read(true).write(true);
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
     how.open(p)
+}
+
+#[test]
+fn files_that_are_open_stay_and_are_told_about() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-stays-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let files = ["a.txt", "b.txt"].map(|name| dir.join(name));
+    let open = files.each_ref().map(|f| create_alone(f).unwrap());
+    let says = |of: &[&Path]| recycle(of, 0).err().map(|kept| kept.says);
+    assert_eq!(says(&[&files[0]]).as_deref(), Some("Another program uses a.txt."));
+    assert_eq!(says(&[&files[0], &files[1]]).as_deref(), Some("Another program uses 2 files."));
+    drop(open);
+    assert!(files.iter().all(|f| can_go(f).is_ok()) && can_go(&dir).is_ok());
+    // The first one is opened after it was looked at: the job stops there, and is done once more for the other.
+    let (all, mut open, mut jobs) = (files.each_ref().map(|f| f.as_path()), None, Vec::new());
+    let kept = all_that_can(&all, |go| {
+        open.get_or_insert_with(|| open_alone(&files[0]).unwrap());
+        jobs.push(go.len());
+        go.iter().try_for_each(|f| std::fs::remove_file(f).map_err(|e| e.raw_os_error().unwrap()))
+    });
+    assert_eq!((kept.err().map(|kept| kept.says).as_deref(), jobs, files[1].exists()), (Some("Another program uses a.txt."), vec![2, 1], false));
+    // One that never goes is told about, and tried twice.
+    drop(open);
+    let mut jobs = 0;
+    let kept = all_that_can(&all, |_| { jobs += 1; Err(0x78) });
+    assert_eq!((kept.err().map(|kept| kept.says).as_deref(), jobs), (Some("Couldn't delete a.txt: Windows gives the number 0x78."), 2));
+    // It doesn't stop those after it.
+    std::fs::write(&files[1], "").unwrap();
+    let kept = all_that_can(&all, |go| go.iter().try_for_each(|f| if *f == files[0] { Err(0xB7) } else { std::fs::remove_file(f).map_err(|_| 1) }));
+    assert_eq!((kept.err().map(|kept| kept.says).as_deref(), files[1].exists()), (Some("Couldn't delete a.txt: Windows gives the number 0xb7."), false));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

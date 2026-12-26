@@ -69,8 +69,8 @@ fn edit(path: &Path) {
 }
 
 /// Into the Recycle Bin, all with one question at the most. Where there is none (a USB stick, a network folder),
-/// Windows asks before it deletes for good; it also says what went wrong. For each whether it's gone.
-pub fn recycle(paths: &[&Path], owner: isize) -> Vec<bool> {
+/// Windows asks before it deletes for good. For each whether it's gone, and whether it was said why one stays.
+pub fn recycle(paths: &[&Path], owner: isize) -> (Vec<bool>, bool) {
     // Its text goes from the search before, and once more after: Windows may ask something, and
     // meanwhile others may read and keep text.
     paths.iter().for_each(|path| crate::squeeze::forget(path));
@@ -82,13 +82,14 @@ pub fn recycle(paths: &[&Path], owner: isize) -> Vec<bool> {
     // A thread of its own: Windows may ask something there.
     let done = std::thread::scope(|s| s.spawn(|| faults::run(Code::Delete, || crate::sys::files::recycle(&there, owner))).join().ok().flatten());
     // (None: it broke off, and that was told.)
+    let told = !matches!(done, Some(Ok(())));
     if let Some(Err(kept)) = done {
         faults::report_as(Code::Delete, kept.says, kept.why);
     }
     index.change(paths, || ());
     // (Some can be gone and others not.)
     let gone = |path: &Path| path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && crate::os::files::drive_there(path);
-    paths.iter().zip(was).map(|(path, was)| was && gone(path)).collect()
+    (paths.iter().zip(was).map(|(path, was)| was && gone(path)).collect(), told)
 }
 
 /// The least height of the bar at the bottom.
@@ -310,7 +311,7 @@ impl Viewer {
             move || {
                 // (Only what this one meets.)
                 let _ = faults::untold();
-                recycle(&[&path], owner) == [true]
+                recycle(&[&path], owner).0 == [true]
             }
         });
         cx.spawn_in(window, async move |this, cx| {
