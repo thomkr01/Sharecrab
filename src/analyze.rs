@@ -35,12 +35,15 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
         }]
     })
     .to_string();
-    let mut req = ureq::post(s.ai_endpoint.trim()).config().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false)
-        .timeout_connect(Some(std::time::Duration::from_secs(30)))
-        // A model on this PC can think for minutes.
-        .timeout_recv_response(Some(std::time::Duration::from_secs(600)))
-        .build().header("Content-Type", "application/json").header("User-Agent", "Sharecrab");
-    let key = crate::cloud::kept(KEY_NAME);
+    answered(s.ai_endpoint.trim(), crate::cloud::kept(KEY_NAME), body, SILENT)
+}
+
+/// How long the service can say nothing, before its answer or in the middle of it. A model on this PC can think
+/// for minutes, and some services begin their answer before they think.
+const SILENT: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn answered(at: &str, key: Option<String>, body: String, silent: std::time::Duration) -> Result<String, String> {
+    let mut req = crate::cloud::post(at).config().timeout_recv_response(Some(silent)).timeout_per_read(Some(silent)).build().header("Content-Type", "application/json");
     if let Some(k) = &key {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }
@@ -75,5 +78,30 @@ mod tests {
         assert_eq!(super::base64(b"Ma"), "TWE=");
         assert_eq!(super::base64(b"M"), "TQ==");
         assert_eq!(super::base64(b""), "");
+    }
+
+    /// A service that goes silent in the middle of its answer is given up on, and a whole answer is read.
+    #[test]
+    fn a_silent_service_is_given_up_on() {
+        use std::io::{Read, Write};
+        let ask = |answer: &'static str| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}/", server.local_addr().unwrap());
+            let taken = std::thread::spawn(move || {
+                let (mut c, _) = server.accept().unwrap();
+                assert!(c.read(&mut [0; 4096]).unwrap() > 0);
+                c.write_all(answer.as_bytes()).unwrap();
+                // (Until the other side goes.)
+                while let Ok(1..) = c.read(&mut [0; 4096]) {}
+            });
+            let start = std::time::Instant::now();
+            let said = super::answered(&at, None, "{}".into(), std::time::Duration::from_millis(300));
+            assert!(start.elapsed().as_secs() < 5);
+            taken.join().unwrap();
+            said
+        };
+        assert!(ask("").unwrap_err().contains("timeout"));
+        assert!(ask("HTTP/1.1 200 X\r\nContent-Length: 51\r\n\r\n{\"choices\":").unwrap_err().contains("timeout"));
+        assert_eq!(ask("HTTP/1.1 200 X\r\nContent-Length: 47\r\n\r\n{\"choices\":[{\"message\":{\"content\":\" A cat \"}}]}").unwrap(), "A cat");
     }
 }

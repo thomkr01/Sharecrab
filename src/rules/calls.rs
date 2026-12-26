@@ -375,7 +375,6 @@ const RULES: &[Rule] = &[
         counts: all,
         of: everywhere,
         known: &[
-            ("analyze.rs", 1, "an answer that can take minutes: it has its own limits, and follows no redirect"),
             ("cloud.rs", 1, "this is the one way itself"),
             ("updates.rs", 1, "the check for updates, which has to be quick, sent through `cloud::get`"),
         ],
