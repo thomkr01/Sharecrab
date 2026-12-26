@@ -370,6 +370,8 @@ pub fn places_in(text: &str) -> Vec<Place<'_>> {
 enum Change {
     /// Lines for its end.
     Lines(String),
+    /// `put_back`: those of its items that come back, and the others of their seconds.
+    Back(Vec<(bool, Item)>),
     Edit(Box<dyn Fn(&mut Vec<Item>) + Send>),
 }
 
@@ -384,6 +386,15 @@ fn write_kept(p: &Path, kept: &mut Vec<Change>) -> std::io::Result<()> {
     while let Some(change) = kept.first() {
         match change {
             Change::Lines(lines) => add_lines(p, lines, |f, b| f.write_all(b))?,
+            Change::Back(all) => {
+                if let Some(dir) = p.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let _turn = turn(p)?;
+                let now = if all.iter().all(|(back, _)| *back) { String::new() } else { read(p)? };
+                let lines = in_order(all, &now);
+                add_in_turn(p, &lines, |f, b| f.write_all(b))?;
+            }
             Change::Edit(edit) => change_file(p, edit)?,
         }
         kept.remove(0);
@@ -405,8 +416,13 @@ pub fn leave() -> bool {
 }
 
 fn leave_beside(p: &Path, kept: &[Change]) -> bool {
-    let lines: String = kept.iter().filter_map(|c| if let Change::Lines(l) = c { Some(l.as_str()) } else { None }).collect();
-    let all = kept.iter().all(|c| matches!(c, Change::Lines(_)));
+    let lines = |c: &Change| match c {
+        Change::Lines(lines) => lines.clone(),
+        Change::Back(all) => in_order(all, ""),
+        Change::Edit(_) => String::new(),
+    };
+    let lines: String = kept.iter().map(lines).collect();
+    let all = !kept.iter().any(|c| matches!(c, Change::Edit(_)));
     (lines.is_empty() || crate::savefile::write_whole(&p.with_extension("left"), lines.as_bytes()).is_ok()) && all
 }
 
@@ -474,6 +490,10 @@ fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]
         std::fs::create_dir_all(dir)?;
     }
     let _turn = turn(p)?;
+    add_in_turn(p, lines, write)
+}
+
+fn add_in_turn(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
     let mut f = when_free(SHORT_WAIT, files::used, || files::open_alone(p))?;
     let end = f.seek(SeekFrom::End(0))?;
     let mut last = [b'\n'];
@@ -602,16 +622,21 @@ pub fn remove(ids: &[u64]) {
     tidy_soon();
 }
 
-/// Items are in the history again. `all`, the newest first: they and the others of the same seconds, as only the
-/// order of the lines tells which of those is newer.
-pub fn put_back<'a>(all: impl DoubleEndedIterator<Item = &'a Item>) {
-    save(Change::Lines(in_order(all)));
+/// `back` are in the history again. `all`: the history, the newest first. The others of the same seconds are written
+/// anew too, as only the order of the lines tells which of those is newer.
+pub fn put_back(back: &HashSet<u64>, all: &[Item]) {
+    let seconds: HashSet<u64> = all.iter().filter(|i| back.contains(&i.id)).map(|i| i.unix).collect();
+    save(Change::Back(all.iter().filter(|i| seconds.contains(&i.unix)).map(|i| (back.contains(&i.id), i.clone())).collect()));
     tidy_soon();
 }
 
-/// A line that is written again stays in its place, unless its item was removed before.
-fn in_order<'a>(all: impl DoubleEndedIterator<Item = &'a Item>) -> String {
-    all.rev().filter_map(|i| Some(removal(i.id) + &serde_json::to_string(i).ok()? + "\n")).collect()
+/// Their lines, the oldest first. `now`, the history's text: another Sharecrab can have changed or removed one of those
+/// that were there all the time. (A line that is written again stays in its place, unless its item was removed before.)
+fn in_order(all: &[(bool, Item)], now: &str) -> String {
+    let others: HashSet<u64> = all.iter().filter(|(back, _)| !back).map(|(_, i)| i.id).collect();
+    let now: HashMap<u64, &str> = if others.is_empty() { HashMap::new() } else { places_in(now).into_iter().filter(|p| others.contains(&p.id)).map(|p| (p.id, p.line)).collect() };
+    let line = |(back, item): &(bool, Item)| if *back { serde_json::to_string(item).ok() } else { now.get(&item.id).map(|l| l.to_string()) };
+    all.iter().rev().filter_map(|one| Some(removal(one.1.id) + &line(one)? + "\n")).collect()
 }
 
 /// The items of a history file as the lists have them: the newest first, also those of the same second.
@@ -1005,21 +1030,28 @@ mod tests {
     fn what_comes_back_has_its_place() {
         let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":7}}\n");
         let before: String = (1..=5).map(line).collect();
-        let items = parse(&before);
-        let text = before.clone() + &removal(2) + &removal(4) + &in_order(items.iter().rev());
-        let ids = |text: &str| parse(text).iter().map(|i| i.id).collect::<Vec<_>>();
-        assert_eq!(ids(&text), [1, 2, 3, 4, 5]);
-        assert_eq!(ids(&tidied(&read_lines(&text), false)), [1, 2, 3, 4, 5]);
-        // The lists have them in the order of the file, also those of a backup.
         let mut all = parse(&before);
         newest_first(&mut all);
         assert!(all.iter().map(|i| i.id).eq([5, 4, 3, 2, 1]));
+        // Those of a backup have the order of its file.
         let mut list = parse(&(line(6) + &line(7)));
         newest_first(&mut list);
         assert_eq!(add_to_list(&mut list, parse(&before)), 5);
         let mut next = parse(&(line(6) + &line(7) + &before));
         newest_first(&mut next);
         assert!(list.iter().map(|i| i.id).eq(next.iter().map(|i| i.id)));
+        let all: Vec<_> = all.into_iter().map(|i| (i.id == 2 || i.id == 4, i)).collect();
+        let now = before + &removal(2) + &removal(4);
+        let text = now.clone() + &in_order(&all, &now);
+        let ids = |text: &str| parse(text).iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(&text), [1, 2, 3, 4, 5]);
+        assert_eq!(ids(&tidied(&read_lines(&text), false)), [1, 2, 3, 4, 5]);
+        // Another Sharecrab has uploaded one of them meanwhile, and removed one.
+        let linked = line(3).replace("\"unix\"", "\"url\":\"https://x.test/a\",\"unix\"");
+        let now = now + &linked + &removal(5);
+        let text = now.clone() + &in_order(&all, &now);
+        assert_eq!(ids(&text), [1, 2, 3, 4]);
+        assert_eq!(parse(&text)[2].url, "https://x.test/a");
     }
 
     /// The window goes on adding and removing while the file is made tidy.

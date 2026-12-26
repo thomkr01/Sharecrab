@@ -139,8 +139,7 @@ impl App {
         };
         self.toasts.retain(|t| !t.undo);
         let back = put_back(&mut self.items, items);
-        let seconds: HashSet<u64> = back.iter().map(|i| i.unix).collect();
-        history::put_back(self.items.iter().filter(|i| seconds.contains(&i.unix)));
+        history::put_back(&back.iter().map(|i| i.id).collect(), &self.items);
         let n = back.len();
         self.toast(if n == 1 { "Back in the history".to_string() } else { format!("{n} back in the history") }, false);
         // (After the text has left the disk: else that would take it again.)

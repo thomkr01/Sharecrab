@@ -283,7 +283,8 @@ mod tests {
         add(&p, &removal(7));
         tidy(&p).unwrap();
         assert_eq!(ids(&week(1)), [6, 8]);
-        let undo = in_order(parse(&(6..=8).map(same).collect::<String>()).iter().rev());
+        let whole = (6..=8).map(same).collect::<String>();
+        let undo = in_order(&parse(&whole).into_iter().rev().map(|i| (i.id == 7, i)).collect::<Vec<_>>(), &whole);
         add(&p, &undo);
         tidy(&p).unwrap();
         assert!(std::fs::read(week(1)).unwrap() == text);
