@@ -98,6 +98,10 @@ the link for you. It uploads nothing until you choose it.
 
 ## Find it again
 
+To select several captures, hold **Ctrl** or **Shift** and click, press **Ctrl+A**, or draw a frame around them with the
+mouse. You can then copy, upload, remove or delete them together. If you remove captures from the history by mistake,
+select **Undo** or press **Ctrl+Z**.
+
 The Gallery and the History keep all your captures. The search looks at names and dates, and also at the text inside your
 pictures.
 

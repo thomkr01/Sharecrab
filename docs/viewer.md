@@ -26,7 +26,7 @@ its folder.
 | Esc | Leave the full screen |
 | Space | Play and pause |
 | Ctrl + C | Copy the picture at full size |
-| Delete | Move the file to the Recycle Bin (Linux: the trash), after a question |
+| Delete | Move the file to the Recycle Bin (on Linux, the Trash), after a question |
 
 ## Edit a video
 
