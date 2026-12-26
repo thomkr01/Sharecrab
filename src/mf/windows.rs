@@ -1505,14 +1505,24 @@ fn a_still_scene_has_key_pictures() {
     let _s = Session::start().unwrap();
     let file = std::env::temp_dir().join(format!("sharecrab-keys-{}.mp4", crate::naming::random_u64()));
     let writer = Writer::set_up(&file, 320, 240, 30, 2000, 0, RECORDING).unwrap();
+    // The encoder makes the next picture that it takes a key picture. In a recording none waits for it. Here they
+    // come much faster, so it gets the time to take them all before one is asked for.
+    let waiting = || unsafe {
+        let mut now = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+        writer.writer.GetStatistics(writer.stream, &mut now).unwrap();
+        now.qwNumSamplesReceived - now.qwNumSamplesEncoded
+    };
     for n in 0..70i64 {
+        let start = std::time::Instant::now();
+        while n % 20 == 0 && waiting() > 0 && start.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         writer.write(&[90, 60, 30, 255].repeat(320 * 240), n * 5_000_000, 5_000_000).unwrap();
     }
     writer.finish().unwrap();
     let keys = [150_000_000, 250_000_000, 340_000_000].map(|t| unsafe { key_before(&file, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, t) }.unwrap());
     std::fs::remove_file(&file).unwrap();
-    // (The encoder makes the next picture that it takes one. Here they come faster than it takes them, so that can be
-    // one from a little before.)
+    // (An encoder can keep some to itself.)
     assert!(keys.iter().zip([100_000_000i64, 200_000_000, 300_000_000]).all(|(k, at)| (at - 30_000_000..=at + 5_000_000).contains(k)), "{keys:?}");
 }
 

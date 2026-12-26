@@ -40,7 +40,7 @@ const TYPED_PLACES: usize = 17;
 const TYPED_COLOURS: usize = 63;
 
 /// Fixed waits in tests (`sleep`).
-const WAITS_IN_TESTS: usize = 100;
+const WAITS_IN_TESTS: usize = 101;
 
 /// `now` against the number in this file. `slack`: how far below it can be, as several changes meet.
 fn only_down(what: &str, now: usize, most: usize, slack: usize) -> Option<String> {
