@@ -7,6 +7,7 @@ mod hide;
 mod look;
 mod paint;
 mod shapes;
+mod steps;
 #[cfg(test)]
 mod sums;
 mod tools;
@@ -20,6 +21,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHand
 use crate::letters::{lift, text_rect};
 use paint::{render, Screen};
 use shapes::{corners, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
+use steps::{State, Steps};
 pub(crate) use tools::Tool;
 use tools::{Area, Does};
 use crate::kinds::EditorStyle;
@@ -68,8 +70,6 @@ fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
     SHAPE_CLIP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-type Snapshot = (Arc<RgbaImage>, Vec<Shape>, Numbering);
-
 pub struct Editor {
     /// The file that was opened. Nothing here writes to it.
     pub source: Option<PathBuf>,
@@ -79,8 +79,7 @@ pub struct Editor {
     pub pending: Option<Pending>,
     base: Arc<RgbaImage>,
     shapes: Vec<Shape>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    steps: Steps,
     /// The picture on the graphics card, and which one that is.
     tex: Option<(Arc<RgbaImage>, Pic)>,
     tool: Tool,
@@ -226,8 +225,7 @@ impl Editor {
             original: base.clone(),
             base,
             shapes: Vec::new(),
-            undo: Vec::new(),
-            redo: Vec::new(),
+            steps: Steps::default(),
             tex: None,
             tool: Tool::Arrow,
             style: Style { color: COLORS[0], width: 4.0, fill: false, size: 28.0, back: false },
@@ -923,11 +921,7 @@ impl Editor {
         match self.sel_drag.take() {
             Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::Point { orig, .. } | SelDrag::Rotate { orig, .. }) => {
                 if orig != self.shapes {
-                    self.undo.push((self.base.clone(), orig, self.step));
-                    if self.undo.len() > 60 {
-                        self.undo.remove(0);
-                    }
-                    self.redo.clear();
+                    self.steps.add(orig, self.step);
                     self.changed = true;
                     self.sel_snapped = false;
                 }
@@ -957,20 +951,21 @@ impl Editor {
     }
 
     fn snapshot(&mut self) {
-        self.undo.push((self.base.clone(), self.shapes.clone(), self.step));
-        if self.undo.len() > 60 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.add(self.shapes.clone(), self.step);
         self.changed = true;
+    }
+
+    fn state(&mut self) -> State {
+        (self.base.clone(), std::mem::take(&mut self.shapes), self.step)
     }
 
     fn undo(&mut self) {
         self.commit_typing();
         self.drop_selection();
-        if let Some(s) = self.undo.pop() {
-            self.redo.push((self.base.clone(), self.shapes.clone(), self.step));
-            self.go_to(s);
+        if self.steps.can_undo() {
+            let now = self.state();
+            let before = self.steps.undo(now);
+            self.go_to(before);
         }
     }
 
@@ -980,21 +975,28 @@ impl Editor {
             self.commit_typing();
         }
         self.drop_selection();
-        if let Some(s) = self.redo.pop() {
-            self.undo.push((self.base.clone(), self.shapes.clone(), self.step));
-            self.go_to(s);
+        if self.steps.can_redo() {
+            let now = self.state();
+            let after = self.steps.redo(now);
+            self.go_to(after);
         }
     }
 
-    fn go_to(&mut self, (base, shapes, step): Snapshot) {
+    fn go_to(&mut self, (base, shapes, step): State) {
         self.changed = true;
-        self.new_base(base);
+        self.show_base(base);
         (self.shapes, self.step) = (shapes, step);
+    }
+
+    /// The picture is changed, after `snapshot`: only in this area, or (None) all of it.
+    fn new_base(&mut self, base: Arc<RgbaImage>, area: Option<Area>) {
+        self.steps.changes(&self.base, area);
+        self.show_base(base);
     }
 
     /// Another picture under the shapes. The adjustments start again from this one: they would
     /// bring the old one back, with what was redacted in it.
-    fn new_base(&mut self, base: Arc<RgbaImage>) {
+    fn show_base(&mut self, base: Arc<RgbaImage>) {
         // (Cut or turned: all of it is shown again.)
         if self.base.dimensions() != base.dimensions() {
             self.look.show_all();
@@ -1065,7 +1067,7 @@ impl Editor {
     /// Draws the shapes in first, so nothing drawn is lost, then cuts.
     fn crop(&mut self, area: Area) {
         let flat = render(&self.base, &self.shapes);
-        self.new_base(Arc::new(crate::shrink::cut(&flat, area)));
+        self.new_base(Arc::new(crate::shrink::cut(&flat, area)), None);
         self.shapes.clear();
         self.drop_selection();
     }
@@ -1088,7 +1090,7 @@ impl Editor {
         let done = change(&crate::shrink::cut(&self.base, area));
         let mut img = (*self.base).clone();
         crate::shrink::put(&mut img, &done, (area.0, area.1));
-        self.new_base(Arc::new(img));
+        self.new_base(Arc::new(img), Some(area));
     }
 
     /// Where a text was typed, what, and which one it was before.
@@ -1666,7 +1668,7 @@ impl Editor {
             let b = btn(label).enabled(on).click(Self::act(cx, f));
             if short { b.tip(format!("{}. Shortcut: {keys}", split(label).1)).sign(move |b, r, c| b.icon(r.center(), sign, r.height(), c)) } else { b.tip(keys.to_string()) }
         };
-        [step("↶ Undo", "↩", "Ctrl+Z", !self.undo.is_empty(), Self::undo), step("↷ Redo", "↪", "Ctrl+Y", !self.redo.is_empty(), Self::redo)]
+        [step("↶ Undo", "↩", "Ctrl+Z", self.steps.can_undo(), Self::undo), step("↷ Redo", "↪", "Ctrl+Y", self.steps.can_redo(), Self::redo)]
     }
 
     /// Undo and redo, `short` as for the tools.
@@ -1779,7 +1781,9 @@ impl Editor {
         }
         let (orig, set) = self.adjusting.get_or_insert_with(|| (self.base.clone(), a));
         *set = a;
-        self.base = if a.is_none() { orig.clone() } else { Arc::new(adjust(orig, &a)) };
+        let base = if a.is_none() { orig.clone() } else { Arc::new(adjust(orig, &a)) };
+        self.steps.changes(&self.base, None);
+        self.base = base;
         // (Saved with the panel open: this is a new change, and no new step.)
         self.changed = true;
     }
@@ -1790,7 +1794,7 @@ impl Editor {
         self.snapshot();
         let mut recipe = crate::photo_edit::Recipe::default();
         recipe.turn(t);
-        self.new_base(Arc::new(recipe.apply(render(&self.base, &self.shapes))));
+        self.new_base(Arc::new(recipe.apply(render(&self.base, &self.shapes))), None);
         self.shapes.clear();
         self.drop_selection();
     }
@@ -1807,11 +1811,11 @@ impl Editor {
             let _ = this.update(cx, |e, cx| {
                 e.removing = false;
                 match done {
-                    // The picture itself was changed meanwhile: that change stays.
-                    Ok(_) if !Arc::ptr_eq(&e.base, &base) => e.note = Some("The picture changed meanwhile: remove the background again.".into()),
+                    // The picture itself was changed meanwhile: that change stays. (Undone, it's the same again.)
+                    Ok(_) if e.base != base => e.note = Some("The picture changed meanwhile: remove the background again.".into()),
                     Ok(img) => {
                         e.snapshot();
-                        e.new_base(Arc::new(img));
+                        e.new_base(Arc::new(img), None);
                         e.note = None;
                     }
                     Err(m) => e.note = Some(faults::noted(Code::Action, &m)),
@@ -2497,7 +2501,7 @@ mod tests {
         e.raster_op(Tool::Crop, Pos2::new(0.0, 0.0), Pos2::new(20.0, 20.0));
         slide(&mut e, 20.0);
         assert_eq!(e.base.dimensions(), (20, 20), "the cut part is back");
-        while !e.undo.is_empty() {
+        while e.steps.can_undo() {
             e.undo();
         }
         let plain = e.base.clone();
@@ -2583,7 +2587,7 @@ mod tests {
         assert!((moved.center().y - 130.0).abs() < 0.01, "middle {:?}", moved.center());
         assert!(e.guide_lines.contains(&Guide::H(130.0)));
         e.end_select_drag(1.0);
-        assert_eq!(e.undo.len(), 4, "the move is one undo step");
+        assert_eq!(e.steps.len(), 4, "the move is one undo step");
         // Alt: placed freely.
         e.guide_lines.clear();
         e.sel_drag = Some(SelDrag::Move { start: moved.center(), orig: e.shapes.clone() });
@@ -2788,11 +2792,11 @@ mod tests {
         assert_eq!(e.tool, Tool::Select);
         assert_eq!(e.selected, vec![0]);
         // Drag it 40 picture pixels right.
-        let undo_before = e.undo.len();
+        let undo_before = e.steps.len();
         drag(&mut e, p, p + vec2(40.0, 0.0));
         let b = e.shapes[0].bounds();
         assert!((b.min.x - 90.0).abs() < 1.5 && (b.min.y - 50.0).abs() < 1.5, "moved to {b:?}");
-        assert_eq!(e.undo.len(), undo_before + 1);
+        assert_eq!(e.steps.len(), undo_before + 1);
         // A drag on empty space around the step picks it alone.
         drag(&mut e, Pos2::new(250.0, 160.0), Pos2::new(350.0, 250.0));
         assert_eq!(e.selected, vec![1]);
@@ -3050,7 +3054,7 @@ mod tests {
         // Pulled up, then another one in the second half, pulled down.
         drag(&mut e, p(300.0, 300.0), p(300.0, 200.0));
         assert!(near(pts(&e)[1], p(300.0, 200.0)), "{:?}", pts(&e));
-        assert_eq!(e.undo.len(), 3);
+        assert_eq!(e.steps.len(), 3);
         let one = e.shapes[0].clone();
         let on = curve(&pts(&e));
         // One bend in the middle makes an even arc.
@@ -3281,7 +3285,7 @@ mod tests {
         e.drag_select(c + vec2(a.cos(), a.sin()) * 50.0, 5.0, true, false);
         assert!((e.shapes[0].frame().unwrap().1 - 87f32.to_radians()).abs() < 1e-3);
         e.end_select_drag(1.0);
-        assert_eq!(e.undo.len(), 2, "the turn is one undo step");
+        assert_eq!(e.steps.len(), 2, "the turn is one undo step");
         // Turned 87 degrees: picked where it is now, not where it was.
         assert_eq!(e.hit_at(Pos2::new(150.0, 105.0), 1.0), Some(0));
         assert_eq!(e.hit_at(Pos2::new(110.0, 150.0), 1.0), None);
