@@ -7,6 +7,8 @@ mod hide;
 mod look;
 mod paint;
 mod shapes;
+#[cfg(test)]
+mod sums;
 mod tools;
 
 use crate::faults::{self, Code};
