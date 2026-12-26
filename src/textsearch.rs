@@ -4,6 +4,7 @@
 use crate::history::Item;
 use crate::plaintext::simple;
 use crate::textindex::{Texts, Words};
+use memchr::memmem::Finder;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -27,8 +28,10 @@ impl Search {
         let this = (search.to_string(), version, self.changes);
         match &self.found {
             Some((f, places)) if *f == this => places.clone(),
-            _ => {
-                let places = Rc::new(found(search, items, &self.texts));
+            before => {
+                // More was typed at the end: only what was found can still fit.
+                let less = before.as_ref().filter(|((s, v, c), _)| (*v, *c) == (version, self.changes) && simple(search).starts_with(&simple(s)));
+                let places = Rc::new(found(search, items, &self.texts, less.map(|(_, places)| &***places)));
                 self.found = Some((this, places.clone()));
                 places
             }
@@ -77,24 +80,38 @@ impl Search {
 /// The items in which every searched word is found. First those it's about: the words are in the window
 /// it was taken of or the date, or are `named` in the file's name or the link. Then those that only have
 /// them in the text on the screen, or elsewhere in the path or the link. Both as they are in `items`.
-fn found(search: &str, items: &[Item], texts: &Texts) -> Vec<usize> {
+/// `among`: the places it can only be in.
+fn found(search: &str, items: &[Item], texts: &Texts, among: Option<&[usize]>) -> Vec<usize> {
     let search = simple(search);
-    let words: Vec<&str> = search.split_whitespace().collect();
-    let (mut about, mut others) = (Vec::new(), Vec::new());
+    let words: Vec<(&str, Finder)> = search.split_whitespace().map(|w| (w, Finder::new(w))).collect();
+    let mut all: Vec<usize> = among.map_or_else(|| (0..items.len()).collect(), <[usize]>::to_vec);
+    all.sort_unstable();
+    if words.is_empty() {
+        return all;
+    }
     let none = Words::default();
-    for (n, i) in items.iter().enumerate() {
+    // Some(true): it's about the words.
+    let fits = |i: &Item| {
         let read = texts.get(&i.id).unwrap_or(&none);
         let (name, url) = (simple(&i.file_name()), simple(&i.url));
-        let is_about = |w: &&str| read.window.contains(*w) || i.time.contains(*w) || named(&name, w) || named(&url, w);
+        let is_about = |(w, find): &(&str, Finder)| has(&read.window, find) || has(&i.time, find) || named(&name, w) || named(&url, w);
         if words.iter().all(is_about) {
-            about.push(n);
-        } else if words.iter().all(|w| is_about(w) || read.text.contains(w) || url.contains(w) || simple(&i.path).contains(w)) {
-            others.push(n);
+            return Some(true);
         }
-    }
-    about.append(&mut others);
-    about
+        let path = simple(&i.path);
+        words.iter().all(|w| is_about(w) || has(&url, &w.1) || has(&path, &w.1) || has(&read.text, &w.1)).then_some(false)
+    };
+    let fitting = crate::cores::parts(&all, LEAST_ITEMS, |_, places| places.iter().filter_map(|n| Some((*n, fits(items.get(*n)?)?))).collect());
+    let (about, others): (Vec<_>, Vec<_>) = fitting.into_iter().partition(|(_, about)| *about);
+    about.into_iter().chain(others).map(|(n, _)| n).collect()
 }
+
+fn has(text: &str, word: &Finder) -> bool {
+    word.find(text.as_bytes()).is_some()
+}
+
+/// So many items are worth a thread of their own.
+const LEAST_ITEMS: usize = 1000;
 
 /// Is this word in a file's name or a link on purpose? They often are random letters, and any few of
 /// those are in one of them. So it has to be the start of a word there, or all of it when it's short.
@@ -149,7 +166,7 @@ mod tests {
             ("2026-12-27 blocks", vec![2]),
             ("blocks nowhere", vec![]),
         ] {
-            assert_eq!(found(search, &items, &texts), ids, "{search}");
+            assert_eq!(found(search, &items, &texts, None), ids, "{search}");
         }
     }
 
@@ -168,7 +185,7 @@ mod tests {
         let items = [item(1, "2BuZMcvKE7.png", ""), item(2, "a.png", "https://x.test/aMC4.png"), item(3, "b.png", ""), item(4, "MC_server.png", ""), item(5, "c.png", "")];
         let texts = HashMap::from([(3, words("browser News", "MC")), (5, words("javaw MC 1.21", ""))]);
         // All of them are still found.
-        assert_eq!(found("mc", &items, &texts), [3, 4, 0, 1, 2]);
+        assert_eq!(found("mc", &items, &texts, None), [3, 4, 0, 1, 2]);
     }
 
     #[test]
@@ -181,8 +198,25 @@ mod tests {
             ("", vec![0, 1]), (" ", vec![0, 1]), ("firefox", vec![0]), ("blabaer", vec![0]), ("rød BLÅBÆR", vec![0]), ("grot firefox", vec![0]),
             ("faktura 2026-12-22", vec![1]), ("café strasse", vec![1]), ("abc", vec![0, 1]), ("blåbær faktura", vec![]),
         ] {
-            assert_eq!(found(search, &items, &texts), ids, "{search}");
+            assert_eq!(found(search, &items, &texts, None), ids, "{search}");
         }
+    }
+
+    /// Typing goes on from what was found so far, and finds the same as a new search.
+    #[test]
+    fn typing_on_finds_the_same() {
+        let items: Vec<Item> = (0..5000u64).map(|i| {
+            let path = format!("C:/x/{}_{i:x}.png", ["mc", "mine", "browser", "Ünder"][i as usize % 4]);
+            serde_json::from_value(serde_json::json!({"id": i, "kind": "Image", "path": path, "unix": 1, "url": if i % 3 == 0 { format!("https://x.test/{i:x}mc") } else { String::new() }})).unwrap()
+        }).collect();
+        let texts: Texts = (0..5000).step_by(2).map(|i| (i, words(if i % 10 == 0 { "javaw Mine 1.21" } else { "" }, &format!("mine {i}")))).collect();
+        let mut s = Search { texts: texts.clone(), fresh: true, ..Default::default() };
+        for typed in ["m", "mi", "min", "mine", "mine ", "mine 1", "mine 1.", "mine", "mc", "mc 4", "mc 4 x", "", "ü", "un", "und", "nowhere", "nowhere at all"] {
+            assert_eq!(*s.find(typed, &items, 0), found(typed, &items, &texts, None), "{typed}");
+        }
+        // Something came: all are looked at again.
+        s.find("mine", &items[..10], 1);
+        assert_eq!(*s.find("mine", &items, 2), found("mine", &items, &texts, None));
     }
 
     /// Removed text leaves the memory too, also when it was just being read from the file.
@@ -209,14 +243,24 @@ mod tests {
         assert!(s.texts.is_empty() && s.find("other", &items, 1).is_empty());
     }
 
-    /// Time of one search: cargo test --release -- --ignored text_search_speed --nocapture
+    /// Times with many captures (see `history_speed_with_many`).
     #[test]
     #[ignore]
-    fn text_search_speed() {
-        let items: Vec<Item> = (0..5000).map(|i| serde_json::from_value(serde_json::json!({"id": i, "kind": "Image", "path": format!("C:/Users/x/Documents/Sharecrab/Screenshots/2026-12/firefox_{i}.png"), "unix": 1})).unwrap()).collect();
-        let texts: Texts = (0..5000).map(|i| (i, words("browser Some page or other", &format!("Lorem ipsum {i} dolor sit amet ").repeat(100)))).collect();
-        let t = Instant::now();
-        let n = found("nowhere dolor", &items, &texts).len();
-        eprintln!("{n} found in {:?}", t.elapsed());
+    fn search_speed_with_many() {
+        use crate::history::many;
+        for n in many::COUNTS {
+            let items = crate::history::parse(&many::history(n, std::path::Path::new("/home/x/Pictures/Sharecrab")));
+            let texts: Texts = items.iter().enumerate().map(|(n, i)| (i.id, words("firefox Some page or other", &format!("Lorem ipsum {n} dolor sit amet ").repeat(30)))).collect();
+            let said = |what: &str, job: &mut dyn FnMut()| many::said("search", n, what, job);
+            said("nothing typed", &mut || assert_eq!(found("", &items, &texts, None).len(), n));
+            said("a word in every text", &mut || assert_eq!(found("dolor", &items, &texts, None).len(), n));
+            said("a word that is nowhere", &mut || assert!(found("nowhere", &items, &texts, None).is_empty()));
+            said("four letters typed one by one", &mut || {
+                let mut s = Search { texts: texts.clone(), fresh: true, ..Default::default() };
+                let t = Instant::now();
+                ["n", "no", "now", "nowh"].iter().for_each(|w| drop(s.find(w, &items, 0)));
+                eprintln!("         typing itself {:?}", t.elapsed());
+            });
+        }
     }
 }
