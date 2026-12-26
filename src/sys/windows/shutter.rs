@@ -35,11 +35,11 @@ const KEPT_BACK: Duration = Duration::from_secs(5);
 /// How round Windows 11 makes a window's corners, at 100 %.
 const CORNER: f32 = 8.0;
 
-/// The argument that has Sharecrab open under the setup's shutter. After it comes where.
+/// The argument that has Sharecrab open in this place, mostly under the setup's shutter.
 const UNDER: &str = "--under-setup";
 
-/// Where the window opens under the shutter of this setup (its process): left, top, width, height, and
-/// whether it fills its screen (the place is then the one it goes back to).
+/// Where the window opens under the shutter of this setup (its process, or 0: no shutter): left, top, width,
+/// height, and whether it fills its screen (the place is then the one it goes back to).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
     setup: u32,
@@ -55,9 +55,17 @@ impl Under {
         Some(Under { setup: next()?.try_into().ok()?, at: [next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?], full: next()? == 1 })
     }
 
-    fn argument(&self) -> String {
+    /// The window that had the place `was` (`native::place_of`) comes back there, with no shutter over it.
+    pub fn no_shutter(was: &[f32]) -> Option<Under> {
+        let (at, full) = crate::native::placed(was)?;
+        let (w, h) = size(&at);
+        Some(Under { setup: 0, at: [at.left, at.top, w, h], full })
+    }
+
+    /// What Sharecrab is started with.
+    pub fn arguments(&self) -> [String; 2] {
         let [x, y, w, h] = self.at;
-        format!("{},{x},{y},{w},{h},{}", self.setup, i32::from(self.full))
+        [UNDER.into(), format!("{},{x},{y},{w},{h},{}", self.setup, i32::from(self.full))]
     }
 
     /// Held by Sharecrab once its window is drawn.
@@ -85,9 +93,10 @@ impl Under {
     }
 
     /// The window comes up behind the shutter, at once and without the keyboard: the setup hands that over.
+    /// (With no shutter it was asked for by a click, and comes to the front.)
     pub fn show(&self, hwnd: isize) {
         let [x, y, w, h] = self.at;
-        let other = self.other_in_use();
+        let other = if self.setup == 0 { None } else { self.other_in_use() };
         without_opening(hwnd, true);
         if self.full {
             crate::native::put_back(hwnd, &[x as f32, y as f32, w as f32, h as f32, 1.0, 1.0]);
@@ -221,7 +230,7 @@ impl Shutter {
 
     /// What Sharecrab is started with.
     pub fn arguments(&self) -> [String; 2] {
-        [UNDER.into(), self.under.argument()]
+        self.under.arguments()
     }
 
     /// Plays it over the card, and opens it on the Sharecrab that `app` tells of. It takes as long as the
@@ -718,7 +727,7 @@ pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::
 fn where_it_opens_comes_through_the_arguments() {
     let under = Under { setup: 4_000_000_000, at: [-1200, 30, 1196, 799], full: true };
     let args = |last: &str| ["sharecrab", UNDER, last].map(String::from);
-    assert_eq!(Under::from_arguments(&args(&under.argument())), Some(under));
+    assert_eq!(Under::from_arguments(&under.arguments()), Some(under));
     assert_eq!(Under::from_arguments(&args("7,1,2,3,4")), None);
     assert_eq!(Under::from_arguments(&args("")[..2]), None);
 }

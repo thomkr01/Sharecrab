@@ -297,9 +297,9 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
     open_windows(vec![pid]).into_iter().find(|w| w.1 == MAIN).map(|w| w.0)
 }
 
-/// The main window of a Sharecrab from this program file is on the screen.
-fn is_open(exe: &Path) -> bool {
-    open_windows(copies_of(exe)).iter().any(|w| w.1 == MAIN)
+/// The main window of a Sharecrab from this program file, when it's on the screen.
+fn open_window(exe: &Path) -> Option<isize> {
+    copies_of(exe).into_iter().find_map(main_window_of)
 }
 
 /// What you may still be working in, as a title: "The editor is still running".
@@ -1239,8 +1239,8 @@ pub(crate) mod setup {
     };
     use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme, Turn};
     use crate::native::as_card;
-    use crate::sys::updatecard::{go, look, main_place, UPDATE_CARD};
-    use crate::sys::shutter::{Running, Shutter, Told, Turned};
+    use crate::sys::updatecard::{go, look, main_place, to_window, UPDATE_CARD};
+    use crate::sys::shutter::{Running, Shutter, Told, Turned, Under};
     use gpui::{
         div, prelude::*, px, App, Context, Window, WindowOptions,
     };
@@ -1351,6 +1351,8 @@ pub(crate) mod setup {
         remove_data: bool,
         stage: Stage,
         preview: bool,
+        /// Where the window of the Sharecrab that is replaced was.
+        was: Option<Vec<f32>>,
         restore: Option<String>,
         /// It closes what is open before it removes anything.
         closing: bool,
@@ -1413,6 +1415,7 @@ pub(crate) mod setup {
                 swap: None,
                 flow: (preview && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("setup-flow")).then(Instant::now),
                 preview,
+                was: None,
                 restore: if !installing && associations::registered() {
                     associations::restore_guide()
                 } else {
@@ -1442,7 +1445,10 @@ pub(crate) mod setup {
             );
             if installing {
                 cx.background_spawn(async { crate::sys::shutter::prepare() }).detach();
+                // (Before the install closes it.)
+                self.was = install::open_window(&self.places.exe()).and_then(crate::native::place_of);
             }
+            let was = self.was.clone();
             let work = cx.background_spawn(async move {
                 if !installing { return install::uninstall_asked(&places, remove, close); }
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1463,6 +1469,9 @@ pub(crate) mod setup {
                 Ok(lines)
             });
             cx.spawn(async move |this, cx| {
+                if let Some(goal) = was.and_then(|was| to_window(hwnd, card_size(true), &was)) {
+                    crate::faults::background(cx.background_executor(), crate::faults::Code::Background, move || go(hwnd, &goal)).await;
+                }
                 let result = work.await;
                 let shutter = this.update(cx, |view, _| view.has_shutter(&result)).unwrap_or(false);
                 if shutter && Self::shutter(&this, hwnd, cx).await {
@@ -1492,10 +1501,10 @@ pub(crate) mod setup {
                 return false;
             };
             cx.background_executor().timer(std::time::Duration::from_secs_f32(early.max(0.0))).await;
-            let Ok((turn, scale)) = this.update(cx, |view, _| (view.turn.get(), view.scale)) else { return false };
+            let Ok((turn, scale, was)) = this.update(cx, |view, _| (view.turn.get(), view.scale, view.was.clone())) else { return false };
             let (w, h) = card_size(true);
             let (at, half) = crate::icons::banner_c(w, centred_top(w, h, work_height(w, h)));
-            let Some(shutter) = Shutter::over(hwnd, Turned { scale, at, half, turn }, app_room(), None) else { return false };
+            let Some(shutter) = Shutter::over(hwnd, Turned { scale, at, half, turn }, app_room(), was.as_deref()) else { return false };
             cx.background_executor().spawn(async move { shutter.play_and_start(&exe) }).await
         }
 
@@ -1508,6 +1517,7 @@ pub(crate) mod setup {
                 Close => window.remove_window(),
                 Start => self.start(crate::sys::window::hwnd_of(window), cx),
                 Open => match std::process::Command::new(self.places.exe())
+                    .args(self.was.as_deref().and_then(Under::no_shutter).iter().flat_map(Under::arguments))
                     .current_dir(&self.places.dir)
                     .spawn()
                 {
@@ -1946,7 +1956,7 @@ pub(crate) mod setup {
                     if !played && there.recv().await.is_ok() {
                         // (It's up before its window shows, and it may hang there. The card stays until then.)
                         let exe = Places::standard().exe();
-                        while !done.is_ready() && !crate::install::is_open(&exe) {
+                        while !done.is_ready() && crate::install::open_window(&exe).is_none() {
                             cx.background_executor().timer(Duration::from_millis(30)).await;
                         }
                         crate::sys::window::hide(hwnd);

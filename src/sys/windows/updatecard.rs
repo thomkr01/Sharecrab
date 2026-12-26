@@ -162,15 +162,13 @@ impl Shown {
     /// Puts the update's card, which isn't seen yet, over this one. Where it goes from there, unless it lies
     /// well in the window that had the place `over`.
     pub fn cover(&self, card: isize, over: Option<&[f32]>) -> Option<RECT> {
-        let (hwnd, goal) = (card as HWND, place(card as HWND)?);
-        let on = |r: &RECT| unsafe { MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) };
+        let (hwnd, at) = (card as HWND, place(card as HWND)?);
         // (On another screen its size can be another one.)
-        if !crate::sys::pc::moves() || size(&goal) != size(&self.at) || on(&goal) != on(&self.at) {
+        if !crate::sys::pc::moves() || size(&at) != size(&self.at) || !same_screen(&at, &self.at) {
             return None;
         }
         unsafe { SetWindowPos(hwnd, null_mut(), self.at.left, self.at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
-        let (window, full) = over.and_then(super::place::placed)?;
-        (!full && !lies_in(&self.at, &window)).then_some(goal)
+        way(&self.at, &over.and_then(super::place::placed)?)
     }
 
     /// The update's card is shown over it.
@@ -185,6 +183,30 @@ impl Shown {
             ShowWindowAsync(self.hwnd as HWND, SW_HIDE);
         }
     }
+}
+
+fn same_screen(a: &RECT, b: &RECT) -> bool {
+    let on = |r: &RECT| unsafe { MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) };
+    on(a) == on(b)
+}
+
+/// Where a card goes to lie well in a window's place. None: it does already, or the window fills the screen.
+fn way(card: &RECT, over: &(RECT, bool)) -> Option<RECT> {
+    if over.1 || lies_in(card, &over.0) { None } else { super::place::middle_over(card, over) }
+}
+
+/// The setup's card, where the person has it, belongs to the window that has the place `over`. Where it goes
+/// from there. (To another screen it goes at once: its size can be another one there.)
+pub fn to_window(card: isize, card_size: (f32, f32), over: &[f32]) -> Option<RECT> {
+    let (at, over_it) = (place(card as HWND)?, super::place::placed(over)?);
+    if !crate::sys::pc::moves() {
+        return None;
+    }
+    if !same_screen(&at, &over_it.0) {
+        crate::native::as_card(card, card_size, Some(over));
+        return None;
+    }
+    way(&at, &over_it)
 }
 
 /// With room for the window's borders around it.
@@ -242,6 +264,11 @@ fn the_card_stays_where_it_lies_in_the_window() {
     assert!(lies_in(&card, &rect(300, 200, 1200, 800)));
     assert!(!lies_in(&card, &rect(0, 0, 960, 1040)), "a window in the left half");
     assert!(!lies_in(&card, &rect(690, 395, 520, 250)), "no room for the borders");
+    let window = rect(40, 60, 700, 560);
+    assert!(way(&card, &(window, true)).is_none(), "a window that fills the screen");
+    let to = way(&card, &(window, false)).unwrap();
+    assert_eq!(size(&to), size(&card));
+    assert!(lies_in(&to, &window) && way(&to, &(window, false)).is_none(), "it's there then");
 }
 
 #[test]

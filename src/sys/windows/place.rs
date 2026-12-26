@@ -28,17 +28,25 @@ pub unsafe fn free_of(at: &RECT) -> Option<(i32, i32)> {
     Some((free.right - free.left, free.bottom - free.top))
 }
 
-/// Put a window in the middle of another one's place on its screen (found by `placed`).
-pub unsafe fn center_over(hwnd: HWND, &(at, full): &(RECT, bool)) {
-    let (mut r, Some(work)) = (std::mem::zeroed::<RECT>(), work_area(&at)) else { return };
+/// Where this window or card is when it lies in the middle of another one's place on its screen (found by `placed`).
+pub fn middle_over(r: &RECT, &(at, full): &(RECT, bool)) -> Option<RECT> {
+    let work = unsafe { work_area(&at) }?;
+    let at = if full { work } else { at };
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let place = |a: i32, b: i32, long: i32, from: i32, to: i32| ((a + b - long) / 2).min(to - long).max(from);
+    let (left, top) = (place(at.left, at.right, w, work.left, work.right), place(at.top, at.bottom, h, work.top, work.bottom));
+    Some(RECT { left, top, right: left + w, bottom: top + h })
+}
+
+/// Put a window there.
+pub unsafe fn center_over(hwnd: HWND, over: &(RECT, bool)) {
+    let mut r: RECT = std::mem::zeroed();
     if GetWindowRect(hwnd, &mut r) == 0 {
         return;
     }
-    let at = if full { work } else { at };
-    let place = |a: i32, b: i32, long: i32, from: i32, to: i32| ((a + b - long) / 2).min(to - long).max(from);
-    let x = place(at.left, at.right, r.right - r.left, work.left, work.right);
-    let y = place(at.top, at.bottom, r.bottom - r.top, work.top, work.bottom);
-    SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if let Some(to) = middle_over(&r, over) {
+        SetWindowPos(hwnd, null_mut(), to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 /// Where a window is: x, y, width, height in the screen's pixels, 1 when maximised, and 1 to say
@@ -51,7 +59,8 @@ pub fn place_of(hwnd: isize) -> Option<Vec<f32>> {
             return None;
         }
         let r = side_by_side(hwnd).unwrap_or(p.rcNormalPosition);
-        let full = p.showCmd == SW_SHOWMAXIMIZED as u32;
+        // (Minimised, it goes back to how it was before.)
+        let full = p.showCmd == SW_SHOWMAXIMIZED as u32 || (IsIconic(hwnd as _) != 0 && p.flags & WPF_RESTORETOMAXIMIZED != 0);
         Some(vec![r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, f32::from(full), 1.0])
     }
 }
@@ -65,7 +74,7 @@ pub fn side_by_side(hwnd: isize) -> Option<RECT> {
         let asks = GetProcAddress(GetModuleHandleA(c"user32.dll".as_ptr().cast()), c"IsWindowArranged".as_ptr().cast())?;
         let asks: unsafe extern "system" fn(HWND) -> i32 = std::mem::transmute(asks);
         let mut r: RECT = std::mem::zeroed();
-        if asks(hwnd as _) == 0 || GetWindowRect(hwnd as _, &mut r) == 0 {
+        if IsIconic(hwnd as _) != 0 || asks(hwnd as _) == 0 || GetWindowRect(hwnd as _, &mut r) == 0 {
             return None;
         }
         let (dx, dy) = taskbar_before(&r);
