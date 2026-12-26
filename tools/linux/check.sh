@@ -13,6 +13,12 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; chmod 755 "$work"
 [ "$(tar -tzf "$package" | grep -vxF "$name/" | sort | xargs)" = "$(printf "$name/%s\n" CREDITS.md LICENSE install.sh sharecrab sharecrab.svg | sort | xargs)" ] || stop "it must hold exactly CREDITS.md, LICENSE, install.sh, sharecrab and sharecrab.svg"
 [ -z "$(tar -tvzf "$package" | grep -v '^[-d]')" ] || stop "a link is in it"
 tar -C "$work" -xzf "$package"
+# More than this, and something large came in with a library or a picture. If it is worth its size, raise the
+# number here in the same commit.
+for part in "$work/$name/sharecrab:135" "$package:68"; do
+  size=$(stat -c %s "${part%:*}")
+  [ $((size / 1000000)) -lt "${part##*:}" ] || stop "${part%:*} has $size bytes, and ${part##*:} MB is the limit"
+done
 cp -- "$notes" "$work/notes"
 docker run --rm -i --network none -v "$work:/w:ro" "$image" python3 -I - "/w/$name/sharecrab" "$version" "$commit" /w/notes <<'P' || exit 1
 import re, sys
