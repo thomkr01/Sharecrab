@@ -43,14 +43,14 @@ impl App {
                     }
                     self.added(item, cx);
                 }
-                Event::Uploaded { item, url, key, copied } => {
+                Event::Uploaded { item, url, key, copied, quiet } => {
                     // Removed from the history meanwhile: back again, as its line holds what deletes it.
-                    if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {
-                        self.items.insert(0, (*item).clone());
+                    if key.is_some() {
+                        self.needed(&item);
                     }
-                    if let Some(it) = self.items.iter_mut().find(|i| i.id == item.id) {
-                        it.uploaded(url.clone(), key);
-                        history::append(it);
+                    self.change_item(item.id, |it| it.uploaded(url.clone(), key));
+                    if quiet {
+                        continue;
                     }
                     let (said, error) = uploaded_text(&url, copied);
                     if error { self.fail(said) } else { self.toast(said, false) }
@@ -328,7 +328,7 @@ impl App {
                 }
                 Event::BeforeUpload(b) => {
                     let (item, delete) = *b;
-                    self.before_view.push_back(BeforeView { item, delete });
+                    self.before_view.push_back(BeforeView { items: vec![item], delete });
                     if crate::gamecap::fullscreen_foreground().is_none() {
                         self.bring_to_front(cx);
                     }
@@ -353,14 +353,13 @@ impl App {
                 },
                 Event::Shrunk { id, bytes, was } => {
                     // (Not when it was edited since.)
-                    let is = |i: &Item| i.id == id && std::fs::metadata(&i.path).is_ok_and(|m| m.len() == bytes);
-                    if let Some(it) = self.items.iter_mut().find(|i| is(i)) {
-                        it.bytes = bytes;
-                        history::append(it);
-                        let path = it.path.clone();
-                        self.forget_small(vec![path], Some(was), cx);
-                    } else {
+                    let is = |i: &&Item| i.id == id && std::fs::metadata(&i.path).is_ok_and(|m| m.len() == bytes);
+                    let removed = self.undo.iter_mut().flat_map(|u| u.items()).map(|i| &*i);
+                    if self.items.iter().chain(removed).find(|i| i.id == id).filter(is).is_none() {
                         self.tidy_thumbs(cx);
+                    } else if let Some(it) = self.change_item(id, |it| it.bytes = bytes) {
+                        let path = it.path.clone();
+                        self.forget_small(vec![(path, Some(was))], cx);
                     }
                 }
                 Event::AutoCapture(on) => {

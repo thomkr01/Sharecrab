@@ -130,7 +130,7 @@ impl App {
             return Some(false);
         }
         // Questions nobody can answer any more: the files stay, and the next start says so.
-        let left: Vec<String> = self.before_view.drain(..).map(|v| v.item.file_name()).collect();
+        let left: Vec<String> = self.before_view.drain(..).flat_map(|v| v.items).map(|i| i.file_name()).collect();
         if !left.is_empty() {
             let what = if let [one] = &left[..] { format!("{one} was") } else { format!("{} files were", left.len()) };
             // (The log gets no file names.)

@@ -438,8 +438,7 @@ fn save(change: Change) -> bool {
 
 /// Whether it was written (see `save`).
 pub fn append(item: &Item) -> bool {
-    let Ok(line) = serde_json::to_string(item) else { return false };
-    save(Change::Lines(line + "\n"))
+    serde_json::to_string(item).is_ok_and(|line| save(Change::Lines(line + "\n")))
 }
 
 /// The items as they are now, all of them or none, on the disk before this returns.
@@ -560,12 +559,24 @@ fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<(
     write_all_of(p, &text)
 }
 
-/// Take an item out of the history. One line at the end does it, for every version of Sharecrab, however long
-/// the history is. What was there of the item leaves the file right after, off this thread. When the program
+/// Take items out of the history. One line at the end for each does it, for every version of Sharecrab, however
+/// long the history is. What was there of an item leaves the file right after, off this thread. When the program
 /// ends in between, the next start does that.
-pub fn remove(id: u64) {
-    save(Change::Lines(removal(id)));
+pub fn remove(ids: &[u64]) {
+    save(Change::Lines(ids.iter().map(|id| removal(*id)).collect()));
     tidy_soon();
+}
+
+/// Items are in the history again. `all`, the newest first: they and the others of the same seconds, as only the
+/// order of the lines tells which of those is newer.
+pub fn put_back<'a>(all: impl DoubleEndedIterator<Item = &'a Item>) {
+    save(Change::Lines(in_order(all)));
+    tidy_soon();
+}
+
+/// A line that is written again stays in its place, unless its item was removed before.
+fn in_order<'a>(all: impl DoubleEndedIterator<Item = &'a Item>) -> String {
+    all.rev().filter_map(|i| Some(removal(i.id) + &serde_json::to_string(i).ok()? + "\n")).collect()
 }
 
 fn removal(id: u64) -> String {
@@ -926,6 +937,18 @@ mod tests {
         tidy(&p).unwrap();
         assert_eq!(file(), a_line(3, "three") + &a_line(1, "new"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Taken back within the second that others were captured in.
+    #[test]
+    fn what_comes_back_has_its_place() {
+        let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":7}}\n");
+        let before: String = (1..=5).map(line).collect();
+        let items = parse(&before);
+        let text = before + &removal(2) + &removal(4) + &in_order(items.iter().rev());
+        let ids = |text: &str| parse(text).iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(&text), [1, 2, 3, 4, 5]);
+        assert_eq!(ids(&tidied(&text).unwrap().0), [1, 2, 3, 4, 5]);
     }
 
     /// The window goes on adding and removing while the file is made tidy.

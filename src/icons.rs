@@ -1897,11 +1897,6 @@ pub fn link(id: impl Into<ElementId>, s: &str, act: impl Fn(&mut Window, &mut Ap
     reach(label(s, pal().accent).id(id).relative()).cursor_pointer().hover(|d| d.underline()).on_click(move |_, w, cx| act(w, cx))
 }
 
-pub fn hyperlink(s: &str, url: &str) -> Stateful<Div> {
-    let u = url.to_string();
-    link(SharedString::from(format!("link-{url}")), s, move |_, _| open_url(&u))
-}
-
 // ------------------------------------------------------------- buttons, ticks, switches
 
 #[derive(IntoElement)]

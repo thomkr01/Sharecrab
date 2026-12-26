@@ -63,6 +63,8 @@ const LINK_W: f32 = 22.0;
 struct Toast {
     text: String,
     error: bool,
+    /// It has the button that takes back what it says.
+    undo: bool,
     at: Instant,
     /// The upload that it's about: it stays as long as that runs, and says how far it is.
     way: Option<Arc<crate::outgoing::Way>>,
@@ -70,7 +72,7 @@ struct Toast {
 
 impl Toast {
     fn new(text: impl Into<String>, error: bool) -> Toast {
-        Toast { text: text.into(), error, at: Instant::now(), way: None }
+        Toast { text: text.into(), error, undo: false, at: Instant::now(), way: None }
     }
 
     /// Its words, and how far its upload is. Uploads that wait show nothing of their own: the first one that runs
@@ -87,9 +89,9 @@ impl Toast {
         self.way.as_ref().map_or_else(|| self.at.elapsed() >= self.lasts(), |way| way.ended())
     }
 
-    /// Errors stay longer.
+    /// Errors stay longer, and what can be taken back.
     fn lasts(&self) -> Duration {
-        Duration::from_secs(if self.error { 8 } else { 4 })
+        Duration::from_secs(if self.error || self.undo { 8 } else { 4 })
     }
 }
 
@@ -230,7 +232,11 @@ pub struct App {
     settings_found: Vec<setsearch::Entry>,
     before_view: std::collections::VecDeque<BeforeView>,
     /// What's being asked about deleting.
-    deleting: Option<(Gone, Item)>,
+    deleting: Option<(Gone, Vec<Item>)>,
+    /// What Ctrl+Z takes back.
+    undo: Option<home::Undo>,
+    /// Ends with the last change to the text file (`change_text`).
+    text_changes: Option<std::sync::mpsc::Receiver<()>>,
     /// The items whose uploads are being deleted now.
     deleting_online: Vec<u64>,
     editor: Option<Entity<crate::editor::Editor>>,
@@ -246,7 +252,7 @@ pub struct App {
     auto_capture: bool,
     import: Option<ImportPrompt>,
     report: Option<dialogs::Report>,
-    selected: Option<u64>,
+    picks: home::Picks,
     seen: home::Seen,
     filter: String,
     shot: Option<PathBuf>,

@@ -86,6 +86,10 @@ pub struct Index {
     away: bool,
 }
 
+/// The text of pictures that were taken from the history (`Index::removed`). It is in memory only.
+#[derive(Default)]
+pub struct Known(Vec<Line>);
+
 /// Held while the file is used. It also counts the changes.
 struct Lock(Option<File>);
 
@@ -319,13 +323,41 @@ impl Index {
     }
 
     /// These were taken from the history just now: their text goes too. (When the program ends before that,
-    /// `check` does it at the next start.)
-    pub fn removed(&self, ids: HashSet<u64>) {
+    /// `check` does it at the next start.) What was known of them comes back, for `put_back`.
+    pub fn removed(&self, ids: HashSet<u64>) -> Known {
+        let mut known = Vec::new();
         if self.is_on() {
             let mut lock = self.lock();
+            if lock.held().is_ok() {
+                // (What can't be read now is read from the pictures again.)
+                let _ = self.each_line(|_, line| {
+                    known.extend(Some(line).filter(|l| Head::of(l).is_some_and(|l| ids.contains(&l.id))).and_then(|l| serde_json::from_slice::<Line>(l).ok()));
+                    Ok(())
+                });
+            }
             self.forget(&mut lock, Some(&ids));
             self.once_more(lock, Some(ids));
         }
+        Known(joined(known.into_iter()))
+    }
+
+    /// They are in the history again. Not the text of a picture that was changed meanwhile.
+    pub fn put_back(&self, known: Known, items: &[Item]) -> Result<()> {
+        if !self.is_on() || known.0.is_empty() {
+            return Ok(());
+        }
+        // (Before the lock: a drive that doesn't answer takes long.)
+        let paths: HashMap<u64, &str> = items.iter().map(|i| (i.id, &*i.path)).collect();
+        let same = |l: &Line| paths.get(&l.id).is_some_and(|p| time(Path::new(p)).is_ok_and(|t| t == l.time));
+        let lines: Vec<Line> = known.0.into_iter().filter(same).collect();
+        let lock = self.lock();
+        lock.held()?;
+        // (Switched off meanwhile: nothing may be kept.)
+        if !self.is_on() {
+            return Ok(());
+        }
+        self.end_line(&lock)?;
+        self.append(lines.into_iter())
     }
 
     /// Something else held the lock all that time, and may write what it read before, or the reader
@@ -577,12 +609,18 @@ fn ids(places: &[Place], paths: &[&Path]) -> HashSet<u64> {
             One { name: key(&p.to_string_lossy()), last: last(p), real_last: real.as_deref().and_then(last), real }
         })
         .collect();
+    // (Both lists can be long.)
+    let mut named: HashMap<&Option<String>, Vec<&One>> = HashMap::new();
+    for t in &these {
+        named.entry(&t.last).or_default().push(t);
+        if t.real_last != t.last {
+            named.entry(&t.real_last).or_default().push(t);
+        }
+    }
     let is = |path: &str| {
         let (name, own) = (key(path), last(Path::new(path)));
-        these.iter().any(|t| {
-            // (Only asked of the disk when the names fit: the history can be long.)
-            name == t.name || t.real.is_some() && (own == t.last || own == t.real_last) && std::fs::canonicalize(path).ok() == t.real
-        })
+        // (Only asked of the disk when the names fit.)
+        named.get(&own).is_some_and(|these| these.iter().any(|t| name == t.name || t.real.is_some() && std::fs::canonicalize(path).ok() == t.real))
     };
     crate::cores::parts(places, LEAST_FILES, |_, places| places.iter().filter(|p| is(&p.path)).map(|p| p.id).collect()).into_iter().collect()
 }
@@ -775,6 +813,29 @@ mod tests {
         p.history_without(2);
         p.1.check().unwrap();
         assert!(!p.anywhere("secret") && p.anywhere("stays"));
+    }
+
+    /// Taken back: the text is there again as it was, also the window of one that isn't read yet. Not when the
+    /// picture was changed or the search in pictures was switched off meanwhile.
+    #[test]
+    fn removed_text_can_come_back() {
+        let p = Place::new();
+        p.read(1, "a.png", "first words");
+        p.taken(2, "b.png", "The title");
+        let c = p.read(3, "c.png", "secret");
+        p.read(4, "d.png", "stays");
+        let items = p.items();
+        let known = p.1.removed([1, 2, 3].into());
+        assert!(!p.anywhere("first words") && !p.anywhere(&simple("The title")) && p.anywhere("stays"));
+        p.later(&c);
+        p.1.put_back(known, &items).unwrap();
+        let texts = p.1.texts();
+        assert!(texts[&1].text == "first words" && texts[&2].window == simple("The title") && texts[&4].text == "stays");
+        assert!(!texts.contains_key(&3) && !p.anywhere("secret"));
+        let known = p.1.removed([1].into());
+        p.1.switch(false).unwrap();
+        p.1.put_back(known, &items).unwrap();
+        assert!(!p.1.is_on() && !p.anywhere("first words"));
     }
 
     /// Text goes where it is, and a line that isn't whole goes with it, wherever it was cut.

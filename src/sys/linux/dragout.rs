@@ -7,7 +7,8 @@ use gpui::{div, img, point, prelude::*, px, size, BgraImage, Context, Div, Exter
 use image::RgbaImage;
 use sharecrab_linux::{drag, Can};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The longest side of the picture under the pointer, and how far it is from the pointer.
@@ -46,19 +47,19 @@ pub async fn files(_: isize, paths: &[PathBuf]) -> Result<Outcome, String> {
     }
 }
 
-/// `face` can be dragged out of the window: the file at `path` is copied where it's dropped. `picture`
+/// `face` can be dragged out of the window: these files are copied where they're dropped. `picture`
 /// shows what is in it, at least as large as `SIDE`.
-pub fn source(face: Stateful<Div>, path: &Path, picture: Option<Arc<RenderImage>>) -> Stateful<Div> {
-    face.on_drag(path.to_path_buf(), move |path: &PathBuf, grabbed, window, cx| {
+pub fn source(face: Stateful<Div>, paths: Rc<Vec<PathBuf>>, picture: Option<Arc<RenderImage>>) -> Stateful<Div> {
+    face.on_drag(paths, move |paths: &Rc<Vec<PathBuf>>, grabbed, window, cx| {
         let scale = window.scale_factor();
         let picture = picture.as_ref().and_then(|picture| small(picture, scale));
         let shown = picture.clone().map(|p| (p.width() as f32 / scale, render_image(p)));
         PICTURE.set(picture.map(|p| (p, scale)));
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = crate::plaintext::files(paths);
         cx.new(|_| Dragged { name: name.into(), picture: shown, grabbed })
     })
-    .external_drag_payload(|path: &PathBuf, _, _| {
-        let files = FileDragPaths::new([(path.clone(), false)]);
+    .external_drag_payload(|paths: &Rc<Vec<PathBuf>>, _, _| {
+        let files = FileDragPaths::new(paths.iter().map(|path| (path.clone(), false)));
         Some(ExternalDragPayload::Files(match PICTURE.take().and_then(|(p, scale)| beside(&p, scale)) {
             Some(picture) => files.with_picture(picture),
             None => files,

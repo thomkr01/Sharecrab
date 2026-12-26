@@ -52,7 +52,7 @@ pub const SIDE: f32 = 96.0;
 
 /// Windows' own drag starts when the pointer has moved with the button down (`files`) and makes its
 /// own picture, so nothing is set up on what is dragged.
-pub fn source(face: gpui::Stateful<gpui::Div>, _: &std::path::Path, _: Option<std::sync::Arc<gpui::RenderImage>>) -> gpui::Stateful<gpui::Div> {
+pub fn source(face: gpui::Stateful<gpui::Div>, _: std::rc::Rc<Vec<PathBuf>>, _: Option<std::sync::Arc<gpui::RenderImage>>) -> gpui::Stateful<gpui::Div> {
     face
 }
 
@@ -64,9 +64,9 @@ pub fn take_own_drop() -> bool {
 /// The files as one shell data object (what Explorer hands over when dragging files).
 unsafe fn data_object(paths: &[PathBuf]) -> Result<*mut c_void, String> {
     let wide = |p: &PathBuf| p.as_os_str().encode_wide_z();
-    let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(wide(p).as_ptr())).collect();
-    if pidls.iter().any(|p| p.is_null()) {
-        pidls.iter().filter(|p| !p.is_null()).for_each(|p| ILFree(*p));
+    // (Of several, one can be gone since they were looked for.)
+    let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(wide(p).as_ptr())).filter(|p| !p.is_null()).collect();
+    if pidls.is_empty() {
         return Err("a file isn't there any more".into());
     }
     // The items as Explorer has them (they may be in different folders), then their data object.

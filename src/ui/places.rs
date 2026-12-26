@@ -176,6 +176,10 @@ impl App {
             cx.notify();
             return cx.stop_propagation();
         }
+        if self.picks_key(e, window, cx) {
+            cx.notify();
+            return cx.stop_propagation();
+        }
         match k.key.as_str() {
             "left" | "right" if k.modifiers.alt => self.turn(k.key == "right", cx),
             "browserback" | "back" => self.turn(false, cx),

@@ -127,7 +127,7 @@ impl App {
             .children(self.items.iter().find(|i| i.id == v.item.id && !self.deleting_online.contains(&i.id) && i.uploads.iter().any(|(l, k)| *l == v.url && !k.is_empty())).map(|_| {
                 btn("Delete online copy").click(App::on(cx, |app, _, _| {
                     let id = app.after_upload.as_ref().map(|v| v.item.id);
-                    app.deleting = app.items.iter().find(|i| Some(i.id) == id).map(|i| (Gone::Online, i.clone()));
+                    app.deleting = app.items.iter().find(|i| Some(i.id) == id).map(|i| (Gone::Online, vec![i.clone()]));
                 }))
             }))
             .child(btn("Close").id("close-upload").click(App::on(cx, |app, _, _| app.after_upload = None)));
@@ -194,21 +194,25 @@ impl App {
         let answer = App::with(cx, |app, k: usize, _, _| {
             if k == 0 {
                 app.keep_file();
-            } else if let Some(v) = app.before_view.pop_front() {
-                tasks::start_upload_with(app.shared.clone(), v.item, v.delete);
+            } else if let Some(mut v) = app.before_view.pop_front() {
+                match v.items.len() {
+                    1 => tasks::start_upload_with(app.shared.clone(), v.items.remove(0), v.delete),
+                    _ => tasks::start_upload_all(app.shared.clone(), v.items),
+                }
             }
         });
+        let (one, size) = (Some(&v.items).filter(|all| all.len() == 1).map(|all| &all[0]), human_size(v.items.iter().map(|i| i.bytes).sum()));
         let body = col()
-            .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (520.0, 280.0), window, cx)))
-            .child(text(format!("{} · {}", v.item.file_name(), human_size(v.item.bytes))))
+            .children(one.filter(|i| i.kind == Kind::Image).map(|i| picture(Source::File(i), (520.0, 280.0), window, cx)))
+            .child(text(format!("{} · {size}", one.map_or_else(|| format!("{} files", v.items.len()), Item::file_name))))
             .child(small(format!("to {}{}", s.service.short(), if v.delete { ", then deleted from this PC" } else { "" })))
             .child(ask_buttons(&[("Don't upload", false), ("Upload", true)], answer));
-        Some(dialog("before-upload", "Upload this?", 520.0, App::on(cx, |app, _, _| app.keep_file()), body).into_any_element())
+        Some(dialog("before-upload", if one.is_some() { "Upload this?" } else { "Upload these?" }, 520.0, App::on(cx, |app, _, _| app.keep_file()), body).into_any_element())
     }
 
     pub(super) fn keep_file(&mut self) {
-        self.before_view.pop_front();
-        self.toast("Not uploaded; the file is kept.", false);
+        let several = self.before_view.pop_front().is_some_and(|v| v.items.len() > 1);
+        self.toast(if several { "Not uploaded; the files are kept." } else { "Not uploaded; the file is kept." }, false);
     }
 
     /// What's on the clipboard, shown before it's uploaded.

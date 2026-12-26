@@ -66,25 +66,27 @@ fn edit(path: &Path) {
     }
 }
 
-/// Into the Recycle Bin. Where there is none (a USB stick, a network folder), Windows asks
-/// before it deletes for good; it also says what went wrong. True: the file is gone.
-pub fn recycle(path: &Path, owner: isize) -> bool {
+/// Into the Recycle Bin, all with one question at the most. Where there is none (a USB stick, a network folder),
+/// Windows asks before it deletes for good; it also says what went wrong. For each whether it's gone.
+pub fn recycle(paths: &[&Path], owner: isize) -> Vec<bool> {
     // Its text goes from the search before, and once more after: Windows may ask something, and
     // meanwhile others may read and keep text.
-    crate::squeeze::forget(path);
+    paths.iter().for_each(|path| crate::squeeze::forget(path));
+    // (One that isn't there can stop the whole job, and a drive that isn't there says nothing about its files.)
+    let was: Vec<bool> = paths.iter().map(|path| path.symlink_metadata().is_ok()).collect();
+    let there: Vec<&Path> = paths.iter().zip(&was).filter(|(_, was)| **was).map(|(path, _)| *path).collect();
     let index = crate::textindex::Index::new();
-    index.change(&[path], || ());
+    index.change(paths, || ());
     // A thread of its own: Windows may ask something there.
-    let gone = std::thread::scope(|s| s.spawn(|| faults::run(Code::Delete, || crate::sys::files::recycle(path, owner))).join().ok().flatten());
+    let done = std::thread::scope(|s| s.spawn(|| faults::run(Code::Delete, || crate::sys::files::recycle(&there, owner))).join().ok().flatten());
     // (None: it broke off, and that was told.)
-    let gone = gone.is_some_and(|gone| {
-        gone.unwrap_or_else(|kept| {
-            faults::report_as(Code::Delete, kept.says, kept.why);
-            false
-        })
-    });
-    index.change(&[path], || ());
-    gone
+    if let Some(Err(kept)) = done {
+        faults::report_as(Code::Delete, kept.says, kept.why);
+    }
+    index.change(paths, || ());
+    // (Some can be gone and others not.)
+    let gone = |path: &Path| path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && crate::os::files::drive_there(path);
+    paths.iter().zip(was).map(|(path, was)| was && gone(path)).collect()
 }
 
 /// The least height of the bar at the bottom.
@@ -299,7 +301,7 @@ impl Viewer {
             move || {
                 // (Only what this one meets.)
                 let _ = faults::untold();
-                recycle(&path, owner)
+                recycle(&[&path], owner) == [true]
             }
         });
         cx.spawn_in(window, async move |this, cx| {

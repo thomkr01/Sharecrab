@@ -142,8 +142,8 @@ impl movefiles::Held for Holding<'_> {
         let same = |p: &str| crate::os::files::one_name(Path::new(p)) == name;
         // (An import of a ShareX setup changes the history's paths itself.)
         app.import.as_ref().is_some_and(|i| i.running)
-            || app.before_view.iter().any(|v| same(&v.item.path))
-            || app.deleting.as_ref().is_some_and(|(_, i)| same(&i.path))
+            || app.before_view.iter().flat_map(|v| &v.items).any(|i| same(&i.path))
+            || app.deleting.iter().flat_map(|(_, all)| all).any(|i| same(&i.path))
             || app.waiting.iter().flat_map(|w| &w.files).flat_map(|f| &f.files).any(|(p, _)| crate::os::files::one_name(p) == name)
     }
 
@@ -159,13 +159,17 @@ impl movefiles::Held for Holding<'_> {
         if let Some(v) = self.app.after_upload.as_mut().filter(|v| crate::os::files::one_name(Path::new(&v.item.path)) == crate::os::files::one_name(old)) {
             v.item.path = new.to_string_lossy().into_owned();
         }
+        // (Removed ones can come back.)
+        for it in self.app.undo.iter_mut().flat_map(|u| u.items()).filter(|i| Path::new(&i.path) == old) {
+            it.moved_to(new);
+        }
         self.old.push(old.to_string_lossy().into_owned());
     }
 }
 
-/// The before-upload window's file.
+/// The before-upload window's file, or several that were selected.
 pub(super) struct BeforeView {
-    pub(super) item: Item,
+    pub(super) items: Vec<Item>,
     pub(super) delete: bool,
 }
 

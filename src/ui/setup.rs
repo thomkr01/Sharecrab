@@ -215,6 +215,8 @@ impl App {
             settings_found: Vec::new(),
             before_view: Default::default(),
             deleting: None,
+            undo: None,
+            text_changes: None,
             deleting_online: Vec::new(),
             editor: None,
             editor_window: None,
@@ -226,7 +228,7 @@ impl App {
             auto_capture: false,
             import: None,
             report: None,
-            selected: None,
+            picks: Default::default(),
             seen: Default::default(),
             filter: String::new(),
             shot,
@@ -548,11 +550,11 @@ impl App {
         }
     }
 
-    /// Those of one file go, whatever way its path is written: as it was with this size and time, or else
-    /// as it is now.
-    pub(super) fn forget_small(&self, paths: Vec<String>, was: Option<(u64, std::time::SystemTime)>, cx: &mut Context<Self>) {
-        if self.shot.is_none() {
-            let forget = move || paths.iter().fold(true, |all, p| crate::thumbs::forget_kept(p, was) && all);
+    /// Those of these files go: as each was with this size and time, or else as it is now. A path stands here in
+    /// every way it's written.
+    pub(super) fn forget_small(&self, files: Vec<(String, Option<(u64, std::time::SystemTime)>)>, cx: &mut Context<Self>) {
+        if self.shot.is_none() && !files.is_empty() {
+            let forget = move || files.iter().fold(true, |all, (p, was)| crate::thumbs::forget_kept(p, *was) && all);
             let job = faults::background(cx.background_executor(), Code::Background, forget);
             cx.spawn(async move |this, cx| {
                 if job.await == Some(false) {

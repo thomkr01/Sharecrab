@@ -1,7 +1,7 @@
 //! What happens after a capture: save, copy, upload, remember.
 
 use crate::encode::{jpeg_bytes, png_bytes};
-use crate::outgoing::{Outgoing, Turn, Way};
+use crate::outgoing::Way;
 use crate::faults::{self, Code, Told};
 use crate::history::{self, Item, Kind};
 use crate::locks::Mutex;
@@ -17,7 +17,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 mod leftovers;
+mod uploads;
 pub use leftovers::{clean_half_saved, clean_working_files};
+pub use uploads::{start_upload, start_upload_all, start_upload_with};
 
 pub enum Event {
     Captured(Item),
@@ -27,7 +29,8 @@ pub enum Event {
     BrokeOff(Item),
     /// `key`: what deletes the upload again; it stays out of the log.
     /// `copied`: whether copying the link worked; none when it was not asked for.
-    Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
+    /// `quiet`: one of several, which are told about together.
+    Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool>, quiet: bool },
     /// A capture has ended, and the window is back.
     CaptureOver,
     Failed(String),
@@ -1147,89 +1150,6 @@ pub fn upload_step(shared: &Arc<Shared>, st: &Steps, item: Item) {
     } else {
         start_upload_with(shared.clone(), item, st.delete_after);
     }
-}
-
-pub fn start_upload(shared: Arc<Shared>, item: Item) {
-    start_upload_with(shared, item, false);
-}
-
-/// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
-pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
-    let used = InUse::start(Path::new(&item.path));
-    let way = Way::new();
-    let turn = Turn::queue(&way);
-    spawn_as(Code::Upload, move || {
-        let s = shared.settings();
-        shared.send(Event::Uploading(format!("Uploading {} to {}…", item.file_name(), s.service.short()), way.clone()));
-        let file = match Outgoing::open(Path::new(&item.path), &way) {
-            Ok(file) => file,
-            Err(e) => return faults::report(Code::Upload, e),
-        };
-        if !turn.wait() {
-            return;
-        }
-        // On a thread of its own: once everything is sent, only the server's answer is waited for, and a stop
-        // doesn't wait for that.
-        let (tell, told) = std::sync::mpsc::channel();
-        let (to, up, with) = (shared.clone(), item.clone(), s.clone());
-        faults::spawn(Code::Upload, move || {
-            let sent = file.as_it_is_now().and_then(|file| crate::upload::send(&with, &file));
-            // It's there all the same: its link goes into the history, so it can be deleted, and nowhere else.
-            if let Err(std::sync::mpsc::SendError((Ok(sent), _used))) = tell.send((sent, used)) {
-                to.send(Event::Uploaded { item: Box::new(up), url: sent.link, key: sent.key, copied: None });
-            }
-        });
-        let (sent, _used) = loop {
-            match told.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok((sent, used)) => break (sent, Some(used)),
-                // (It broke off, and that was told.)
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(_) if way.stopped() => break (Err("stopped".into()), None),
-                Err(_) => {}
-            }
-        };
-        drop((told, turn));
-        match sent {
-            Ok(crate::upload::Sent { link: mut url, key, note }) => {
-                if s.shorten_url {
-                    url = faults::attempt(Code::Shorten, || crate::extras::shorten(&url)).unwrap_or(url);
-                }
-                if s.show_qr {
-                    shared.send(Event::ShowQr(url.clone()));
-                }
-                let copied = s.copy_url.then(|| copy_text(&url));
-                if s.open_url {
-                    open_url(&url);
-                }
-                if s.share_url {
-                    faults::attempt(Code::Share, || share_link(&s, &url));
-                }
-                if s.after_upload_window {
-                    shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
-                }
-                shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key, copied });
-                if let Some(note) = note {
-                    // Also when the window is in the tray.
-                    crate::applog::line(&note);
-                    crate::native::message("Uploaded to another place", &note);
-                    shared.send(Event::Status(note));
-                }
-                if delete_after {
-                    let path = Path::new(&item.path);
-                    crate::squeeze::forget(path);
-                    match Index::new().change(&[path], || std::fs::remove_file(path)) {
-                        Ok(()) => {
-                            shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name())));
-                            shared.send(Event::FileGone);
-                        }
-                        Err(e) => faults::report(Code::AfterUpload, e),
-                    }
-                }
-            }
-            Err(_) if way.stopped() => shared.send(Event::Status("Upload stopped.".into())),
-            Err(e) => faults::report(Code::Upload, e),
-        }
-    });
 }
 
 /// Open any address the system understands (for example `ms-settings:` pages).

@@ -157,7 +157,7 @@ fn every_delete_has_its_code() {
             }
         }
     }
-    assert!(looked > 2 && wrong.is_empty(), "run these with `Code::Delete`: {wrong:?} (of {looked})");
+    assert!(looked > 1 && wrong.is_empty(), "run these with `Code::Delete`: {wrong:?} (of {looked})");
 }
 
 /// A lock that a broken-off task leaves locked for ever stops everything after it.

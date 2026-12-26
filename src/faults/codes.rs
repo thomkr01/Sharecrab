@@ -58,7 +58,7 @@ codes! {
     Replay "RECORD-05": "Replay didn't work", "Try it again. If it fails again, check the room on the drive. Switching replay off and on starts it anew, without what it has kept.";
     RecordCopy "RECORD-06": "The exact copy wasn't made", "The recording itself is saved. An exact copy can need many gigabytes: check the room on the drive.";
 
-    Delete "DELETE-01": "The file wasn't deleted", "It's still in its folder. Check that no other program uses it, and that you may change that folder.";
+    Delete "DELETE-01": "Deleting didn't work", "What wasn't deleted is still in its folder. Check that no other program uses it, and that you may change that folder.";
 
     CopyPicture "COPY-01": "The picture wasn't copied", "Another program may be using the clipboard. Try it again.";
     CopyText "COPY-02": "Nothing was copied", "Another program may be using the clipboard. Try it again.";

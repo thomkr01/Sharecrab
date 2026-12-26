@@ -88,7 +88,7 @@ impl Way {
 }
 
 /// So many uploads run at once. More make each other slower, and hosts turn people away who send many.
-const MOST: usize = 3;
+pub const MOST: usize = 3;
 
 /// Sharecrab ends, and gives them only some minutes: nobody waits for a turn any more.
 static HURRY: AtomicBool = AtomicBool::new(false);

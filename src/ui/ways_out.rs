@@ -128,7 +128,7 @@ fn two_in_a_row_are_both_asked_about() {
         }
         app.handle_events(cx);
         assert_eq!(app.after_view.iter().map(|v| v.img[(0, 0)][0]).collect::<Vec<_>>(), [1, 2], "after a capture");
-        assert_eq!(app.before_view.iter().map(|v| v.item.id).collect::<Vec<_>>(), [1, 2], "before an upload");
+        assert_eq!(app.before_view.iter().map(|v| v.items[0].id).collect::<Vec<_>>(), [1, 2], "before an upload");
         let open = app.editor.as_ref().map(|e| e.read(cx).original_image()[(0, 0)][0]);
         assert_eq!((open, app.next_editors.len()), (Some(1), 1), "in the editor");
         app.shot = None;

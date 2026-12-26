@@ -7,12 +7,18 @@ mod history_page;
 mod menu;
 mod gallery;
 mod deleting;
+mod picks;
+mod undo;
 mod welcome;
 
 #[cfg(test)]
 use history_page::*;
 pub(in crate::ui) use menu::*;
 pub(in crate::ui) use gallery::*;
+pub(in crate::ui) use picks::Picks;
+pub(in crate::ui) use undo::Undo;
+use picks::{picked_tint, Laid};
+use undo::take_out;
 
 /// Where the gallery and the history were scrolled to, and what's pressed.
 #[derive(Default)]
@@ -68,9 +74,11 @@ impl App {
                     let close = App::on(cx, move |app, _, _| app.toasts.retain(|t| !t.is_about(&way)));
                     crate::ui::pages::cross(format!("close-upload-{n}"), "Hide this message. The upload goes on.".into(), close)
                 });
-                Some(match close {
-                    Some(close) => toast.occlude().flex().items_center().gap(px(SPACE_M)).child(div().flex_none().w(px(FAR_W)).text_right().child(far)).child(close),
-                    None => toast,
+                let undo = t.undo.then(|| link("undo-removal", "Undo", App::on(cx, |app, _, cx| _ = app.undo_removal(cx))).tip("Ctrl+Z"));
+                Some(match (close, undo) {
+                    (Some(close), _) => toast.occlude().flex().items_center().gap(px(SPACE_M)).child(div().flex_none().w(px(FAR_W)).text_right().child(far)).child(close),
+                    (None, Some(undo)) => toast.occlude().flex().items_center().gap(px(SPACE_XL)).child(undo),
+                    _ => toast,
                 })
             }))
             .into_any_element()

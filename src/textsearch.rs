@@ -5,7 +5,7 @@ use crate::history::Item;
 use crate::plaintext::simple;
 use crate::textindex::{Texts, Words};
 use memchr::memmem::Finder;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The search as the window uses it. The texts are in memory only as long as they're of use, and what
@@ -66,6 +66,7 @@ impl Search {
 
     /// The text of these is removed.
     pub fn forget(&mut self, ids: &[u64]) {
+        let ids: HashSet<u64> = ids.iter().copied().collect();
         self.texts.retain(|id, _| !ids.contains(id));
         self.stale();
     }

@@ -48,6 +48,14 @@ pub fn extension(path: &std::path::Path) -> String {
     path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// These files in words: the name of a single one, or how many.
+pub fn files(paths: &[std::path::PathBuf]) -> String {
+    match paths {
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        all => format!("{} files", all.len()),
+    }
+}
+
 /// "1 item", "2 items".
 pub fn s_of(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }

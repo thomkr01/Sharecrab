@@ -51,21 +51,23 @@ impl App {
     /// Every capture as a picture: search, and only the visible rows are drawn.
     pub(super) fn captures(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let found = self.found(cx);
+        self.follow_picks(&found);
         self.thumbs.sharp = s.sharp_gallery;
         let room = self.gallery_room(window);
         let w = tile_width(room);
         let n = self.counted(found.len());
+        let search = (room - 120.0).clamp(150.0, 260.0);
         let bar = wrap()
             .flex_none()
             .mb(px(SPACE_S))
-            .child(self.search_box((room - 120.0).clamp(150.0, 260.0), cx))
-            .child(weak(n));
+            .child(self.search_box(search, cx))
+            .child(self.beside_search(weak(n), room - search, cx));
         let page = div().flex().flex_col().size_full().min_h_0().child(bar);
         if found.is_empty() {
             return page.child(weak("Nothing matches the search.")).into_any_element();
         }
         let (_, h, cols) = grid(room);
-        let count = found.len().div_ceil(cols);
+        let (count, all) = (found.len().div_ceil(cols), found.len());
         let rows = cx.processor(move |app, rows: std::ops::Range<usize>, window, cx| {
             rows.map(|r| {
                 let tiles: Vec<_> = found.iter().skip(r * cols).take(cols).filter_map(|i| app.items.get(*i).cloned()).collect();
@@ -75,7 +77,8 @@ impl App {
         });
         let list = gpui::uniform_list("captures", count, rows).track_scroll(&self.seen.gallery).size_full();
         let at = self.seen.gallery.0.borrow().base_handle.clone();
-        page.child(div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar("captures-bar", &at))).into_any_element()
+        let laid = Laid { size: (w, h), gap: TILE_GAP, cols, head: 0.0 };
+        page.child(self.framed(list, laid, all, &at, cx).child(scrollbar("captures-bar", &at))).into_any_element()
     }
 
     pub(super) fn search_box(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -216,7 +219,7 @@ impl App {
     /// One picture tile: click to pick, drag out to copy the file wherever it's dropped.
     pub(super) fn tile(&mut self, it: Item, w: f32, h: f32, window: &Window, cx: &mut Context<Self>) -> Popup {
         let p = pal();
-        let face = self.tile_face(&it, w, h, self.selected == Some(it.id), window);
+        let face = self.tile_face(&it, w, h, self.picks.has(it.id), window);
         let missing = self.gone.contains(&it.path);
         let link = (!it.url.is_empty()).then(|| {
             let url = it.url.clone();
@@ -260,14 +263,16 @@ impl App {
                 }
             },
         );
-        // What takes the pointer, over the picture.
-        let face = face.child(div().absolute().inset_0().child(touch)).children(link);
+        // What takes the pointer, over the picture. (A plain click shows only the edge.)
+        let marked = self.picks.marked() && self.picks.has(id);
+        let over = div().absolute().inset_0().rounded(px(TILE_ROUND)).when(marked, |d| d.bg(picked_tint()));
+        let face = face.child(over.child(touch)).children(link);
         let face = if missing {
             face
         } else {
             let wide = crate::dragout::SIDE * window.scale_factor();
             let picture = self.thumbs.shown(&it.path).map(|pic| pic.at(wide));
-            crate::dragout::source(face, Path::new(&it.path), picture)
+            crate::dragout::source(face, self.dragged_with(&it), picture)
         };
         self.with_menu(("item", id), face, tip, it, cx)
     }
@@ -276,6 +281,7 @@ impl App {
     pub(super) fn with_menu(&self, id: impl Into<ElementId>, face: Stateful<Div>, tip: String, it: Item, cx: &Context<Self>) -> Popup {
         let (this, of) = (cx.weak_entity(), it.id);
         let face = face.on_mouse_down(MouseButton::Right, cx.listener(move |app, _, _, cx| {
+            app.pick_for_menu(of);
             app.seen.menu = Some(of);
             cx.notify();
         }));
@@ -291,15 +297,18 @@ impl App {
     pub(super) fn tile_touched(&mut self, id: u64, path: &Path, t: Touch, cx: &mut Context<Self>) {
         match t.press {
             Press::Down if t.button == MouseButton::Left => self.seen.pressed = Some(t.at),
-            Press::Down if t.button == MouseButton::Right => self.selected = Some(id),
             Press::Drag if self.seen.pressed.is_some_and(|from| (t.at - from).length() > 6.0) => {
                 self.seen.pressed = None;
+                let files = self.items.iter().find(|i| i.id == id).map(|i| self.dragged_with(i)).unwrap_or_default();
                 if path.exists() {
-                    self.drag_out(path.to_path_buf(), cx);
+                    self.drag_out(files, cx);
                 }
             }
             Press::Up if self.seen.pressed.take().is_some() && t.rect.contains(t.at) => {
-                self.selected = Some(id);
+                if self.pick_with(id, t.mods) {
+                    return cx.notify();
+                }
+                self.picks.one(id);
                 if t.clicks == 2 && path.exists() {
                     tasks::open_path(path);
                 }
@@ -311,21 +320,21 @@ impl App {
 
     /// The system's drag: dropped on a folder or a program, the file is copied there. On Windows it
     /// lasts until it's dropped and the window is drawn meanwhile, so it starts once the app is free.
-    pub(super) fn drag_out(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn drag_out(&mut self, files: std::rc::Rc<Vec<PathBuf>>, cx: &mut Context<Self>) {
         use crate::dragout::Outcome;
         let hwnd = self.hwnd;
         cx.spawn(async move |this, cx| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let done = crate::dragout::files(hwnd, &[path]).await;
+            let (name, them) = (crate::plaintext::files(&files), if files.len() == 1 { "it" } else { "them" });
+            let done = crate::dragout::files(hwnd, &files).await;
             let _ = this.update(cx, |app, cx| {
                 match done {
-                    Ok(Outcome::Copied) => app.toast(format!("{name} copied where you dropped it"), false),
+                    Ok(Outcome::Copied) => app.toast(format!("{name} copied where you dropped {them}"), false),
                     #[cfg(windows)]
-                    Ok(Outcome::Linked) => app.toast(format!("Shortcut to {name} made where you dropped it"), false),
+                    Ok(Outcome::Linked) => app.toast(format!("Shortcut to {name} made where you dropped {them}"), false),
                     #[cfg(windows)]
                     Ok(Outcome::OnItself) => {}
                     Ok(Outcome::Cancelled) => {}
-                    Err(e) => app.toast(format!("Couldn't drag it out: {e}"), true),
+                    Err(e) => app.toast(format!("Couldn't drag {them} out: {e}"), true),
                 }
                 cx.notify();
             });
@@ -334,6 +343,9 @@ impl App {
     }
 
     pub(super) fn item_menu(&mut self, it: Item, cx: &mut Context<Self>) -> Vec<Mi> {
+        if self.picks.marked() && self.picks.has(it.id) {
+            return self.picked_menu(cx);
+        }
         let exists = it.exists();
         let picture = exists && it.kind == Kind::Image;
         // The link is the online address when uploaded, otherwise the file's place on this PC.
@@ -368,10 +380,9 @@ impl App {
             does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
             does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
             Mi::Line,
-            does("Delete online copy", |app, it, _| app.deleting = Some((Gone::Online, it.clone()))).enabled(deletable && !busy).hint(kept),
-            // Its delete key goes with it, so that's asked first.
-            does("Remove from history", |app, it, cx| if it.deletable() { app.deleting = Some((Gone::Entry, it.clone())) } else { app.remove_item(it.id, cx) }),
-            does("Delete file", |app, it, _| app.deleting = Some((Gone::File, it.clone()))).enabled(exists),
+            does("Delete online copy", |app, it, _| app.deleting = Some((Gone::Online, vec![it.clone()]))).enabled(deletable && !busy).hint(kept),
+            does("Remove from history", |app, it, cx| app.remove_asked(vec![it.clone()], cx)),
+            does("Delete file", |app, it, _| app.deleting = Some((Gone::File, vec![it.clone()]))).enabled(exists),
         ]
     }
 }

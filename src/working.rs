@@ -77,7 +77,11 @@ impl InUse {
 
 impl Drop for InUse {
     fn drop(&mut self) {
-        IN_USE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, id)| *id != self.0);
+        // (Quick for thousands that end together too.)
+        let mut list = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = list.iter().position(|(_, id)| *id == self.0) {
+            list.swap_remove(at);
+        }
     }
 }
 

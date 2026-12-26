@@ -341,28 +341,43 @@ impl Placing {
     }
 }
 
-/// Into the bin. Where there is none, the person is asked before it's deleted for good. True: the
-/// file is gone.
-pub fn recycle(path: &Path, _owner: isize) -> Result<bool, Kept> {
-    let Err(why) = sharecrab_linux::trash::put(path) else { return Ok(true) };
-    super::log(&format!("The bin didn't take a file: {why:#}"));
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+/// Into the bin. Where there is none, the person is asked before they're deleted for good, once for all of them.
+/// Which files are gone is seen after it.
+pub fn recycle(paths: &[&Path], _owner: isize) -> Result<(), Kept> {
+    let (mut left, mut why) = (Vec::new(), String::new());
+    for path in paths {
+        if let Err(e) = sharecrab_linux::trash::put(path) {
+            super::log(&format!("The bin didn't take a file: {e:#}"));
+            left.push(path);
+            why = format!("{e:#}");
+        }
+    }
+    let name = match left.as_slice() {
+        [] => return Ok(()),
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        all => format!("{} files", all.len()),
+    };
+    let it = if left.len() == 1 { "it" } else { "them" };
     let sure = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Delete for good?")
-        .set_description(format!("{name} can't go to the bin. Delete it for good?"))
+        .set_description(format!("{name} can't go to the bin. Delete {it} for good?"))
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
     // (A desktop without a program for questions: nobody saw it.)
     if sure == rfd::MessageDialogResult::Cancel {
-        return Err(Kept { says: "It can't go to the bin, and this desktop couldn't ask whether to delete it for good.".into(), why: format!("{why:#}") });
+        return Err(Kept { says: format!("{name} can't go to the bin, and this desktop couldn't ask whether to delete {it} for good."), why });
     }
+    let mut kept = Ok(());
     if sure == rfd::MessageDialogResult::Yes {
-        if let Err(e) = std::fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
-            return Err(Kept { says: e.to_string(), why: e.to_string() });
+        for path in left {
+            // (The others are deleted all the same.)
+            if let Err(e) = std::fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+                kept = Err(Kept { says: e.to_string(), why: e.to_string() });
+            }
         }
     }
-    Ok(path.symlink_metadata().is_err())
+    kept
 }
 
 /// Open for writing, once no other that opens it so has it open. (Any program can write in it here:

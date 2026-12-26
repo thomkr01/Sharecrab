@@ -196,12 +196,12 @@ impl Drop for Placing {
 }
 
 /// Into the Recycle Bin. Where there is none, Windows asks before it deletes for good; it also says
-/// what went wrong. True: the file is gone.
-pub fn recycle(path: &Path, owner: isize) -> Result<bool, Kept> {
+/// what went wrong. Which files are gone is seen after it.
+pub fn recycle(paths: &[&Path], owner: isize) -> Result<(), Kept> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
-    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let from: Vec<u16> = paths.iter().flat_map(|path| path.as_os_str().encode_wide().chain([0])).chain([0]).collect();
     unsafe {
         let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let mut job: SHFILEOPSTRUCTW = std::mem::zeroed();
@@ -209,12 +209,12 @@ pub fn recycle(path: &Path, owner: isize) -> Result<bool, Kept> {
         job.wFunc = FO_DELETE;
         job.pFrom = from.as_ptr();
         job.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
-        let done = SHFileOperationW(&mut job) == 0;
+        SHFileOperationW(&mut job);
         if com {
             CoUninitialize();
         }
-        Ok(done && !path.exists())
     }
+    Ok(())
 }
 
 /// This program, to start it again with other arguments.
