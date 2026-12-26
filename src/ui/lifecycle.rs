@@ -9,7 +9,7 @@ fn finish(cut_off: bool) {
         crate::actions::all_done(Duration::from_secs(180));
     }
     crate::native::shutdown();
-    tasks::finish_work();
+    crate::working::finish_work();
 }
 
 impl App {

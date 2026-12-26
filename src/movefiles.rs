@@ -7,7 +7,7 @@
 use crate::history::Item;
 use crate::locks::Mutex;
 use crate::os::files::{self, one_drive, one_name, rename, taken, used, PER_SECOND};
-use crate::tasks::InUse;
+use crate::working::InUse;
 use crate::savefile::when_free;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};

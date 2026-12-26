@@ -197,7 +197,7 @@ pub fn main_screen() -> Option<(Rect, String)> {
     let Some((at, screen)) = open(&MAIN).clone() else { return ask_main() };
     if at.elapsed() > HOLDS {
         *open(&MAIN) = Some((Instant::now(), screen.clone()));
-        crate::tasks::spawn(|| {
+        crate::working::spawn(|| {
             ask_main();
         });
     }

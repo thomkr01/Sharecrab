@@ -224,7 +224,7 @@ fn tell_swapped(s: &crate::settings::Settings, asked: Vec<Hardware>) {
     static TOLD: crate::locks::Mutex<Vec<(Hardware, String)>> = crate::locks::Mutex::new(Vec::new());
     let wanted = s.wants();
     // (The recording doesn't wait for the lists.)
-    crate::tasks::spawn_as(Code::Background, move || {
+    crate::working::spawn_as(Code::Background, move || {
         let named = |what, name: &Option<String>| asked.contains(&what) && name.as_ref().is_some_and(|n| !n.is_empty());
         let here = Here {
             microphones: named(Hardware::Microphone, &wanted.microphone).then(crate::audio::microphones),
@@ -249,7 +249,7 @@ impl Drop for Over {
 /// Stop and throw the recording away.
 pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
-    crate::tasks::spawn_as(Code::Record, move || {
+    crate::working::spawn_as(Code::Record, move || {
         let _over = over;
         rec.native.discard();
         let _ = std::fs::remove_file(&rec.target);
@@ -292,7 +292,7 @@ fn copy_steps(s: &crate::settings::Settings, path: &Path) {
 /// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
 /// everything that was on the screen is in it.
 pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: NameInfo) -> std::thread::JoinHandle<()> {
-    crate::tasks::spawn_as(Code::Replay, move || {
+    crate::working::spawn_as(Code::Replay, move || {
         let s = shared.settings();
         (info.width, info.height) = saver.size().unwrap_or_default();
         let to = crate::tasks::new_path(&s, &info, false, crate::movie::RECORDED);
@@ -312,7 +312,7 @@ pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: N
 
 pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
-    crate::tasks::spawn_as(Code::Record, move || {
+    crate::working::spawn_as(Code::Record, move || {
         // One channel per toast. A click can arrive before or after finalization.
         // Dropping the sender on any failure cancels the pending open.
         let ready = shared.settings().show_notification.then(|| crate::toast::recording(rec.gif));

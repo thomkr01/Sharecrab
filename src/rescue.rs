@@ -140,7 +140,7 @@ fn finish(host: bool) {
             crate::actions::all_done(FINISHING / 3);
             crate::native::shutdown();
         }
-        tasks::finish_work();
+        crate::working::finish_work();
         drop(done);
     });
     let mut last = false;

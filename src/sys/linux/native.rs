@@ -71,7 +71,7 @@ pub fn run(action: Action, from_ui: bool) {
     }
     match SHARED.get().cloned() {
         // At once: the seconds would be gone once the helper thread has time.
-        Some(shared) if matches!(action.info().does, Does::AtOnce(_)) => drop(tasks::spawn_as(Code::Action, move || do_action(shared, action, from_ui))),
+        Some(shared) if matches!(action.info().does, Does::AtOnce(_)) => drop(crate::working::spawn_as(Code::Action, move || do_action(shared, action, from_ui))),
         // (That thread waits for the person, and would do this after it.)
         Some(_) if actions::capturing() => crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label())),
         _ => ask(Ask::Run(action, from_ui)),
@@ -156,10 +156,10 @@ pub(super) fn answer<T>(told: &Receiver<T>) -> Option<T> {
     }
 }
 
-/// The hotkeys' thread broke off: a recording that runs is finished all the same (`tasks::finish_work` waits for it).
+/// The hotkeys' thread broke off: a recording that runs is finished all the same (`crate::working::finish_work` waits for it).
 pub fn save_recording(shared: &Arc<Shared>) {
     let shared = shared.clone();
-    crate::tasks::spawn(move || recording::finish(&shared));
+    crate::working::spawn(move || recording::finish(&shared));
 }
 
 // ---------------------------------------------------------------- one copy

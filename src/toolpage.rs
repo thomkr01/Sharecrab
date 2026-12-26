@@ -304,7 +304,7 @@ impl ToolPage {
         let Some(done) = self.busy(&wake) else { return };
         let look = done.0.lock().map(|d| d.look.clone()).unwrap_or_default();
         let job = work::Job { tool: self.tool, files: self.files.clone(), with: self.with.clone(), look };
-        crate::tasks::spawn_as(Code::Tool, move || {
+        crate::working::spawn_as(Code::Tool, move || {
             let mut out = Outcome::default();
             let sizes: Vec<u64> = job.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
             if let Err(e) = job.run(&mut out) {

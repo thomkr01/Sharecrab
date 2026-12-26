@@ -170,7 +170,7 @@ impl App {
         }
         self.opening += 1;
         let path = p.to_path_buf();
-        let used = tasks::InUse::start(p);
+        let used = crate::working::InUse::start(p);
         let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
             move || crate::viewer::still(&path)
@@ -370,8 +370,8 @@ impl App {
                     match saved {
                         Ok(bytes) => {
                             // (One file can be in the history more than once.)
-                            let name = tasks::one_name(&path);
-                            for it in self.items.iter_mut().filter(|i| tasks::one_name(Path::new(&i.path)) == name) {
+                            let name = crate::os::files::one_name(&path);
+                            for it in self.items.iter_mut().filter(|i| crate::os::files::one_name(Path::new(&i.path)) == name) {
                                 self.thumbs.forget(&it.path, cx);
                                 it.bytes = bytes;
                                 it.width = img.width();

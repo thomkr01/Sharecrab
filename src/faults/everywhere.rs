@@ -47,7 +47,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("sys/windows/screens.rs", 1, "the monitor test's window"),
     ("sys/windows/shutter.rs", 1, "starts the shutter"),
     ("sys/windows/toast.rs", 1, "the card in the corner"),
-    ("tasks.rs", 3, "where tasks with a code start, the clipboard that is asked, and the end of another program"),
+    ("tasks.rs", 2, "the clipboard that is asked, and the end of another program"),
     ("testimage.rs", 1, "the test picture's window"),
     ("textindex.rs", 1, "forgets a text later"),
     ("textread.rs", 2, "the text reader, a program of its own"),
@@ -60,6 +60,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("vidtools.rs", 1, "lets go of memory"),
     ("waves.rs", 1, "the sound curve under a video"),
     ("webcam.rs", 2, "the webcam in a recording"),
+    ("working.rs", 1, "where work that is finished before the end starts: it has a code"),
 ];
 
 /// A job for a window that breaks off takes the window's thread along, which waits for its answer. So these
@@ -69,7 +70,7 @@ const FOR_A_WINDOW: &[(&str, usize, &str)] = &[
     ("sys/windows/install.rs", 4, "the setup, a program of its own"),
 ];
 
-const THREADS: [&str; 3] = ["thread::spawn(", "thread::Builder::new()", "tasks::spawn("];
+const THREADS: [&str; 3] = ["thread::spawn(", "thread::Builder::new()", "working::spawn("];
 const JOBS: [&str; 2] = ["background_spawn(", "background_executor().spawn("];
 
 fn compare(ways: &[&str], known: &[(&str, usize, &str)]) {

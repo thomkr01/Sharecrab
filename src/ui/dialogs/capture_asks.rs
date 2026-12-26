@@ -115,7 +115,7 @@ impl App {
                             let _ = this.update(cx, |app, _| {
                                 let (shared, url) = (app.shared.clone(), url.clone());
                                 // Pushbullet's answer can take a while.
-                                tasks::spawn_as(Code::Share, move || _ = faults::attempt(Code::Share, || tasks::share_link_with(&shared.settings(), svc, &url)));
+                                crate::working::spawn_as(Code::Share, move || _ = faults::attempt(Code::Share, || tasks::share_link_with(&shared.settings(), svc, &url)));
                             });
                         })
                     };
@@ -146,7 +146,7 @@ impl App {
             self.open_editor(crate::editor::Editor::new(v.img, None, Some(v.pending)), cx);
         } else {
             let shared = self.shared.clone();
-            tasks::spawn_as(Code::Capture, move || {
+            crate::working::spawn_as(Code::Capture, move || {
                 let (img, p) = crate::rescue::let_go(v.img, v.pending);
                 tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
             });

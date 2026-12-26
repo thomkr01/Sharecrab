@@ -134,7 +134,7 @@ impl Viewer {
         let from = self.path.clone();
         let sound = !video.muted;
         // (Closed meanwhile: it's still finished.)
-        let work = crate::tasks::Work::start();
+        let work = crate::working::Work::start();
         let job = faults::background(cx.background_executor(), Code::Convert, move || {
             let _work = work;
             // (What the person stopped is no fault.)

@@ -109,7 +109,7 @@ impl App {
         }
         let (shared, then) = (self.shared.clone(), w.then);
         let (tx, saved) = std::sync::mpsc::channel();
-        tasks::spawn_as(Code::Capture, move || {
+        crate::working::spawn_as(Code::Capture, move || {
             let done = w.captures.into_iter().map(|(img, p)| crate::rescue::let_go(img, p)).filter_map(|(img, p)| faults::run(Code::Capture, || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default()))).filter(|saved| *saved).count();
             match done {
                 0 => {}
@@ -211,7 +211,7 @@ impl App {
             #[cfg(test)]
             copy: false,
         };
-        tasks::spawn_as(Code::MoveFiles, move || {
+        crate::working::spawn_as(Code::MoveFiles, move || {
             let report = mover.run();
             drop(alone);
             end.send(Event::MoveEnded(report));

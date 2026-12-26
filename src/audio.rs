@@ -257,7 +257,7 @@ impl Drop for Listening {
     fn drop(&mut self) {
         if let Some(rec) = self.0.take() {
             rec.stop.store(true, Ordering::SeqCst);
-            crate::tasks::spawn(move || drop(rec));
+            crate::working::spawn(move || drop(rec));
         }
     }
 }

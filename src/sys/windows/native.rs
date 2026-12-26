@@ -247,7 +247,7 @@ pub const THREAD: &str = "sharecrab-host";
 /// The window's thread broke off. (Nothing here waits for it.)
 pub fn window_gone() {}
 
-/// The hotkeys' thread, this one, broke off: a recording that runs is finished all the same (`tasks::finish_work`
+/// The hotkeys' thread, this one, broke off: a recording that runs is finished all the same (`crate::working::finish_work`
 /// waits for it).
 pub fn save_recording(shared: &Arc<Shared>) {
     let running = HOST.try_with(|h| h.try_borrow_mut().ok()?.as_mut()?.recording.take()).ok().flatten();
@@ -655,7 +655,7 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(actions::DELAY_RUNS).as_ptr());
                 return 0;
             }
-            let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some()));
+            let busy = crate::working::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some()));
             let why = if busy { Some(actions::RECORDS) } else { actions::capturing().then_some("Saving your capture") };
             if let Some(why) = why {
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(why).as_ptr());

@@ -47,7 +47,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
     crate::sys::run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                crate::tasks::finish_work();
+                crate::working::finish_work();
                 cx.quit();
             }
         })

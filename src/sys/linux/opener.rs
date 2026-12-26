@@ -44,7 +44,7 @@ pub fn look_for_print() {
 pub fn print(file: &Path, picture: &image::RgbaImage) {
     let title = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let picture = picture.clone();
-    crate::tasks::spawn_as(Code::Print, move || {
+    crate::working::spawn_as(Code::Print, move || {
         if let Err(e) = sharecrab_linux::print::picture(&title, &picture) {
             faults::report_as(Code::Print, "", format!("{e:#}"));
         }

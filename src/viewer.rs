@@ -477,10 +477,10 @@ impl Viewer {
     /// Windows signs out: a video that's being saved is finished, and an edit that isn't is kept.
     fn cut_off(&mut self, _: &mut Context<Self>) -> std::future::Ready<()> {
         // (Its saving has ended when no work is left.)
-        if let Some(edit) = self.edit.as_ref().filter(|e| e.list.changed() && (!e.saving || crate::tasks::working())) {
+        if let Some(edit) = self.edit.as_ref().filter(|e| e.list.changed() && (!e.saving || crate::working::working())) {
             crate::keptedits::keep(&crate::settings::data_dir(), &self.path, edit.list.state());
         }
-        crate::tasks::finish_work();
+        crate::working::finish_work();
         std::future::ready(())
     }
 

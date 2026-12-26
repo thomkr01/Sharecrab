@@ -64,7 +64,7 @@ type Snapshot = (Arc<RgbaImage>, Vec<Shape>, Numbering);
 
 pub struct Editor {
     pub source: Option<PathBuf>,
-    _used: Option<crate::tasks::InUse>,
+    _used: Option<crate::working::InUse>,
     pub pending: Option<Pending>,
     base: Arc<RgbaImage>,
     shapes: Vec<Shape>,
@@ -201,7 +201,7 @@ impl Editor {
     pub fn new(img: impl Into<Arc<RgbaImage>>, source: Option<PathBuf>, pending: Option<Pending>) -> Editor {
         let base = img.into();
         Editor {
-            _used: source.as_deref().map(crate::tasks::InUse::start),
+            _used: source.as_deref().map(crate::working::InUse::start),
             source,
             pending,
             original: base.clone(),

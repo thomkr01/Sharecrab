@@ -100,7 +100,7 @@ impl App {
                 #[cfg(windows)]
                 Event::LookAgain => {
                     let asks = |l: &Option<Leave>| matches!(l, Some(Leave::Quit));
-                    let on = self.quitting || self.opening > 0 || asks(&self.leaving) || self.waiting.as_ref().is_some_and(|w| asks(&w.then)) || tasks::working();
+                    let on = self.quitting || self.opening > 0 || asks(&self.leaving) || self.waiting.as_ref().is_some_and(|w| asks(&w.then)) || crate::working::working();
                     crate::native::ON_THE_WAY_OUT.store(on, std::sync::atomic::Ordering::SeqCst);
                     let waits = self.holds() || self.import.as_ref().is_some_and(|i| i.running);
                     crate::native::SOMETHING_WAITS.store(waits, std::sync::atomic::Ordering::SeqCst);

@@ -39,7 +39,7 @@ impl App {
     pub(in crate::ui) fn delete_asked(&mut self, yes: bool, cx: &mut Context<Self>) {
         let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
         let (owner, id) = (self.hwnd, it.id);
-        let used = tasks::InUse::start(Path::new(&it.path));
+        let used = crate::working::InUse::start(Path::new(&it.path));
         match gone {
             Gone::Entry => self.remove_item(id, cx),
             Gone::Online => self.delete_online(it, cx),

@@ -187,6 +187,7 @@ mod vidtools;
 mod viewer;
 mod waves;
 mod webcam;
+mod working;
 
 use crate::locks::Mutex;
 use std::path::PathBuf;
@@ -458,7 +459,7 @@ fn main() -> Ended {
         wake: Default::default(),
     });
     tasks::is_shared(&shared);
-    tasks::spawn(|| tasks::clean_working_files(&sys::files::working_folder()));
+    working::spawn(|| tasks::clean_working_files(&sys::files::working_folder()));
     if shot.is_none() && !bench {
         // (Not work to finish at the end: a folder in the network can take its time.)
         let s = shared.settings();

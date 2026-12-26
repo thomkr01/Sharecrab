@@ -51,7 +51,7 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
                     std::thread::sleep(Duration::from_secs(5));
                 }
                 // In the editor, or being uploaded or moved: later.
-                let Some(_alone) = crate::tasks::InUse::alone(&path) else {
+                let Some(_alone) = crate::working::InUse::alone(&path) else {
                     let _ = again.send((id, path));
                     continue;
                 };

@@ -116,7 +116,7 @@ impl App {
     pub(in crate::ui) fn upload_folder(&mut self, dir: PathBuf) {
         let shared = self.shared.clone();
         self.toast(format!("Packing {}…", dir.display()), false);
-        tasks::spawn_as(Code::Pack, move || match crate::extras::zip_folder(&dir) {
+        crate::working::spawn_as(Code::Pack, move || match crate::extras::zip_folder(&dir) {
             Ok(zip) => {
                 let item = Item {
                     id: history::new_id(),

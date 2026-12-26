@@ -92,7 +92,7 @@ struct Delayed {
     /// Sharecrab's window was put away for it.
     hidden: bool,
     /// Sharecrab doesn't end before it.
-    _work: tasks::Work,
+    _work: crate::working::Work,
 }
 
 /// Do what a hotkey, the tray menu or the window asks for. On the helper thread only.
@@ -280,7 +280,7 @@ fn capture_later(shared: &Arc<Shared>, action: Action, from_ui: bool, secs: f32)
     let hidden = from_ui && native::put_away();
     let mut waits = waiting();
     let hidden = hidden || waits.as_ref().is_some_and(|d| d.hidden);
-    *waits = Some(Delayed { shared: shared.clone(), action, from_ui, hidden, _work: tasks::Work::start() });
+    *waits = Some(Delayed { shared: shared.clone(), action, from_ui, hidden, _work: crate::working::Work::start() });
     drop(waits);
     // (A moment more for the window to be gone from the screen.)
     let ms = secs * 1000.0 + if hidden { 250.0 } else { 0.0 };
@@ -579,7 +579,7 @@ pub fn busy() -> bool {
 /// A recording, a capture, an upload or a file being saved: Sharecrab doesn't end, and isn't updated,
 /// before it's done.
 pub fn at_work() -> bool {
-    native::recording() || tasks::working() || busy()
+    native::recording() || crate::working::working() || busy()
 }
 
 /// Why signing out waits, for the desktop to show.
