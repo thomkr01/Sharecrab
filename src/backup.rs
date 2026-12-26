@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn dir() -> PathBuf {
-    crate::settings::data_dir().join("Backup")
+    crate::folders::data_dir().join("Backup")
 }
 
 /// ISO week number, for the weekly backups (2026-11-23 → 48).

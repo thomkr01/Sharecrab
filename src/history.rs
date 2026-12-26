@@ -138,7 +138,7 @@ impl Item {
 }
 
 pub fn path() -> PathBuf {
-    crate::settings::data_dir().join("history.jsonl")
+    crate::folders::data_dir().join("history.jsonl")
 }
 
 /// The text of a history file, empty when there is none. One damaged line doesn't take the others with it.
@@ -466,7 +466,7 @@ pub fn add_missing(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
 pub fn import_previous() -> Vec<Item> {
-    let Some(base) = crate::settings::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir()) else {
+    let Some(base) = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir()) else {
         return Vec::new();
     };
     let mut root = base.join("Screenshots");

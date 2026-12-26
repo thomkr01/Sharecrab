@@ -80,7 +80,7 @@ pub fn caught<T>(code: Code, job: impl FnOnce() -> T) -> Option<T> {
 /// For trying it out in the test build: a task breaks off when its code is in the file "break off" in
 /// Sharecrab's folder.
 pub fn stand_in(code: Code) {
-    if cfg!(debug_assertions) && !cfg!(test) && std::fs::read_to_string(crate::settings::data_dir().join("break off")).is_ok_and(|codes| codes.contains(code.text())) {
+    if cfg!(debug_assertions) && !cfg!(test) && std::fs::read_to_string(crate::folders::data_dir().join("break off")).is_ok_and(|codes| codes.contains(code.text())) {
         panic!("a stand-in for a fault");
     }
 }
@@ -158,7 +158,7 @@ pub fn log(code: Code, cause: impl std::fmt::Display) {
 fn note(code: Code, cause: &str, place: &str) {
     if ONE_WINDOW.load(Ordering::Relaxed) {
         // (Such a program doesn't look at the settings for this otherwise. A setup leaves no folder behind.)
-        crate::applog::set_enabled(crate::settings::data_dir().is_dir() && !crate::settings::Settings::load().disable_logging);
+        crate::applog::set_enabled(crate::folders::data_dir().is_dir() && !crate::settings::Settings::load().disable_logging);
     }
     crate::applog::line(&log_text(code, cause, place));
 }

@@ -16,7 +16,7 @@ pub fn set_enabled(on: bool) {
 }
 
 pub fn folder() -> PathBuf {
-    crate::settings::data_dir().join("Logs")
+    crate::folders::data_dir().join("Logs")
 }
 
 /// This month's log file.

@@ -9,7 +9,7 @@ use std::path::Path;
 pub const SMALL_MODEL: &str = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx";
 
 pub fn model_dir() -> std::path::PathBuf {
-    crate::settings::data_dir().join("Models")
+    crate::folders::data_dir().join("Models")
 }
 
 /// Fetch the small model into Sharecrab's Models folder.

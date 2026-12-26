@@ -90,6 +90,7 @@ use vidtools::playback;
 use install::associations;
 mod extras;
 mod faults;
+mod folders;
 mod frames;
 mod frozen;
 mod gamecap;

@@ -102,7 +102,7 @@ fn cache_dir() -> std::path::PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join("sharecrab-test-thumbnails");
     }
-    crate::settings::data_dir().join(FOLDER)
+    crate::folders::data_dir().join(FOLDER)
 }
 
 /// Delete those on the disk that aren't of one of these files as it is now.

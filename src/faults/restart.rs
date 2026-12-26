@@ -179,7 +179,7 @@ fn save_as_taken(shared: &Arc<Shared>, img: image::RgbaImage, p: crate::editor::
 // ------------------------------------------------------------- for the next start
 
 fn file() -> PathBuf {
-    crate::settings::data_dir().join("fault.txt")
+    crate::folders::data_dir().join("fault.txt")
 }
 
 /// The next start says it.
