@@ -375,7 +375,9 @@ impl Editor {
         self.paste_count = 0;
         #[cfg(not(test))]
         if let Some(img) = self.drawing_picture(&picked) {
-            let _ = crate::tasks::copy_image(&img);
+            if let Err(e) = crate::tasks::copy_image(&img) {
+                faults::report(Code::CopyPicture, e);
+            }
         }
         true
     }
