@@ -20,6 +20,7 @@ pub mod screens;
 pub mod scrollui;
 pub mod shutter;
 pub mod toast;
+pub mod updatecard;
 pub mod viewplace;
 pub mod window;
 

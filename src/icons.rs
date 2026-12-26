@@ -566,11 +566,11 @@ pub fn animations_on() -> bool {
 /// The loading animation with its own name (one per place in a window), and whether its turn is over.
 /// Its frames are freed in the first frame it isn't shown.
 pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window, cx: &mut App) -> (Div, bool) {
-    loading_told(key, side, done, None, window, cx)
+    loading_told(key, side, done, None, None, window, cx)
 }
 
-/// `turn` is told how far it is.
-fn loading_told(key: &'static str, side: f32, done: bool, turn: Option<Rc<Cell<Turn>>>, window: &mut Window, cx: &mut App) -> (Div, bool) {
+/// `began`: when it began, if it did elsewhere. `turn` is told how far it is.
+fn loading_told(key: &'static str, side: f32, done: bool, began: Option<Instant>, turn: Option<Rc<Cell<Turn>>>, window: &mut Window, cx: &mut App) -> (Div, bool) {
     let state = window.use_keyed_state(key, cx, |_, cx| {
         cx.on_release(|l: &mut Loading, cx| {
             if let Some(old) = l.picture.take() {
@@ -581,7 +581,10 @@ fn loading_told(key: &'static str, side: f32, done: bool, turn: Option<Rc<Cell<T
         Loading::new(crate::os::pc::moves())
     });
     let over = state.update(cx, |l, _| {
-        l.tick(done);
+        match began.filter(|_| !done) {
+            Some(began) => l.follow(began),
+            None => l.tick(done),
+        }
         if let Some(turn) = turn {
             turn.set(Turn { at: l.at, then: l.last });
         }
@@ -627,7 +630,8 @@ fn pose_frame(turn: f32) -> usize {
 /// The glowing wave of the README banner, `width` by `height`: its waves run to the right, and a light runs along it
 /// from left to right. It fades in when it's first shown and, once `done`, fades out; then it's over
 /// (the bool) and its picture is freed. With Windows animations off it stands still, without the light.
-pub fn wave(key: &'static str, width: f32, height: f32, done: bool, window: &mut Window, cx: &mut App) -> (Div, bool) {
+/// `began`: when it began, if it did elsewhere.
+fn wave(key: &'static str, width: f32, height: f32, done: bool, began: Option<Instant>, window: &mut Window, cx: &mut App) -> (Div, bool) {
     struct Wave {
         began: Instant,
         ended: Option<Instant>,
@@ -645,6 +649,7 @@ pub fn wave(key: &'static str, width: f32, height: f32, done: bool, window: &mut
     let moving = crate::os::pc::moves();
     let (w, h) = ((width * window.scale_factor()).round().max(1.0) as u32, (height * window.scale_factor()).round().max(1.0) as u32);
     let (picture, old, shown, over) = state.update(cx, |s, _| {
+        s.began = began.unwrap_or(s.began);
         if done && s.ended.is_none() {
             s.ended = Some(Instant::now());
         }
@@ -728,13 +733,15 @@ pub struct Banner<'a> {
     pub waves: f32,
     /// The C ends its turn and the waves fade out.
     pub done: bool,
+    /// When the C and the waves began to move, if another card showed them before.
+    pub began: Option<[Instant; 2]>,
     /// Is told how far the C's turn is, at each picture.
     pub turn: Option<Rc<Cell<Turn>>>,
 }
 
 impl Default for Banner<'_> {
     fn default() -> Self {
-        Banner { key: "banner", width: 520.0, height: 250.0, corner: 0.0, mark_top: None, title: None, line: None, text_shown: 1.0, progress: None, busy: true, done: false, waves: 1.0, turn: None }
+        Banner { key: "banner", width: 520.0, height: 250.0, corner: 0.0, mark_top: None, title: None, line: None, text_shown: 1.0, progress: None, busy: true, done: false, began: None, waves: 1.0, turn: None }
     }
 }
 
@@ -746,7 +753,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         made: (usize, u32, u32),
         pictures: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
     }
-    let Banner { key, width, height, corner, mark_top, title, line, text_shown, progress, busy, done, waves, turn } = b;
+    let Banner { key, width, height, corner, mark_top, title, line, text_shown, progress, busy, done, began, waves, turn } = b;
     let scale = window.scale_factor();
     let (w, h) = ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32);
     // The wordmark: 78% of the width, with room at both ends; measured from the banner's drawing, so
@@ -791,9 +798,9 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         "setup-banner" => ["setup-banner-c", "setup-banner-still", "setup-banner-wave"],
         _ => ["banner-c", "banner-still", "banner-wave"],
     };
-    let (spin, _) = if busy { loading_told(names[0], spin_side, done, turn, window, cx) } else { loading_as(names[1], spin_side, true, window, cx) };
-    let wave_h = height * 0.28;
-    let (wave_div, _) = wave(names[2], width, wave_h, done, window, cx);
+    let (spin, _) = if busy { loading_told(names[0], spin_side, done, began.map(|b| b[0]), turn, window, cx) } else { loading_as(names[1], spin_side, true, window, cx) };
+    let wave_h = height * WAVE_HIGH;
+    let (wave_div, _) = wave(names[2], width, wave_h, done, began.map(|b| b[1]), window, cx);
     let layer = || div().absolute();
     let (back, mark) = pictures.map_or((None, None), |(b, m)| (Some(b), Some(m)));
     div()
@@ -827,6 +834,8 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         }))
 }
 
+/// The part of a banner's height that its waves take, at the bottom.
+pub const WAVE_HIGH: f32 = 0.28;
 /// The part of a banner's width that its wordmark takes.
 const MARK_WIDE: f32 = 0.78;
 
@@ -969,7 +978,7 @@ fn svg_rgba(svg: &str, w: u32, h: u32) -> image::RgbaImage {
 }
 
 /// One picture of the wave, `t` seconds in (the banner's drawing: 1600 wide, the line between 340 and 500).
-fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaImage {
+pub fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaImage {
     use resvg::tiny_skia::{Color, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, SpreadMode, Stroke, Transform};
     let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
     // Three waves that run to the right, each at its own speed, over a line that climbs from 460 to
@@ -1059,13 +1068,17 @@ impl Turning {
     /// Picture `n`, `pixels` wide, premultiplied.
     pub fn picture(&mut self, n: usize, pixels: u32) -> image::RgbaImage {
         let mut picture = shrink(self.0.paint(n, theme()), pixels);
-        for p in picture.pixels_mut() {
-            let solid = u32::from(p[3]);
-            for v in &mut p.0[..3] {
-                *v = ((u32::from(*v) * solid + 127) / 255) as u8;
-            }
-        }
+        premultiply(&mut picture);
         picture
+    }
+}
+
+pub fn premultiply(picture: &mut image::RgbaImage) {
+    for p in picture.pixels_mut() {
+        let solid = u32::from(p[3]);
+        for v in &mut p.0[..3] {
+            *v = ((u32::from(*v) * solid + 127) / 255) as u8;
+        }
     }
 }
 
@@ -1115,6 +1128,14 @@ impl Loading {
 
     fn over(&self) -> bool {
         !self.moves || self.goal.is_some_and(|g| self.at >= g)
+    }
+
+    /// As far as one that began then.
+    fn follow(&mut self, began: Instant) {
+        self.last = Instant::now();
+        if self.moves {
+            self.at = (self.last - began).as_secs_f32() * 60.0 % LOADING_FRAMES as f32;
+        }
     }
 
     fn tick(&mut self, done: bool) {

@@ -138,7 +138,7 @@ fn loading(frame: f32) -> [f32; 4] {
 }
 
 /// Smooth at both ends, also in its speed.
-fn ease(t: f32, from: f32, to: f32) -> f32 {
+pub fn ease(t: f32, from: f32, to: f32) -> f32 {
     let k = ((t - from) / (to - from)).clamp(0.0, 1.0);
     k * k * k * (k * (6.0 * k - 15.0) + 10.0)
 }
