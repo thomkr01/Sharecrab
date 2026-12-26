@@ -18,6 +18,9 @@ use std::sync::{Arc, OnceLock};
 pub struct Recording {
     native: crate::rec_native::NativeRec,
     target: PathBuf,
+    /// What there is of it until it's done: a GIF only has its temporary file by then, and `target` can be the name
+    /// of another one meanwhile.
+    begun: PathBuf,
     gif: bool,
     size: (u32, u32),
     /// Its exact copy, when one is made.
@@ -168,6 +171,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // Lossless pictures of a game would be gigabytes a minute.
     let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
     let kept = crate::gifrec::Kept::new();
+    let begun = if gif { kept.path.clone() } else { target.clone() };
     let window_name = info.window();
     let _note = unfinished::note(&About {
         path: target.to_string_lossy().into_owned(),
@@ -202,7 +206,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     }
     .map_err(|e| {
         // (Nothing was recorded.)
-        let _ = std::fs::remove_file(&target);
+        let _ = std::fs::remove_file(&begun);
         format!("Couldn't start recording: {e}")
     })?;
     let has = [(Hardware::Microphone, !gif), (Hardware::Camera, camera.is_some())];
@@ -216,6 +220,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         exact,
         native,
         target,
+        begun,
         gif,
         size: (w as u32, h as u32),
         limit: s.record_length_secs as u64,
@@ -260,8 +265,8 @@ pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()>
     crate::working::spawn_as(Code::Record, move || {
         let _over = over;
         rec.native.discard();
-        let _ = std::fs::remove_file(&rec.target);
-        for f in crate::audio::wav_paths(&crate::audio::AudioPlan::of(&shared.settings()), &rec.target.with_extension("")) {
+        let _ = std::fs::remove_file(&rec.begun);
+        for f in crate::audio::wav_paths(&crate::audio::AudioPlan::of(&shared.settings()), &rec.begun.with_extension("")) {
             let _ = std::fs::remove_file(f);
         }
         shared.send(Event::Status("Recording thrown away.".into()));
@@ -375,7 +380,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::savefile::is_full(folder)), held }));
         // Nothing that can be played: "Discard" takes away what there is.
         let failed = |why: String, then: &str| match &folder {
-            Some(folder) => shared.send(no_room(folder, then, Held::Recording { files: vec![(rec.target.clone(), None)], rest: Box::new(|| {}) })),
+            Some(folder) => shared.send(no_room(folder, then, Held::Recording { files: vec![(rec.begun.clone(), None)], rest: Box::new(|| {}) })),
             None => faults::report_as(Code::Record, then, why),
         };
         let mut stopped = rec.full.get().map(|why| why.to_string());
@@ -390,7 +395,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             ))),
             Ok(_) => {}
             Err(e) => {
-                let there = rec.target.metadata().is_ok_and(|m| m.len() > 0);
+                let there = !rec.gif && rec.target.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, if there { "The recording couldn't be finished. What there is of it stays in the folder of the recordings." } else { "The recording couldn't be finished." });
                 return;
             }
@@ -462,4 +467,37 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             shared.send(no_room(folder, "The recording stopped, and is saved up to there.", Held::Recording { files, rest: Box::new(rest) }));
         }
     })
+}
+
+/// Another GIF got the name while this one was recorded.
+#[test]
+fn a_gif_that_is_thrown_away_takes_no_other_along() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-abort-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("clip.gif");
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    let area = Rect { x: 0, y: 0, w: 64, h: 64 };
+    let kept = crate::gifrec::Kept::new();
+    let begun = kept.path.clone();
+    let extras = crate::rec_native::Extras { kept, ..Default::default() };
+    let native = crate::rec_native::start_with(area, 10, false, false, target.clone(), 1000, true, Default::default(), extras).unwrap();
+    std::fs::write(&target, b"the first GIF").unwrap();
+    let rec = Recording {
+        native,
+        target: target.clone(),
+        begun: begun.clone(),
+        gif: true,
+        size: (64, 64),
+        exact: None,
+        limit: 0,
+        full: Default::default(),
+        #[cfg(windows)]
+        game: false,
+        window: String::new(),
+        _note: None,
+    };
+    abort(shared, rec).join().unwrap();
+    assert!(target.exists() && !begun.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
