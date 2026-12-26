@@ -1329,6 +1329,18 @@ pub(crate) mod setup {
     fn card_size(installing: bool) -> (f32, f32) {
         (520.0, if installing { 500.0 } else { 450.0 })
     }
+
+    fn card_window() -> WindowOptions {
+        WindowOptions {
+            show: false,
+            focus: false,
+            is_resizable: false,
+            // (Another window can be the active one, and this one gets at most 30 pictures a second then otherwise.)
+            inactive_frame_interval: None,
+            ..Default::default()
+        }
+    }
+
     /// Seconds: from the options to the working card; the working card at least; fading in what's done; a
     /// title changing.
     const MOVE: f32 = 0.7;
@@ -1796,14 +1808,8 @@ pub(crate) mod setup {
             })
             .detach();
             let card = card_size(matches!(mode, Mode::Install));
-            let options = WindowOptions {
-                show: false,
-                focus: false,
-                is_resizable: false,
-                ..Default::default()
-            };
             let preview = shot.is_some();
-            let made = cx.open_window(options, move |window, cx| {
+            let made = cx.open_window(card_window(), move |window, cx| {
                 let setup = Setup::new(mode, preview);
                 crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
                 window.set_window_title(tool_name(setup.installing, setup.had.as_deref()));
@@ -2015,14 +2021,8 @@ pub(crate) mod setup {
             let exe = Places::standard().exe();
             let was = main_place(&exe).or(settings.after_update_window);
             let looked = (!preview).then(|| look(exe));
-            let options = WindowOptions {
-                show: false,
-                focus: false,
-                is_resizable: false,
-                ..Default::default()
-            };
             let before = was.clone();
-            let made = cx.open_window(options, move |window, cx| {
+            let made = cx.open_window(card_window(), move |window, cx| {
                 crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
                 window.set_window_title(UPDATER);
                 if let Some(path) = shot {

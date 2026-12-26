@@ -72,6 +72,9 @@ Changes for Windows:
 | Release the graphics device while no window is shown | The app waits in the tray. A graphics driver can wake up all the time there |
 | Draw video surfaces | A video picture stays on the graphics card instead of a copy each time |
 | Put the window's picture on the upper layer | Sharecrab draws its own layer behind a window, for glass |
+| Keep clicks and keys that come while the app is busy | They were lost |
+| Scroll one window height for a wheel notch of one screen | One notch went to the end of the list |
+| Draw one frame for each refresh of the screen | Some frames were never shown, so scrolling was less smooth |
 
 Changes for Linux:
 
