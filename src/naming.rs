@@ -101,6 +101,11 @@ fn remove_invalid(s: &str) -> String {
         .collect()
 }
 
+/// `%i`, the number that goes up with each file, is in it.
+pub fn has_number(pattern: &str) -> bool {
+    pattern.contains("%i")
+}
+
 pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
     sanitize(&filled(pattern, info, counter))
 }

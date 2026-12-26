@@ -220,8 +220,12 @@ impl App {
             }
             3 => {
                 let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080, ..Default::default() };
-                let name_sub = format!("Now: {}.png", crate::naming::expand(&s.name_pattern, &info, 1));
-                let window_sub = format!("For active-window captures. Now: {}.png", crate::naming::expand(&s.name_pattern_window, &info, 1));
+                let named = |pattern: &str| {
+                    let number = if crate::naming::has_number(pattern) { crate::namecount::coming(&settings::data_dir()) } else { 0 };
+                    crate::naming::expand(pattern, &info, number)
+                };
+                let name_sub = format!("Now: {}.png", named(&s.name_pattern));
+                let window_sub = format!("For active-window captures. Now: {}.png", named(&s.name_pattern_window));
                 let codes = [
                     "%ra{n}  random letters      %rn{n}  random digits",
                     "%y %mo %d  date      %h %mi %s %ms  time      %unix  seconds since 1970",

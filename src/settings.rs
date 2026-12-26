@@ -767,7 +767,7 @@ pub fn replay_hotkey() -> Hotkey {
 /// in the folder that's returned.
 pub fn remove_own_files() -> PathBuf {
     let d = data_dir();
-    for name in ["settings.json", "history.jsonl", "history.lock", "history.left", "moving.json", "fault.txt"] {
+    for name in ["settings.json", "history.jsonl", "history.lock", "history.left", "moving.json", "fault.txt", crate::namecount::FILE] {
         let _ = std::fs::remove_file(d.join(name));
     }
     for dir in [crate::keptthumbs::FOLDER, "Backup", "ShareX comparison", crate::keptedits::FOLDER] {

@@ -602,6 +602,12 @@ pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, (String, String)>
     if failed.is_empty() { Ok(n) } else { Err((failed.join("; "), causes.join("; "))) }
 }
 
+/// A name for a new file, without its ending. Only one that has a number in it takes the next one.
+fn file_name(pattern: &str, info: &NameInfo) -> String {
+    let number = if naming::has_number(pattern) { crate::namecount::take(&crate::settings::data_dir()) } else { 0 };
+    naming::expand(pattern, info, number)
+}
+
 pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) -> PathBuf {
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, info.at));
     let _ = std::fs::create_dir_all(&dir);
@@ -611,7 +617,7 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
     } else {
         &s.name_pattern
     };
-    free_path(&dir, &naming::with_room(&dir, &naming::expand(pattern, info, 0)), ext)
+    free_path(&dir, &naming::with_room(&dir, &file_name(pattern, info)), ext)
 }
 
 /// Ask where to save a file. A name typed without its ending gets it: not every system's window adds it.
@@ -986,7 +992,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     } else {
         let dir = crate::sys::files::working_folder().join("Sharecrab");
         let _ = std::fs::create_dir_all(&dir);
-        dir.join(format!("{}.{ext}", naming::expand(&s.name_pattern, &info, 0)))
+        dir.join(format!("{}.{ext}", file_name(&s.name_pattern, &info)))
     };
     let path = match keep(path, &bytes, &other_folders(), st.save && st.save_dialog) {
         Ok((path, None)) => path,

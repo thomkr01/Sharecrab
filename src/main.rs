@@ -116,6 +116,7 @@ mod logreport;
 mod mf;
 mod monitortest;
 mod movefiles;
+mod namecount;
 mod naming;
 mod netmon;
 mod newer;
