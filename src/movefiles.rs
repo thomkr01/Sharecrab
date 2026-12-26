@@ -23,22 +23,53 @@ pub fn unfinished(data: &Path) -> bool {
 
 /// What the window's thread has: the history, and what else holds a path.
 pub trait Held {
-    fn items(&mut self) -> &mut Vec<Item>;
+    fn items(&self) -> &[Item];
+    /// Which of them are about this file.
+    fn at(&mut self, file: &Path) -> Vec<usize> {
+        let name = one_name(file);
+        let there = |(n, i): (usize, &Item)| (one_name(Path::new(&i.path)) == name).then_some(n);
+        self.items().iter().enumerate().filter_map(there).collect()
+    }
     /// The window has a question open about this file, or something waits for it.
     fn asks_about(&self, file: &Path) -> bool;
-    /// The entries of this file have their new path.
-    fn moved(&mut self, old: &Path, new: &Path);
+    /// These, which are all of the old file, get the new path.
+    fn moved(&mut self, entries: &[usize], old: &Path, new: &Path);
 }
 
 /// (At start, before there is a window.)
 impl Held for Vec<Item> {
-    fn items(&mut self) -> &mut Vec<Item> {
+    fn items(&self) -> &[Item] {
         self
     }
     fn asks_about(&self, _: &Path) -> bool {
         false
     }
-    fn moved(&mut self, _: &Path, _: &Path) {}
+    fn moved(&mut self, entries: &[usize], _: &Path, new: &Path) {
+        entries.iter().for_each(|n| self[*n].moved_to(new));
+    }
+}
+
+/// Which items are about a file, for all files at once: with a long history a look through all items for
+/// each file that moves takes longer than the move.
+pub struct Places(std::collections::HashMap<String, Vec<usize>>);
+
+impl Places {
+    pub fn of(items: &[Item]) -> Places {
+        let mut at: std::collections::HashMap<String, Vec<usize>> = Default::default();
+        for (n, i) in items.iter().enumerate() {
+            at.entry(one_name(Path::new(&i.path))).or_default().push(n);
+        }
+        Places(at)
+    }
+
+    pub fn at(&self, file: &Path) -> Vec<usize> {
+        self.0.get(&one_name(file)).cloned().unwrap_or_default()
+    }
+
+    pub fn moved(&mut self, old: &Path, new: &Path) {
+        let moved = self.0.remove(&one_name(old)).unwrap_or_default();
+        self.0.entry(one_name(new)).or_default().extend(moved);
+    }
 }
 
 /// Something to do on the window's thread.
@@ -288,22 +319,18 @@ pub fn forget(data: &Path) {
 }
 
 fn has(h: &mut dyn Held, file: &Path) -> bool {
-    let name = one_name(file);
-    h.items().iter().any(|i| one_name(Path::new(&i.path)) == name)
+    !h.at(file).is_empty()
 }
 
 /// Every entry of a file gets its new path, on the disk first.
 fn switch(h: &mut dyn Held, data: &Path, old: &Path, new: &Path) -> io::Result<()> {
-    let name = one_name(old);
-    let mut changed: Vec<Item> = h.items().iter().filter(|i| one_name(Path::new(&i.path)) == name).cloned().collect();
+    let entries = h.at(old);
+    let mut changed: Vec<Item> = entries.iter().map(|n| h.items()[*n].clone()).collect();
     for i in &mut changed {
         i.moved_to(new);
     }
     crate::history::append_synced(&data.join("history.jsonl"), &changed)?;
-    for i in h.items().iter_mut().filter(|i| one_name(Path::new(&i.path)) == name) {
-        i.moved_to(new);
-    }
-    h.moved(old, new);
+    h.moved(&entries, old, new);
     Ok(())
 }
 
@@ -316,8 +343,7 @@ fn forget_small(data: &Path, spelled: &[String], was: &Stamp) {
 
 /// The search still knows what's in it.
 fn keep_text(h: &mut dyn Held, u: &UnderWay) {
-    let name = one_name(&u.new);
-    let ids: Vec<u64> = h.items().iter().filter(|i| one_name(Path::new(&i.path)) == name).map(|i| i.id).collect();
+    let ids: Vec<u64> = h.at(&u.new).iter().map(|n| h.items()[*n].id).collect();
     if let Err(e) = crate::textindex::Index::new().moved(&ids, u.was.time(), &u.new) {
         crate::applog::line(&format!("Error: the text in a moved picture has to be read again: {e}"));
     }
@@ -325,8 +351,7 @@ fn keep_text(h: &mut dyn Held, u: &UnderWay) {
 
 /// The ways the history writes this path.
 fn spelled(h: &mut dyn Held, file: &Path) -> Vec<String> {
-    let name = one_name(file);
-    h.items().iter().filter(|i| one_name(Path::new(&i.path)) == name).map(|i| i.path.clone()).collect()
+    h.at(file).iter().map(|n| h.items()[*n].path.clone()).collect()
 }
 
 enum Step {
@@ -1032,13 +1057,27 @@ mod tests {
     }
 
     impl Held for Keep {
-        fn items(&mut self) -> &mut Vec<Item> {
-            &mut self.items
+        fn items(&self) -> &[Item] {
+            &self.items
+        }
+        fn at(&mut self, file: &Path) -> Vec<usize> {
+            Places::of(&self.items).at(file)
         }
         fn asks_about(&self, file: &Path) -> bool {
             self.asked.iter().any(|f| f == file)
         }
-        fn moved(&mut self, _: &Path, _: &Path) {}
+        fn moved(&mut self, entries: &[usize], old: &Path, new: &Path) {
+            let mut places = Places::of(&self.items);
+            self.items.moved(entries, old, new);
+            // (It is kept up to date, and not made again.)
+            places.moved(old, new);
+            for i in self.items.clone() {
+                let there = Path::new(&i.path);
+                let mut kept = places.at(there);
+                kept.sort_unstable();
+                assert_eq!(kept, self.items.at(there));
+            }
+        }
     }
 
     /// A folder on a drive that isn't there.
@@ -1696,5 +1735,21 @@ mod tests {
             assert_eq!((is.modified().unwrap(), is.created().unwrap()), (made.modified().unwrap(), made.created().unwrap()));
         }
         std::fs::remove_dir_all(&w.from).unwrap();
+    }
+
+    /// Times with many captures (see `history_speed_with_many`): each file that moves asks four times.
+    #[test]
+    #[ignore]
+    fn move_speed_with_many() {
+        use crate::history::many;
+        for n in many::COUNTS {
+            let mut items = crate::history::parse(&many::history(n, Path::new("/home/x/Pictures/Sharecrab")));
+            let file = PathBuf::from(&items[n / 2].path);
+            let said = |what: &str, job: &mut dyn FnMut()| many::said("move", n, what, job);
+            said("whose file it is, by a look through all", &mut || assert_eq!(items.at(&file).len(), 1));
+            said("the table of all files", &mut || _ = std::hint::black_box(Places::of(&items)));
+            let places = Places::of(&items);
+            said("whose file it is, by the table", &mut || assert_eq!(places.at(&file).len(), 1));
+        }
     }
 }

@@ -104,6 +104,17 @@ pub(super) struct Moving {
     pub(super) control: Arc<movefiles::Control>,
     pub(super) from: Vec<PathBuf>,
     pub(super) to: PathBuf,
+    /// Made from the items when they had this version.
+    pub(super) places: Option<(u64, movefiles::Places)>,
+}
+
+impl Moving {
+    fn places(&mut self, items: &Items) -> &mut (u64, movefiles::Places) {
+        if self.places.as_ref().is_some_and(|(version, _)| *version != items.version()) {
+            self.places = None;
+        }
+        self.places.get_or_insert_with(|| (items.version(), movefiles::Places::of(items)))
+    }
 }
 
 /// The app, for a file mover.
@@ -114,8 +125,16 @@ pub(super) struct Holding<'a> {
 }
 
 impl movefiles::Held for Holding<'_> {
-    fn items(&mut self) -> &mut Vec<Item> {
-        &mut self.app.items
+    fn items(&self) -> &[Item] {
+        &self.app.items
+    }
+
+    fn at(&mut self, file: &Path) -> Vec<usize> {
+        let App { moving, items, .. } = &mut *self.app;
+        match moving {
+            Some(m) => m.places(items).1.at(file),
+            None => movefiles::Places::of(items).at(file),
+        }
     }
 
     fn asks_about(&self, file: &Path) -> bool {
@@ -128,7 +147,15 @@ impl movefiles::Held for Holding<'_> {
             || app.waiting.iter().flat_map(|w| &w.files).flat_map(|f| &f.files).any(|(p, _)| crate::os::files::one_name(p) == name)
     }
 
-    fn moved(&mut self, old: &Path, new: &Path) {
+    fn moved(&mut self, entries: &[usize], old: &Path, new: &Path) {
+        let App { moving, items, .. } = &mut *self.app;
+        let places = moving.as_mut().map(|m| m.places(items));
+        let list: &mut Vec<Item> = items;
+        list.moved(entries, old, new);
+        if let Some((version, places)) = places {
+            places.moved(old, new);
+            *version = items.version();
+        }
         if let Some(v) = self.app.after_upload.as_mut().filter(|v| crate::os::files::one_name(Path::new(&v.item.path)) == crate::os::files::one_name(old)) {
             v.item.path = new.to_string_lossy().into_owned();
         }

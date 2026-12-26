@@ -200,7 +200,7 @@ impl App {
         }
         self.move_from.clear();
         let control = Arc::new(movefiles::Control::default());
-        self.moving = Some(Moving { control: control.clone(), from: from.clone(), to: to.clone() });
+        self.moving = Some(Moving { control: control.clone(), from: from.clone(), to: to.clone(), places: None });
         let (ask, end) = (self.shared.clone(), self.shared.clone());
         let mover = movefiles::Mover {
             from,
