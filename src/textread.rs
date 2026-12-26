@@ -207,13 +207,6 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
     }
 }
 
-/// Is now a good moment to read this picture? Not during a game or a recording, and what isn't new
-/// waits until the PC has mains power.
-pub fn good_moment(item: &Item) -> bool {
-    let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
-    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::os::pc::on_battery())
-}
-
 /// For the check of a finished program: does it read its test picture?
 #[cfg(windows)]
 pub fn check() -> bool {

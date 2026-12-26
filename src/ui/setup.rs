@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Is now a good moment to read this picture? Not during a game or a recording, and what isn't new
+/// waits until the PC has mains power.
+fn good_moment(item: &Item) -> bool {
+    let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
+    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::os::pc::on_battery())
+}
+
 impl App {
     /// The main window is made: put it in its place and start.
     #[cfg(windows)]
@@ -429,7 +436,7 @@ impl App {
             }
             let _ = index.check();
             let last = std::cell::Cell::new((0, 0));
-            crate::textread::work(&index, &woken, crate::textread::good_moment, |n, all| {
+            crate::textread::work(&index, &woken, good_moment, |n, all| {
                 if last.replace((n, all)) != (n, all) {
                     shared.send(Event::PicturesRead(n, all));
                 }
