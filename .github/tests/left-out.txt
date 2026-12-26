@@ -51,7 +51,7 @@ all | backup::tests::export_round_trip | needs the settings of an installed Shar
 all | bgremove::tests::background_goes | needs a model file that isn't in the repository
 windows | compare::parity_doc::parity_lists_every_action | needs a document that isn't in the repository
 windows | sys::windows::mechcheck::tests::values_sheet | needs a comparison sheet that isn't in the repository
-all | sharex_import::tests::history_db_same_as_sqlite | needs the data of an installed ShareX
+all | sharex_import::history::tests::history_db_same_as_sqlite | needs the data of an installed ShareX
 all | sharex_import::tests::reads_local_sharex | needs the data of an installed ShareX
 all | mp4meta::real_file::cleans_a_real_recording | needs a real recording, named in SHARECRAB_TEST_MP4
 
