@@ -233,8 +233,7 @@ impl App {
             self.edit(cx, |s| *s = restored);
             off = switched_off;
         }
-        let added = history::add_missing(&mut self.items, r.history.clone());
-        self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        let added = history::add_to_list(&mut self.items, r.history.clone());
         history::change(move |all| _ = history::add_missing(all, r.history.clone()));
         let done = format!("Backup restored: {what}{added} history item{}.", s_of(added));
         if off.is_empty() {

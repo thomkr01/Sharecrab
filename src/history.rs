@@ -614,6 +614,12 @@ fn in_order<'a>(all: impl DoubleEndedIterator<Item = &'a Item>) -> String {
     all.rev().filter_map(|i| Some(removal(i.id) + &serde_json::to_string(i).ok()? + "\n")).collect()
 }
 
+/// The items of a history file as the lists have them: the newest first, also those of the same second.
+pub fn newest_first(items: &mut [Item]) {
+    items.reverse();
+    items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+}
+
 fn removal(id: u64) -> String {
     format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"\",\"unix\":0}}\n")
 }
@@ -735,6 +741,16 @@ pub fn add_missing(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
         missing
     }));
     items.len() - before
+}
+
+/// The same for the window's list, in the order that the file gives at the next start.
+pub fn add_to_list(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
+    let there = items.len();
+    let added = add_missing(items, new);
+    items[there..].reverse();
+    items.rotate_right(added);
+    items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+    added
 }
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
@@ -990,10 +1006,20 @@ mod tests {
         let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":7}}\n");
         let before: String = (1..=5).map(line).collect();
         let items = parse(&before);
-        let text = before + &removal(2) + &removal(4) + &in_order(items.iter().rev());
+        let text = before.clone() + &removal(2) + &removal(4) + &in_order(items.iter().rev());
         let ids = |text: &str| parse(text).iter().map(|i| i.id).collect::<Vec<_>>();
         assert_eq!(ids(&text), [1, 2, 3, 4, 5]);
         assert_eq!(ids(&tidied(&read_lines(&text), false)), [1, 2, 3, 4, 5]);
+        // The lists have them in the order of the file, also those of a backup.
+        let mut all = parse(&before);
+        newest_first(&mut all);
+        assert!(all.iter().map(|i| i.id).eq([5, 4, 3, 2, 1]));
+        let mut list = parse(&(line(6) + &line(7)));
+        newest_first(&mut list);
+        assert_eq!(add_to_list(&mut list, parse(&before)), 5);
+        let mut next = parse(&(line(6) + &line(7) + &before));
+        newest_first(&mut next);
+        assert!(list.iter().map(|i| i.id).eq(next.iter().map(|i| i.id)));
     }
 
     /// The window goes on adding and removing while the file is made tidy.

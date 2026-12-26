@@ -106,11 +106,10 @@ impl App {
 
     /// ShareX's earlier captures go into the history, beside what was captured since the start.
     fn add_previous(&mut self, found: Vec<Item>) {
-        let added = history::add_missing(&mut self.items, found.clone());
+        let added = history::add_to_list(&mut self.items, found.clone());
         if added == 0 {
             return;
         }
-        self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
         if self.shot.is_none() {
             history::change(move |all| _ = history::add_missing(all, found.clone()));
             self.toast(format!("Added {added} earlier capture{} to your history (files stay where they are).", s_of(added)), false);
@@ -130,7 +129,7 @@ impl App {
         crate::trace("history loaded");
         // (Begun once, it goes on at the next start until it's done.)
         let previous = s.sharex_files_missing || (items.is_empty() && !history::path().exists());
-        items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        history::newest_first(&mut items);
         let mut move_says = None;
         if shot.is_none() && movefiles::unfinished(&settings::data_dir()) {
             move_says = match crate::native::alone() {
