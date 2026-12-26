@@ -7,3 +7,4 @@
 /publish.cmd
 # The release-building script: stays on this PC too.
 /make-release.cmd
+/pitfalls*
