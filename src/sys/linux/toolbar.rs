@@ -22,12 +22,15 @@ const SIZE: f32 = 18.0;
 /// Under the top of the screen, when it wasn't moved yet.
 const DOWN: f32 = 40.0;
 
-/// Its window, and where it is in the desktop's units, once it's there.
+/// Its window, once it's there, and its place in the desktop's units.
 struct Shown {
     hwnd: Option<isize>,
     /// Which opening it is from: it can be closed and opened again before the window is there.
     opening: u32,
     at: Option<(i32, i32)>,
+    /// The person moves it. Else it can stand elsewhere, as when the screen of its place isn't connected:
+    /// the place stays for when that is back.
+    moves: bool,
 }
 
 static BAR: Mutex<Option<Shown>> = Mutex::new(None);
@@ -41,7 +44,7 @@ pub fn toolbar_open() -> bool {
     bar().is_some()
 }
 
-/// Where the toolbar is (to remember it). None: it's closed, or has no place yet.
+/// The toolbar's place (to remember it). None: it's closed, or has none yet.
 pub fn toolbar_place() -> Option<(i32, i32)> {
     bar().as_ref().and_then(|b| b.at)
 }
@@ -56,7 +59,7 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         return;
     }
     let opening = OPENINGS.fetch_add(1, Ordering::Relaxed);
-    *bar = Some(Shown { hwnd: None, opening, at });
+    *bar = Some(Shown { hwnd: None, opening, at, moves: false });
     let actions: Vec<_> = actions.into_iter().filter(|a| super::offers(*a)).collect();
     later(move |cx| {
         cx.spawn(async move |cx| {
@@ -98,6 +101,12 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
     });
 }
 
+fn moves(on: bool) {
+    if let Some(shown) = bar().as_mut() {
+        shown.moves = on;
+    }
+}
+
 struct Toolbar {
     actions: Vec<Action>,
     places: over::Places,
@@ -106,7 +115,7 @@ struct Toolbar {
 impl Toolbar {
     fn keep_place(&mut self, window: &Window, cx: &gpui::App) {
         if let Some(at) = self.places.of(window, cx) {
-            if let Some(shown) = bar().as_mut() {
+            if let Some(shown) = bar().as_mut().filter(|b| b.moves) {
                 shown.at = Some(at);
             }
         }
@@ -132,7 +141,10 @@ impl Render for Toolbar {
             .w(px(GRIP as f32))
             .h_full()
             .cursor_grab()
-            .on_mouse_down(MouseButton::Left, move |_, _, _| super::window::drag_pin(hwnd))
+            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                moves(true);
+                super::window::drag_pin(hwnd);
+            })
             .child(grip.size_full());
         let buttons = self.actions.iter().enumerate().map(|(i, a)| {
             let a = *a;
@@ -154,6 +166,12 @@ impl Render for Toolbar {
             .bg(BACK)
             .rounded(px(ROUND_LARGE))
             .font_family(text_font())
+            // (The end of a move isn't told on every desktop.)
+            .on_mouse_move(|e, _, _| {
+                if e.pressed_button.is_none() {
+                    moves(false);
+                }
+            })
             // Closed as by its hotkey: it stays closed at the next start.
             .on_mouse_up(MouseButton::Right, |_, _, _| crate::native::run(Action::ActionsToolbar, false))
             .child(grip)

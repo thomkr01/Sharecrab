@@ -179,6 +179,10 @@ unsafe fn paint_test(dc: HDC, w: i32, h: i32) {
 
 static BAR: AtomicIsize = AtomicIsize::new(0);
 static BAR_ACTIONS: crate::locks::Mutex<Vec<Action>> = crate::locks::Mutex::new(Vec::new());
+/// Where the person put the toolbar. It can stand elsewhere, as when the screen of its place isn't
+/// connected: the place stays for when that is back.
+static BAR_PLACE: crate::locks::Mutex<Option<(i32, i32)>> = crate::locks::Mutex::new(None);
+
 pub fn toolbar_open() -> bool {
     BAR.load(Ordering::SeqCst) != 0
 }
@@ -193,12 +197,14 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
     if let Ok(mut a) = BAR_ACTIONS.lock() {
         *a = actions;
     }
+    *BAR_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = at;
     own_thread(move || unsafe {
         class("SharecrabActions", Some(bar_proc), IDC_ARROW);
         let n = BAR_ACTIONS.lock().map(|a| a.len()).unwrap_or(0) as i32;
         let k = windows_sys::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0;
         let (w, h) = (((GRIP + n * BUTTON) as f32 * k) as i32, (BUTTON as f32 * k) as i32);
-        let (x, y) = at.unwrap_or_else(|| {
+        let seen = |&(x, y): &(i32, i32)| crate::capture::monitor_list().iter().any(|m| crate::actions::on_the_screens([x, y, w, h], m.0).is_some());
+        let (x, y) = at.filter(seen).unwrap_or_else(|| {
             let r = crate::capture::cursor_monitor();
             (r.x + (r.w - w) / 2, r.y + 40)
         });
@@ -215,15 +221,9 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
     });
 }
 
-/// Where the toolbar is (to remember it).
+/// The toolbar's place (to remember it). None: it's closed, or has none yet.
 pub fn toolbar_place() -> Option<(i32, i32)> {
-    let h = BAR.load(Ordering::SeqCst) as HWND;
-    if h.is_null() {
-        return None;
-    }
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetWindowRect(h, &mut r) };
-    Some((r.left, r.top))
+    toolbar_open().then(|| *BAR_PLACE.lock().unwrap_or_else(|e| e.into_inner())).flatten()
 }
 
 static HOVER: AtomicIsize = AtomicIsize::new(-1);
@@ -244,6 +244,19 @@ unsafe fn bar_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(w, &mut p);
             if (p.x as f32) < GRIP as f32 * k { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT }
+        }
+        // (A click on the grip begins and ends a move too, without one.)
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+            static FROM: crate::locks::Mutex<(i32, i32)> = crate::locks::Mutex::new((0, 0));
+            let mut r: RECT = std::mem::zeroed();
+            if GetWindowRect(w, &mut r) != 0 {
+                let at = (r.left, r.top);
+                let from = std::mem::replace(&mut *FROM.lock().unwrap_or_else(|e| e.into_inner()), at);
+                if msg == WM_EXITSIZEMOVE && at != from {
+                    *BAR_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+                }
+            }
+            0
         }
         WM_MOUSEMOVE => {
             let i = at(lp);

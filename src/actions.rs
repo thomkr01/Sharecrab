@@ -604,12 +604,17 @@ pub fn set_busy(shared: &Arc<Shared>, b: bool) {
     }
 }
 
+/// What of a kept region is on the screens there are now.
+pub fn on_the_screens([x, y, w, h]: [i32; 4], screens: Rect) -> Option<Rect> {
+    Rect { x, y, w, h }.intersect(&screens).filter(|r| r.w > 1 && r.h > 1)
+}
+
 /// The fixed region from the settings (kept on the screens there are now). Without one yet, it's
 /// picked once on screen and kept.
 pub fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     let screen = capture::virtual_screen();
     if let Some([x, y, w, h]) = shared.settings().custom_region {
-        let on_screen = Rect { x, y, w, h }.intersect(&screen).filter(|r| r.w > 1 && r.h > 1);
+        let on_screen = on_the_screens([x, y, w, h], screen);
         if on_screen.is_none() {
             shared.send(Event::Failed("Your fixed region is on a screen that isn't connected. Settings › Capture changes it.".into()));
         }
