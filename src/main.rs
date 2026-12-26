@@ -127,6 +127,7 @@ mod onscreen;
 mod overlays;
 mod rec_native;
 mod replay;
+mod safecopy;
 mod rescue;
 mod savefile;
 mod record;

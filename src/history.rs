@@ -287,7 +287,7 @@ fn save(change: Change) -> bool {
     if waits {
         return false;
     }
-    let written = crate::backup::check(&p, write_kept(&p, &mut kept));
+    let written = crate::safecopy::check(&p, write_kept(&p, &mut kept));
     if !written {
         std::thread::spawn(|| {
             let mut secs = 2;
@@ -403,7 +403,7 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
 /// first, so lines that another Sharecrab wrote stay: `edit` changes only the lines it's about.
 pub fn change(edit: impl Fn(&mut Vec<Item>) + Send + 'static) {
     // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
-    crate::backup::before_save(&path(), None);
+    crate::safecopy::before_save(&path(), None);
     save(Change::Edit(Box::new(edit)));
 }
 

@@ -929,7 +929,7 @@ impl Settings {
     }
 
     fn last_good(path: &Path) -> Option<(Settings, String)> {
-        crate::backup::last_good(path).and_then(|t| Settings::parse(&t).ok().map(|s| (s, t)))
+        crate::safecopy::last_good(path).and_then(|t| Settings::parse(&t).ok().map(|s| (s, t)))
     }
 
     /// The same, and it's said when the file is there but not to be read. What is held then is not what the
@@ -1293,21 +1293,21 @@ impl Settings {
             Kept::Whole(..) => self.stands_in && !ASIDE.swap(true, std::sync::atomic::Ordering::Relaxed),
         };
         if let Kept::Closed(e) = kept {
-            return crate::backup::check(path, Err(e));
+            return crate::safecopy::check(path, Err(e));
         }
         if aside {
-            match crate::backup::set_aside(path) {
+            match crate::safecopy::set_aside(path) {
                 Ok(Some(to)) => say(format!("The settings file that couldn't be read is kept as {}.", to.display())),
                 Ok(None) => {}
-                Err(e) => return crate::backup::check(path, Err(e)),
+                Err(e) => return crate::safecopy::check(path, Err(e)),
             }
         }
         // Keep the previous copy (and a weekly one) in Backup\. A damaged one
         // would take the place of the last good copy.
         if matches!(kept, Kept::Whole(..)) {
-            crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
+            crate::safecopy::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
         }
-        crate::backup::check(path, crate::savefile::write_whole(path, text.as_bytes()))
+        crate::safecopy::check(path, crate::savefile::write_whole(path, text.as_bytes()))
     }
 
     pub fn screenshots_root(&self) -> PathBuf {

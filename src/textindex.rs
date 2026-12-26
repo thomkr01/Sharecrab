@@ -239,7 +239,7 @@ impl Index {
     fn forget(&self, lock: &mut Lock, ids: Option<&HashSet<u64>>) {
         lock.counted();
         if self.is_on() {
-            crate::backup::check(&self.file, self.keep(lock, |l| ids.is_some_and(|ids| !ids.contains(&l.id))));
+            crate::safecopy::check(&self.file, self.keep(lock, |l| ids.is_some_and(|ids| !ids.contains(&l.id))));
         }
     }
 

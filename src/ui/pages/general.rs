@@ -203,7 +203,7 @@ impl App {
             });
         });
         let folder = btn("Open backup folder").click(|_, _| {
-            let d = crate::backup::dir();
+            let d = crate::safecopy::dir();
             let _ = std::fs::create_dir_all(&d);
             tasks::open_path(&d);
         });
