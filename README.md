@@ -61,7 +61,8 @@ let you copy. Sharecrab reads it on your PC, and you copy it with one click.
 ## Edit
 
 Draw arrows, boxes, text and numbered steps. Blur, pixelate or black out what others must not see. Then save the
-picture, copy it, upload it or pin it to the screen. **Save as new picture** keeps the original.
+picture, copy it, upload it or pin it to the screen. **Save** makes a new picture and keeps the original.
+If you hide something in a picture, the original still shows it. Delete the original if you do not need it.
 
 ![The image editor with a box, an arrow, text and numbered steps](docs/images/editor.webp)
 

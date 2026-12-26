@@ -55,7 +55,7 @@ impl Frozen {
     fn hear(&mut self, out: &Outcome, cx: &mut Context<Self>) {
         let (picture, does) = match out {
             Outcome::Done(p) => (p, Does::Steps),
-            Outcome::SaveCopy(p) => (p, Does::Save),
+            Outcome::SaveOnly(p) => (p, Does::Save),
             Outcome::Copy(p) => (p, Does::Copy),
             Outcome::Upload(p) => (p, Does::Upload),
             // (Only the editor's own bar has that.)

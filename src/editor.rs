@@ -38,9 +38,10 @@ pub struct Pending {
 }
 
 pub enum Outcome {
-    /// Finished: run the after-capture steps (new capture) or save over the file (opened file).
+    /// Finished: run the after-capture steps (new capture) or save it as a new picture (opened file).
     Done(RgbaImage),
-    SaveCopy(RgbaImage),
+    /// Only save it, whatever the after-capture steps are.
+    SaveOnly(RgbaImage),
     Copy(RgbaImage),
     Upload(RgbaImage),
     Pin(RgbaImage),
@@ -62,7 +63,10 @@ fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
 type Snapshot = (Arc<RgbaImage>, Vec<Shape>, Numbering);
 
 pub struct Editor {
+    /// The file that was opened. Nothing here writes to it.
     pub source: Option<PathBuf>,
+    /// The picture in the history (its id) that it was saved as last.
+    saved: Option<u64>,
     _used: Option<crate::working::InUse>,
     pub pending: Option<Pending>,
     base: Arc<RgbaImage>,
@@ -202,6 +206,7 @@ impl Editor {
         Editor {
             _used: source.as_deref().map(crate::working::InUse::start),
             source,
+            saved: None,
             pending,
             original: base.clone(),
             base,
@@ -260,9 +265,15 @@ impl Editor {
         self.unsaved() || self.pending.is_some()
     }
 
-    /// Saved elsewhere (as a new picture): nothing left to ask about.
-    pub fn mark_saved(&mut self) {
+    /// Saved as this picture in the history: nothing left to ask about.
+    pub fn mark_saved(&mut self, id: u64) {
         self.changed = false;
+        self.saved = Some(id);
+    }
+
+    /// The picture in the history that holds all of this already.
+    pub fn saved(&self) -> Option<u64> {
+        self.saved.filter(|_| !self.unsaved())
     }
 
     /// Makes the picture to draw. It takes a while, so not on the window's own thread.
@@ -1170,9 +1181,9 @@ impl Editor {
         // Ctrl+Alt is AltGr: it types characters.
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let key = k.key.as_str();
-        // Save, save as new and close work even while a text is typed (it's put in first).
+        // Save and close work even while a text is typed (it's put in first).
         match key {
-            "s" if ctrl && held => return (true, Some(Outcome::SaveCopy(self.finish()))),
+            "s" if ctrl && held => return (true, Some(Outcome::SaveOnly(self.finish()))),
             "s" if ctrl => return (true, Some(Outcome::Done(self.finish()))),
             "w" if ctrl => return (true, Some(Outcome::Close)),
             _ if typing => return (false, None),
@@ -1834,7 +1845,7 @@ impl Editor {
         let (done, tip) = if self.pending.is_some() {
             ("✔ Done", "Finish: save, copy and upload as your after-capture steps say (Ctrl+S)")
         } else {
-            ("💾 Save", "Save over the picture (Ctrl+S)")
+            ("💾 Save", "Save your edit as a new picture. The original stays as it is (Ctrl+S)")
         };
         let sel = (!self.selected.is_empty()).then(|| {
             row()
@@ -1852,7 +1863,6 @@ impl Editor {
         wrap()
             .flex_none()
             .child(btn(done).main().tip(tip).click(Self::say(cx, |e| Outcome::Done(e.finish()))))
-            .children(self.source.is_some().then(|| btn("Save as new picture").tip("Ctrl+Shift+S").click(Self::say(cx, |e| Outcome::SaveCopy(e.finish())))))
             .child(btn("Copy").tip("Ctrl+C").click(Self::say(cx, |e| Outcome::Copy(e.finish()))))
             .child(btn("Upload").click(Self::say(cx, |e| Outcome::Upload(e.finish()))))
             .children(crate::sys::can_have(crate::sys::Depends::Pin).then(|| btn(crate::sys::Depends::Pin.name()).click(Self::say(cx, |e| Outcome::Pin(e.finish())))))
@@ -2319,7 +2329,7 @@ mod tests {
         let img = e.finish();
         assert!(e.is_original(&img));
         e.raster_op(Tool::Redact, Pos2::new(5.0, 5.0), Pos2::new(35.0, 35.0));
-        e.mark_saved();
+        e.mark_saved(1);
         let img = e.finish();
         assert!(!e.unsaved() && !e.is_original(&img));
     }
@@ -2579,13 +2589,15 @@ mod tests {
         let lighter = |light| Some(crate::imgtools::Adjust { light, ..Default::default() });
         e.sliding = lighter(-30.0);
         e.apply_levels();
-        e.mark_saved();
+        assert_eq!(e.saved(), None);
+        e.mark_saved(1);
+        assert_eq!(e.saved(), Some(1), "saved again as it is, it's the same picture");
         e.sliding = lighter(-60.0);
         e.apply_levels();
-        assert!(e.unsaved());
-        e.mark_saved();
+        assert!(e.unsaved() && e.saved().is_none());
+        e.mark_saved(2);
         e.undo();
-        assert!(e.unsaved());
+        assert!(e.unsaved() && e.saved().is_none());
     }
 
     /// Deleting or cutting a step closes the gap, and one undo brings back the step and the numbers.
@@ -2654,7 +2666,7 @@ mod tests {
             _ => panic!("Ctrl+S didn't save"),
         }
         assert!(e.shapes.len() == 1 && e.shapes[0].words() == Some("Hello"));
-        assert!(matches!(key(&mut e, "ctrl-shift-s"), Some(Outcome::SaveCopy(_))));
+        assert!(matches!(key(&mut e, "ctrl-shift-s"), Some(Outcome::SaveOnly(_))));
         assert!(matches!(key(&mut e, "ctrl-w"), Some(Outcome::Close)));
         assert!(key(&mut e, "r").is_none() && e.tool == Tool::Rect);
         // The picture as opened stays at hand (leaving without the edits).

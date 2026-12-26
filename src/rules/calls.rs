@@ -245,7 +245,7 @@ const RULES: &[Rule] = &[
             ("ui/capture_review.rs", 1, "only tried when it is asked for, before there is a window"),
             ("ui/dialogs/capture_asks.rs", 2, "a file that was saved just now, and files on the clipboard"),
             ("ui/dialogs/sharing.rs", 1, "a QR code: some points made larger"),
-            ("ui/editing.rs", 1, "pictures of the pages for tests"),
+            ("ui/editing.rs", 3, "pictures of the pages for tests, and at Save: the edit that was saved before and the opened file, as a missing one must be saved before the editor closes"),
             ("ui/events.rs", 4, "a file that was saved just now, or that the person hands in"),
             ("ui/home/gallery.rs", 3, "the file that is clicked"),
             ("ui/home/menu.rs", 4, "the newest file that is still there, when a menu opens"),

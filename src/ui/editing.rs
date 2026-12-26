@@ -75,52 +75,6 @@ pub(super) fn text_trouble(on: bool, e: &std::io::Error) -> String {
     }
 }
 
-/// The format an edited picture is saved over this file in; None: that kind can't hold one.
-pub(super) fn saved_as(path: &Path) -> Option<image::ImageFormat> {
-    use image::ImageFormat::*;
-    let format = image::ImageFormat::from_path(path).ok()?;
-    matches!(format, Png | Jpeg | WebP | Bmp | Tiff | Tga | Qoi).then_some(format)
-}
-
-/// Save a picture over a file, in that file's format. Returns the new size in bytes. The file is
-/// only touched once the new picture is ready.
-pub(super) fn save_picture(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> std::io::Result<u64> {
-    let format = saved_as(path).ok_or_else(|| std::io::Error::other("this kind of file can't be saved"))?;
-    let bytes = if format == image::ImageFormat::Jpeg {
-        crate::encode::jpeg_bytes(img, jpeg_quality).map_err(std::io::Error::other)?
-    } else {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut bytes, format).map_err(std::io::Error::other)?;
-        bytes.into_inner()
-    };
-    crate::savefile::write_whole(path, &bytes)?;
-    Ok(bytes.len() as u64)
-}
-
-/// Every kind offered for saving over really works.
-#[cfg(test)]
-#[test]
-pub(super) fn edited_pictures_are_saved_over() {
-    let img = image::RgbaImage::from_pixel(300, 20, image::Rgba([9, 8, 7, 200]));
-    let file = |ext: &str| std::env::temp_dir().join(format!("sharecrab-save-{}.{ext}", std::process::id()));
-    for ext in crate::viewer::IMAGES {
-        let p = file(ext);
-        std::fs::write(&p, "before").unwrap();
-        match saved_as(&p) {
-            Some(_) => {
-                assert!(save_picture(&img, &p, 90).is_ok(), "{ext}");
-                assert_eq!(crate::picturefiles::still(&p).unwrap().dimensions(), (300, 20), "{ext}");
-            }
-            None => {
-                assert!(save_picture(&img, &p, 90).is_err());
-                assert_eq!(std::fs::read(&p).unwrap(), b"before", "{ext}");
-            }
-        }
-        let _ = std::fs::remove_file(&p);
-    }
-    assert!(saved_as(&file("jfif")).is_some() && saved_as(&file("svg")).is_none());
-}
-
 impl App {
     /// Open a picture in the editor's window, once what it draws is made in the background.
     pub(super) fn open_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
@@ -191,8 +145,7 @@ impl App {
 
     pub(super) fn opened(&mut self, p: &Path, img: Result<image::RgbaImage, String>, cx: &mut Context<Self>) {
         match img {
-            // Kinds that can't hold the edited picture (an SVG): "Save" makes a new picture.
-            Ok(img) => self.open_editor(crate::editor::Editor::new(img, saved_as(p).map(|_| p.to_path_buf()), None), cx),
+            Ok(img) => self.open_editor(crate::editor::Editor::new(img, Some(p.to_path_buf()), None), cx),
             Err(e) => {
                 self.toast(format!("Couldn't open the picture: {e}"), true);
                 self.bring_to_front(cx);
@@ -349,56 +302,24 @@ impl App {
     pub(super) fn editor_outcome(&mut self, ed: &Entity<crate::editor::Editor>, out: &crate::editor::Outcome, cx: &mut Context<Self>) -> bool {
         use crate::editor::Outcome;
         match out {
-            Outcome::Done(img) => {
-                let (pending, source, edited, original) = {
+            Outcome::Done(img) | Outcome::SaveOnly(img) => {
+                let (pending, edited, original) = {
                     let e = ed.read(cx);
-                    (e.pending.clone(), e.source.clone(), e.unsaved(), e.is_original(img))
+                    (e.pending.clone(), e.unsaved(), e.is_original(img))
                 };
-                if let Some(mut p) = pending {
-                    // (What was drawn on the screen before is in it, too.)
-                    let edited = edited || p.info.edited;
-                    // (Not `edited`: that's no longer so once a copy was saved or uploaded.)
-                    p.info.edited |= !original;
-                    // A new capture: now run the rest of the after-capture steps with the drawing in it.
-                    self.finish_capture(p, img.clone(), edited);
-                    false
-                } else if let Some(path) = source {
-                    let quality = self.shared.settings().jpeg_quality;
-                    crate::squeeze::forget(&path);
-                    let saved = self.change_picture(&path, || save_picture(img, &path, quality));
-                    self.wake_reader();
-                    match saved {
-                        Ok(bytes) => {
-                            // (One file can be in the history more than once.)
-                            let name = crate::os::files::one_name(&path);
-                            for it in self.items.iter_mut().filter(|i| crate::os::files::one_name(Path::new(&i.path)) == name) {
-                                self.thumbs.forget(&it.path, cx);
-                                it.bytes = bytes;
-                                it.width = img.width();
-                                it.height = img.height();
-                                history::append(it);
-                            }
-                            self.tidy_thumbs(cx);
-                            // The edited picture is the one on the clipboard now.
-                            let copied = tasks::copy_image(img).is_ok();
-                            self.toast(format!("Saved {}{}", path.display(), if copied { " and copied" } else { "" }), false);
-                            false
-                        }
-                        Err(error) => {
-                            self.still_in_editor(&tasks::Trouble { path, error }, cx);
-                            true
-                        }
-                    }
-                } else {
-                    // A picture from no file: saved as a new one.
-                    !self.save_edited(img, cx)
+                let Some(mut p) = pending else { return !self.save_edited(ed, img, cx) };
+                // A picture of it as it is now: the capture still waits.
+                if matches!(out, Outcome::SaveOnly(_)) {
+                    self.save_edited(ed, img, cx);
+                    return true;
                 }
-            }
-            Outcome::SaveCopy(img) => {
-                if self.save_edited(img, cx) {
-                    ed.update(cx, |ed, _| ed.mark_saved());
-                }
-                true
+                // (What was drawn on the screen before is in it, too.)
+                let edited = edited || p.info.edited;
+                // (Not `edited`: that's no longer so once it was saved or uploaded.)
+                p.info.edited |= !original;
+                // A new capture: now run the rest of the after-capture steps with the drawing in it.
+                self.finish_capture(p, img.clone(), edited);
+                false
             }
             Outcome::Copy(img) => {
                 match tasks::copy_image(img) {
@@ -408,12 +329,11 @@ impl App {
                 true
             }
             Outcome::Upload(img) => {
-                match self.save_new_picture(img, as_it_is("Edited")) {
+                match self.edited_picture(ed, img, cx) {
                     Ok((item, says)) => {
                         if let Some(s) = says {
                             self.toast(s, true);
                         }
-                        ed.update(cx, |ed, _| ed.mark_saved());
                         tasks::start_upload(self.shared.clone(), item);
                     }
                     Err(t) => self.still_in_editor(&t, cx),
@@ -429,13 +349,33 @@ impl App {
         }
     }
 
-    /// Save the edited picture as a new one and copy it. Returns whether it was saved.
-    pub(super) fn save_edited(&mut self, img: &image::RgbaImage, cx: &mut Context<Self>) -> bool {
-        match self.save_new_picture(img, as_it_is("Edited")) {
+    /// The edit as a picture in the history, never over the file that was opened. Saved already and not
+    /// changed since: that one. (Else a new one, also after an upload: its link goes on showing what it did.)
+    fn edited_picture(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> Result<(Item, Option<String>), tasks::Trouble> {
+        let id = ed.read(cx).saved();
+        if let Some(item) = self.items.iter().find(|i| Some(i.id) == id && Path::new(&i.path).is_file()) {
+            return Ok((item.clone(), None));
+        }
+        let saved = self.save_new_picture(img, as_it_is("Edited"))?;
+        ed.update(cx, |ed, _| ed.mark_saved(saved.0.id));
+        Ok(saved)
+    }
+
+    /// Save the edited picture as a new one and copy it. Returns whether nothing is left to save.
+    pub(super) fn save_edited(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> bool {
+        // (Its file can be gone since: this is all there is of it then.)
+        let original = ed.read(cx).source.as_ref().is_some_and(|p| p.is_file());
+        if original && ed.read(cx).saved().is_none() && ed.read(cx).is_original(img) {
+            let copied = tasks::copy_image(img).is_ok();
+            self.toast(if copied { "Nothing was changed, so no new picture was saved. Copied to clipboard" } else { "Nothing was changed, so no new picture was saved" }, false);
+            return true;
+        }
+        match self.edited_picture(ed, img, cx) {
             Ok((item, says)) => {
-                let copied = tasks::copy_image(img).is_ok();
+                let copied = if tasks::copy_image(img).is_ok() { " and copied" } else { "" };
+                let kept = if original { ". The original is kept" } else { "" };
                 let wrong = says.is_some();
-                self.toast(says.unwrap_or_else(|| format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" })), wrong);
+                self.toast(says.unwrap_or_else(|| format!("Saved as {}{copied}{kept}", item.file_name())), wrong);
                 true
             }
             Err(t) => {
@@ -678,23 +618,16 @@ mod tests {
     use super::*;
     use crate::editor::Editor;
 
-    /// The picture that was there stays when the new one can't be written, and no half file lies beside it.
+    /// A new picture that can't be written leaves no half file.
     #[test]
-    fn a_picture_that_cannot_be_saved_stays_as_it_was() {
+    fn a_picture_that_cannot_be_saved_leaves_nothing() {
         let folder = std::env::temp_dir().join(format!("sharecrab-full-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        for name in ["a.png", "a.jpg", "a.webp"] {
-            std::fs::write(folder.join(name), "before").unwrap();
-        }
         std::fs::write(folder.join("drive is full"), "").unwrap();
-        for name in ["a.png", "a.jpg", "a.webp"] {
-            assert!(save_picture(&image::RgbaImage::new(9, 9), &folder.join(name), 90).is_err(), "{name}");
-            assert_eq!(std::fs::read(folder.join(name)).unwrap(), b"before", "{name}");
-        }
         assert!(crate::savefile::write_new(folder.join("new.png"), b"new").is_err());
         let left = std::fs::read_dir(&folder).unwrap().count();
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(left, 4, "a half file is left");
+        assert_eq!(left, 1, "a half file is left");
     }
 
     /// A colour kept while drawing on the screen stays when the editor that was open before keeps something.
