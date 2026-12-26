@@ -120,6 +120,7 @@ const RULES: &[Rule] = &[
             ("imgtools.rs", 1, "`make_beside` itself: under another name first"),
             ("main.rs", 3, "how long a start took, and the reports of test builds"),
             ("matroska.rs", 1, "a place that `make_beside` gives"),
+            ("keeper.rs", 1, "opens a file to bring it onto the drive, and writes nothing"),
             ("mf/linux/mod.rs", 1, "a recording, written while it goes on"),
             ("mf/linux/remux.rs", 1, "a place that `make_beside` gives"),
             ("mf/linux/transcode.rs", 1, "a place that `make_beside` gives"),

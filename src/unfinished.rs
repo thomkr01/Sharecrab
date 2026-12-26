@@ -36,6 +36,8 @@ pub struct Gif {
 pub struct Note {
     file: Option<File>,
     path: PathBuf,
+    /// Of a GIF.
+    kept: Option<PathBuf>,
 }
 
 /// What was in the way can be gone at the next start. After these the file stays as it is.
@@ -60,13 +62,16 @@ pub fn note(about: &About) -> Option<Note> {
 fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
     std::fs::create_dir_all(folder)?;
     let path = folder.join(format!("{:x}.json", crate::naming::random_u64()));
-    let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
     file.lock()?;
-    write(&mut file, about)?;
-    Ok(Note { file: Some(file), path })
+    let kept = about.gif.as_ref().map(|gif| gif.kept.clone().into());
+    // (Half a note goes with its lock.)
+    let note = Note { file: Some(file), path, kept };
+    write(note.file.as_ref().ok_or(io::ErrorKind::NotFound)?, about)?;
+    Ok(note)
 }
 
-fn write(file: &mut File, about: &About) -> io::Result<()> {
+fn write(mut file: &File, about: &About) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&serde_json::to_vec(about)?)?;
     file.sync_all()
@@ -74,6 +79,10 @@ fn write(file: &mut File, about: &About) -> io::Result<()> {
 
 impl Drop for Note {
     fn drop(&mut self) {
+        // (The pictures of a GIF that couldn't be put in its place are for the next start.)
+        if self.kept.as_ref().is_some_and(|kept| kept.is_file() && !gifrec::is_done(kept)) {
+            return;
+        }
         // (Closed after it's gone: nobody else takes it for one that broke off.)
         let _ = std::fs::remove_file(&self.path);
         self.file = None;
@@ -110,7 +119,7 @@ fn look(path: &Path) -> io::Result<Found> {
     let old = |by| file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
     let mut text = Vec::new();
     (&file).take(1 << 16).read_to_end(&mut text)?;
-    let note = || Note { file: None, path: path.to_path_buf() };
+    let note = || Note { file: None, path: path.to_path_buf(), kept: None };
     let Ok(about) = serde_json::from_slice::<About>(&text) else {
         if old(BEING_WRITTEN) {
             drop(note());
@@ -136,7 +145,7 @@ fn look(path: &Path) -> io::Result<Found> {
 /// Finishes what broke off, on this thread. `saved` gets each one, and when its last picture came.
 pub fn finish_all(saved: impl Fn(About, SystemTime)) {
     for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
-        let (mut about, note, mut file) = match look(&entry.path()) {
+        let (mut about, note, file) = match look(&entry.path()) {
             Ok(Found::BrokeOff(about, note, file)) => (about, note, file),
             Ok(Found::Later | Found::Done) => continue,
             Err(e) => {
@@ -144,9 +153,15 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
                 continue;
             }
         };
+        // (No try: a drive that is full now can have room at the next start.)
+        if let Err(why) = about.gif.as_ref().map_or(Ok(()), |gif| has_room(&about, gif)) {
+            crate::applog::line(&format!("A recording that broke off waits for the next start: {why}"));
+            note.stays();
+            continue;
+        }
         about.tried += 1;
         // (Written before the work, which can end the program.)
-        if let Err(e) = write(&mut file, &about) {
+        if let Err(e) = write(&file, &about) {
             crate::applog::line(&format!("A recording that broke off waits for the next start: {e}"));
             note.stays();
             continue;
@@ -167,21 +182,34 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
             note.stays();
             continue;
         }
-        let stays = about.gif.as_ref().map_or(&about.path, |gif| &gif.kept);
-        faults::report_as(Code::Record, format!("A recording that broke off couldn't be finished. What there is of it stays here: {stays}"), why);
+        let stays = about.gif.as_ref().map_or_else(|| format!("stays here: {}", about.path), |gif| format!("stays here for {} days: {}", WAITS.as_secs() / (24 * 3600), gif.kept));
+        faults::report_as(Code::Record, format!("A recording that broke off couldn't be finished. What there is of it {stays}"), why);
         if about.gif.is_some() {
             // (No start tries it again, but its file is safe as long as there is a note.)
             about.tried = TRIES + 1;
-            let _ = write(&mut file, &about);
+            let _ = write(&file, &about);
             note.stays();
         }
     }
 }
 
-/// The temporary files that a note still speaks of.
-pub fn needed() -> Vec<PathBuf> {
-    let notes = std::fs::read_dir(folder()).into_iter().flatten().flatten().filter_map(|f| std::fs::read(f.path()).ok());
-    notes.filter_map(|text| Some(serde_json::from_slice::<About>(&text).ok()?.gif?.kept.into())).collect()
+/// The temporary files that a note still speaks of. None: that can't be told, as on Windows while another Sharecrab
+/// has one of the notes.
+pub fn needed() -> Option<Vec<PathBuf>> {
+    let mut needed = Vec::new();
+    for note in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+        let about = serde_json::from_slice::<About>(&std::fs::read(note.path()).ok()?);
+        needed.extend(about.ok().and_then(|about| about.gif).map(|gif| gif.kept.into()));
+    }
+    Some(needed)
+}
+
+/// Room for a GIF, and for its pictures, which are read into another such file.
+fn has_room(about: &About, gif: &Gif) -> Result<(), String> {
+    let (kept, folder) = (Path::new(&gif.kept), Path::new(&about.path).parent().ok_or("it has no folder")?);
+    let bytes = kept.metadata().map_or(0, |m| m.len());
+    savefile::has_room(&crate::os::files::working_folder(), bytes)?;
+    savefile::has_room(folder, gifrec::needs(bytes))
 }
 
 /// Makes a file whole that a recording left behind. When its last picture came; None: nothing was recorded.
@@ -197,14 +225,10 @@ fn finish(about: &mut About) -> Result<Option<SystemTime>, String> {
 /// Makes the GIF of the pictures that are there.
 fn gif(about: &mut About, left: &Gif) -> Result<Option<SystemTime>, String> {
     let (kept, mut to) = (Path::new(&left.kept), PathBuf::from(&about.path));
-    let told = kept.metadata().map_err(|e| e.to_string())?;
-    let when = told.modified().map_err(|e| e.to_string())?;
+    let when = kept.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
     let folder = to.parent().ok_or("it has no folder")?.to_path_buf();
     let mut pictures = 0;
     if !gifrec::is_done(kept) {
-        // (Its pictures are read into such a file once more.)
-        savefile::has_room(&crate::os::files::working_folder(), told.len())?;
-        savefile::has_room(&folder, gifrec::needs(told.len()))?;
         let made = savefile::half_name(&to);
         pictures = gifrec::finish_left(kept, &made, left.dither)?;
         if pictures > 0 {
@@ -243,14 +267,18 @@ fn film(film: &Path) -> Result<Option<SystemTime>, String> {
 
 /// A WebM only lacks its length and its index. They come with a copy, which takes its place once it's whole.
 fn webm(film: &Path) -> Result<(), String> {
+    let pictures = |file: &Path| matroska::picture_times(file, f64::MAX).map_or(0, |p| p.0.len());
+    let has = pictures(film);
+    if has == 0 {
+        return Err("there is no picture in it".into());
+    }
     if !crate::mkvcues::lacks_index(film) {
         return Ok(());
     }
     let made = savefile::half_name(film);
     savefile::has_room(film.parent().ok_or("it has no folder")?, film.metadata().map_err(|e| e.to_string())?.len())?;
     let done = matroska::copy(film, &made, 0., 0.).and_then(|_| {
-        let pictures = |file: &Path| matroska::picture_times(file, f64::MAX).map(|p| p.0.len());
-        if pictures(&made).is_none_or(|n| n == 0 || Some(n) != pictures(film)) || crate::mkvcues::lacks_index(&made) {
+        if pictures(&made) != has || crate::mkvcues::lacks_index(&made) {
             return Err("the finished file isn't whole".into());
         }
         savefile::put(&made, film).map_err(|e| e.to_string())
@@ -367,6 +395,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Its GIF couldn't be put in its place: the note stays with the pictures. A note that is done goes.
+    #[test]
+    fn a_gif_without_a_place_is_for_the_next_start() {
+        let dir = own_folder("place");
+        let kept = dir.join("pictures.tmp");
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+        let about = About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() };
+        for (there, stays) in [(Some(&b"gif1"[..]), true), (Some(b"done"), false), (None, false)] {
+            let _ = std::fs::remove_file(&kept);
+            there.map(|what| std::fs::write(&kept, what).unwrap());
+            let note = note_in(&dir, &about).unwrap();
+            let path = note.path.clone();
+            drop(note);
+            assert_eq!(path.exists(), stays);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Its folder can be on a drive that comes later, and what can't be finished isn't tried for ever.
     #[test]
     fn a_gif_waits_for_its_folder() {
@@ -401,11 +447,11 @@ mod tests {
         // The program is gone: its note stays, and nobody holds it.
         let mut runs = std::mem::ManuallyDrop::new(runs);
         runs.file = None;
-        let Found::BrokeOff(found, note, mut file) = look(&path).unwrap() else { panic!() };
+        let Found::BrokeOff(found, note, file) = look(&path).unwrap() else { panic!() };
         assert_eq!((&found.path, found.size), (&about.path, (64, 32)));
         // Another one that starts now leaves it to this one.
         assert!(matches!(look(&path).unwrap(), Found::Later));
-        write(&mut file, &About { tried: 1, ..found }).unwrap();
+        write(&file, &About { tried: 1, ..found }).unwrap();
         std::mem::forget(note);
         drop(file);
         let Found::BrokeOff(found, note, file) = look(&path).unwrap() else { panic!() };

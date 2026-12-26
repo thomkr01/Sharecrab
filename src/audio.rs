@@ -597,7 +597,7 @@ impl Wav {
     fn create(p: &std::path::Path) -> Option<Wav> {
         use std::io::Write;
         let file = std::fs::File::create(p).ok()?;
-        let _keeper = crate::keeper::Keeper::of(&file);
+        let _keeper = crate::keeper::Keeper::of(p);
         let mut file = std::io::BufWriter::new(file);
         file.write_all(&header(0)).ok()?;
         Some(Wav { file, bytes: 0, said: 0, _keeper })

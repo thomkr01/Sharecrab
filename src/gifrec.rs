@@ -72,6 +72,8 @@ pub struct GifRecorder {
     first: bool,
     frames: Vec<Meta>,
     kept: Kept,
+    /// The temporary file stays when this goes: the next start makes the GIF.
+    pub for_later: bool,
     /// Count colours (needed for a GIF, not for the exact copy).
     colours: bool,
     /// What fits is enough: a recording can't be made again. The GIF is then shorter when a drive gets full.
@@ -201,7 +203,7 @@ impl GifRecorder {
         let stored = kept.stored.clone();
         // (Each picture is written at once, so it's known which ones are there.)
         let mut file = Room { file: std::fs::File::create(&kept.path).map_err(|e| e.to_string())?, left: most };
-        let keeper = recording.and_then(|_| crate::keeper::Keeper::of(&file.file));
+        let keeper = recording.and_then(|_| crate::keeper::Keeper::of(&kept.path));
         let round = recording.unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::sync_channel::<(Rect, i64, Vec<u8>)>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
@@ -240,6 +242,7 @@ impl GifRecorder {
             first: true,
             frames: Vec::new(),
             kept,
+            for_later: false,
             colours,
             short: false,
             cut: None,
@@ -847,7 +850,9 @@ impl Drop for GifRecorder {
         if let Some(s) = self.store.take() {
             let _ = s.join();
         }
-        let _ = std::fs::remove_file(&self.kept.path);
+        if !self.for_later {
+            let _ = std::fs::remove_file(&self.kept.path);
+        }
     }
 }
 

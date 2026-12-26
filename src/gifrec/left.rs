@@ -4,7 +4,7 @@
 use super::GifRecorder;
 use crate::area::Rect;
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -47,10 +47,35 @@ pub fn picture_head(rect: Rect, time: i64, bytes: u32) -> [u8; PICTURE_HEAD] {
     head
 }
 
-/// The next picture: where it changed, when, and the difference to the one before. None: nothing whole comes any more.
-fn next(file: &mut impl Read, (w, h): (u32, u32)) -> Option<(Rect, i64, Vec<u8>)> {
+/// False: the file ends before that. (A drive that can't be read is an error: the pictures can still be there.)
+fn fill(file: &mut impl Read, to: &mut [u8]) -> Result<bool, String> {
+    match file.read_exact(to) {
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        read => read.map(|()| true).map_err(|e| e.to_string()),
+    }
+}
+
+/// Where the next picture changed, when, and the difference to the one before.
+type Picture = (Rect, i64, Vec<u8>);
+
+/// None: nothing whole comes any more.
+fn next(file: &mut impl Read, size: (u32, u32)) -> Result<Option<Picture>, String> {
     let mut head = [0; PICTURE_HEAD];
-    file.read_exact(&mut head).ok()?;
+    if !fill(file, &mut head)? {
+        return Ok(None);
+    }
+    let Some((rect, packed)) = place(&head, size) else { return Ok(None) };
+    let mut data = vec![0; packed];
+    if !fill(file, &mut data)? {
+        return Ok(None);
+    }
+    let bytes = rect.w as usize * rect.h as usize * 3;
+    let change = lz4_flex::block::decompress(&data, bytes).ok().filter(|d| d.len() == bytes);
+    Ok(change.map(|change| (rect, i64::from_le_bytes(head[24..].try_into().unwrap_or_default()), change)))
+}
+
+/// Where the picture of this head changed, and how many bytes it has. None: it's no such head.
+fn place(head: &[u8; PICTURE_HEAD], (w, h): (u32, u32)) -> Option<(Rect, usize)> {
     let word = |i: usize| i32::from_le_bytes(head[i * 4..][..4].try_into().unwrap_or_default());
     let rect = Rect { x: word(1), y: word(2), w: word(3), h: word(4) };
     let within = |at: i32, long: i32, all: u32| at >= 0 && long > 0 && i64::from(at) + i64::from(long) <= i64::from(all);
@@ -59,10 +84,7 @@ fn next(file: &mut impl Read, (w, h): (u32, u32)) -> Option<(Rect, i64, Vec<u8>)
     }
     let bytes = rect.w as usize * rect.h as usize * 3;
     let packed = usize::try_from(word(5)).ok().filter(|n| *n <= lz4_flex::block::get_maximum_output_size(bytes))?;
-    let mut data = vec![0; packed];
-    file.read_exact(&mut data).ok()?;
-    let change = lz4_flex::block::decompress(&data, bytes).ok().filter(|d| d.len() == bytes)?;
-    Some((rect, i64::from_le_bytes(head[24..].try_into().ok()?), change))
+    Some((rect, packed))
 }
 
 /// Its GIF is in its place. (The pictures stay, for the exact copy.)
@@ -80,7 +102,7 @@ pub fn is_done(kept: &Path) -> bool {
 pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String> {
     let mut file = BufReader::new(File::open(kept).map_err(|e| e.to_string())?);
     let mut head = [0; HEAD];
-    if file.read_exact(&mut head).is_err() || head[..4] != BEGINS {
+    if !fill(&mut file, &mut head)? || head[..4] != BEGINS {
         return Ok(0);
     }
     let word = |i: usize| -> [u8; 4] { head[i * 4..][..4].try_into().unwrap_or_default() };
@@ -92,7 +114,7 @@ pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String>
     let mut rec = GifRecorder::new(w, h)?;
     rec.round = f32::from_le_bytes(word(3));
     let (mut now, mut end, mut pictures) = (vec![0; w as usize * h as usize * 4], 0, 0);
-    while let Some((rect, time, change)) = next(&mut file, (w, h)) {
+    while let Some((rect, time, change)) = next(&mut file, (w, h))? {
         for (y, row) in change.chunks_exact(rect.w as usize * 3).enumerate() {
             let at = ((rect.y as usize + y) * w as usize + rect.x as usize) * 4;
             for (to, by) in now[at..].chunks_exact_mut(4).zip(row.chunks_exact(3)) {
@@ -103,9 +125,19 @@ pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String>
         (end, pictures) = (time, pictures + 1);
     }
     if pictures > 0 {
-        rec.finish(out, end, dither)?;
+        if let Err(e) = rec.finish(out, end, dither).and_then(|_| reads(out)) {
+            let _ = std::fs::remove_file(out);
+            return Err(e);
+        }
     }
     Ok(pictures)
+}
+
+/// Whether a GIF can be read to its end.
+fn reads(gif: &Path) -> Result<(), String> {
+    let mut all = gif::Decoder::new(BufReader::new(File::open(gif).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+    while all.read_next_frame().map_err(|e| e.to_string())?.is_some() {}
+    Ok(())
 }
 
 #[cfg(test)]

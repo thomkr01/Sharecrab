@@ -2,6 +2,7 @@
 //! last half minute in memory, which is gone when the power is.
 
 use std::fs::File;
+use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -13,8 +14,9 @@ const EVERY: Duration = Duration::from_secs(2);
 pub struct Keeper(Option<(Sender<()>, JoinHandle<Option<()>>)>);
 
 impl Keeper {
-    pub fn of(file: &File) -> Option<Keeper> {
-        let file = file.try_clone().ok()?;
+    /// (It opens the file itself: on Windows two threads that share one opened file wait for each other.)
+    pub fn of(file: &Path) -> Option<Keeper> {
+        let file = File::options().write(true).open(file).ok()?;
         let (tx, ends) = channel();
         let work = move || {
             while ends.recv_timeout(EVERY) == Err(RecvTimeoutError::Timeout) {

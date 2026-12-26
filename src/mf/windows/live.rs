@@ -42,7 +42,7 @@ impl Live {
     pub fn open(path: &Path, (w, h): (u32, u32), sounds: usize) -> Result<(Live, IMFByteStream), String> {
         let size = (w as u16, h as u16);
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
-        let _keeper = Keeper::of(&file);
+        let _keeper = Keeper::of(path);
         let file = Mp4::live(file, Joined::<File>::tracks(size, sounds), PART).map_err(|e| e.to_string())?;
         let file = Shared(Arc::new(Mutex::new(Some(Joined::new(file, size, sounds)))));
         let sounds = (0..sounds).map(|track| Sound::open(&file, track)).collect::<Result<_, _>>()?;

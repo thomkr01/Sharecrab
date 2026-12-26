@@ -514,7 +514,9 @@ fn main() -> Ended {
         let to = shared.clone();
         working::spawn_as(faults::Code::Record, move || {
             record::finish_broken_off(&to);
-            tasks::clean_working_files(&sys::files::working_folder(), &unfinished::needed());
+            if let Some(needed) = unfinished::needed() {
+                tasks::clean_working_files(&sys::files::working_folder(), &needed);
+            }
         });
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());

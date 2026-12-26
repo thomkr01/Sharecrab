@@ -1870,6 +1870,16 @@ fn encode_mp4(
     written(result, writer.end(), count, lost)
 }
 
+/// (Its name was free at the start. One that is taken by now stays as it is.)
+fn put_gif(made: &Path, to: &Path) -> Result<(), String> {
+    let _only = crate::os::files::Placing::start(to);
+    if to.metadata().is_ok_and(|m| m.len() > 0) {
+        let _ = std::fs::remove_file(made);
+        return Err("Another file has the name of this GIF".into());
+    }
+    crate::savefile::put(made, to).map_err(|e| e.to_string())
+}
+
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
 #[allow(clippy::too_many_arguments)]
 fn encode_gif(
@@ -1911,7 +1921,11 @@ fn encode_gif(
     }
     // (Only a whole one comes to its place.)
     let made = crate::savefile::half_name(out);
-    let n = rec.finish(&made, end, dither).and_then(|n| crate::savefile::put(&made, out).map(|()| n).map_err(|e| e.to_string())).map_err(|e| cut.clone().unwrap_or(e))?;
+    let n = rec.finish(&made, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
+    if let Err(e) = put_gif(&made, out) {
+        rec.for_later = true;
+        return Err(format!("{e}. The next start of Sharecrab tries it again."));
+    }
     rec.done();
     let cut = rec.cut.take().or(cut);
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
@@ -1925,6 +1939,20 @@ fn encode_gif(
 
 #[cfg(test)]
 mod sound_tests {
+    /// Another file that took the name of a GIF meanwhile stays, and nothing half stays beside it.
+    #[test]
+    fn a_gif_goes_over_no_other_file() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-put-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (made, to) = (dir.join("made.tmp"), dir.join("film.gif"));
+        for (what, goes) in [("first", true), ("second", false)] {
+            std::fs::write(&made, what).unwrap();
+            assert_eq!(super::put_gif(&made, &to).is_ok(), goes);
+            assert!(!made.exists() && std::fs::read(&to).unwrap() == b"first");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Sound that can't be written is known when the recording ends.
     #[cfg(target_os = "linux")]
     #[test]
