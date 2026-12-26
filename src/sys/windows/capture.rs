@@ -137,14 +137,27 @@ pub fn grab_at_once(r: Rect) -> Option<ScreenCopy> {
 /// (WS_EX_NOREDIRECTIONBITMAP), so Windows' screen copy can't see it. (It does see the desktop, which
 /// newer versions of Windows mark in this way too.)
 pub fn gpu_drawn_window_over(r: Rect) -> bool {
+    drawn_over(r, false)
+}
+
+/// For tests: the same, but a plain window over all of `r` ends the search. What lies behind it isn't on the screen.
+#[cfg(test)]
+pub fn gpu_drawn_window_shown(r: Rect) -> bool {
+    drawn_over(r, true)
+}
+
+fn drawn_over(r: Rect, until_covered: bool) -> bool {
     struct Find {
         r: Rect,
         me: u32,
+        until_covered: bool,
         found: bool,
     }
     unsafe extern "system" fn each(w: HWND, lp: LPARAM) -> i32 {
         let f = &mut *(lp as *mut Find);
-        if w == GetShellWindow() || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP == 0 {
+        let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        let plain = style & WS_EX_NOREDIRECTIONBITMAP == 0;
+        if w == GetShellWindow() || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || plain && !(f.until_covered && style & WS_EX_LAYERED == 0) {
             return 1;
         }
         let mut pid = 0u32;
@@ -158,13 +171,18 @@ pub fn gpu_drawn_window_over(r: Rect) -> bool {
             return 1;
         }
         let mut wr: RECT = std::mem::zeroed();
+        if plain {
+            // (The windows come from the front to the back.)
+            let covers = window_rect_raw(w).is_some_and(|wr| wr.intersect(&f.r) == Some(f.r));
+            return !covers as i32;
+        }
         if GetWindowRect(w, &mut wr) != 0 && wr.left < f.r.x + f.r.w && wr.right > f.r.x && wr.top < f.r.y + f.r.h && wr.bottom > f.r.y && wr.right > wr.left && wr.bottom > wr.top {
             f.found = true;
             return 0;
         }
         1
     }
-    let mut f = Find { r, me: std::process::id(), found: false };
+    let mut f = Find { r, me: std::process::id(), until_covered, found: false };
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
     f.found
 }
@@ -760,8 +778,8 @@ pub fn window_list() -> Vec<(isize, String)> {
     v
 }
 
-/// For tests: whether they run where nothing is on a screen (another desktop than the one that is shown, or
-/// a locked PC). Says so, also when the test passes.
+/// For tests: whether they run where nothing is on a screen (another desktop than the one that is shown,
+/// a locked PC, or a display that is off). Says so, also when the test passes.
 #[cfg(test)]
 pub fn no_screen(test: &str) -> bool {
     #[link(name = "user32")]
@@ -773,12 +791,56 @@ pub fn no_screen(test: &str) -> bool {
     let mut shown = 1i32;
     // (Not known: the test runs, so that a real fault shows.)
     let known = unsafe { GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, (&raw mut shown).cast(), 4, null_mut()) } != 0;
-    let none = known && shown == 0;
-    if none {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "{test}: skipped, this desktop is not on a screen");
+    let why = if known && shown == 0 {
+        "this desktop is not on a screen"
+    } else if display_off() {
+        "the display is off"
+    } else {
+        return false;
+    };
+    crate::rec_native::tests::say(&format!("{test}: skipped, {why}"));
+    true
+}
+
+/// For tests: whether Windows has switched the display off. (Then no screen gives a new picture.)
+#[cfg(test)]
+fn display_off() -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    #[repr(C)]
+    struct Subscriber {
+        callback: unsafe extern "system" fn(*mut c_void, u32, *const c_void) -> u32,
+        context: *mut c_void,
     }
-    none
+    #[link(name = "powrprof")]
+    unsafe extern "system" {
+        fn PowerSettingRegisterNotification(setting: *const windows_sys::core::GUID, flags: u32, to: *const Subscriber, handle: *mut *mut c_void) -> u32;
+        fn PowerSettingUnregisterNotification(handle: *mut c_void) -> u32;
+    }
+    // GUID_CONSOLE_DISPLAY_STATE: 0 is off, 1 is on and 2 is dimmed.
+    const STATE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+    const DEVICE_NOTIFY_CALLBACK: u32 = 2;
+    // (Never freed: Windows doesn't say that no call comes late.)
+    let now: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(u32::MAX)));
+    // (`now`: the one above. `setting` is the GUID, a length, and the state.)
+    unsafe extern "system" fn told(now: *mut c_void, _: u32, setting: *const c_void) -> u32 {
+        (*now.cast::<AtomicU32>()).store(setting.cast::<u32>().add(5).read_unaligned(), SeqCst);
+        0
+    }
+    let (to, mut handle) = (Subscriber { callback: told, context: std::ptr::from_ref(now).cast_mut().cast() }, null_mut());
+    unsafe {
+        if PowerSettingRegisterNotification(&STATE, DEVICE_NOTIFY_CALLBACK, &to, &mut handle) != 0 {
+            return false;
+        }
+        // Windows tells the state of now at once, on a thread of its own.
+        for _ in 0..100 {
+            if now.load(SeqCst) != u32::MAX {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        PowerSettingUnregisterNotification(handle);
+    }
+    now.load(SeqCst) == 0
 }
 
 pub fn monitors() -> Vec<Rect> {

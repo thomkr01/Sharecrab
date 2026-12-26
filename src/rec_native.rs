@@ -4563,14 +4563,17 @@ pub mod tests {
         if crate::gamecap::fullscreen_foreground().is_some() {
             return Some("a fullscreen program is in front");
         }
-        area.filter(|a| crate::capture::gpu_drawn_window_over(*a)).map(|_| "a window drawn on the graphics card covers the area")
+        area.filter(|a| crate::capture::gpu_drawn_window_shown(*a)).map(|_| "a window drawn on the graphics card covers the area")
     }
 
-    /// Says that a test left out its look at the screen. (Written past the test harness, which hides
-    /// what a passed test prints.)
+    /// Says that a test left out its look at the screen.
     pub fn not_compared(why: &str) {
-        let name = std::thread::current().name().unwrap_or_default().to_string();
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("NOT COMPARED with the screen: {name}: {why}\n").as_bytes());
+        say(&format!("NOT COMPARED with the screen: {}: {why}", std::thread::current().name().unwrap_or_default()));
+    }
+
+    /// Written past the test harness, which hides what a passed test prints.
+    pub fn say(line: &str) {
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes());
     }
 
     /// Until `ms` are recorded. (On a busy computer a recording starts a little after `start`.)
@@ -4719,6 +4722,9 @@ pub mod tests {
     /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).
     #[test]
     fn direct_recording_shows_the_screen() {
+        if crate::capture::no_screen("direct_recording_shows_the_screen") {
+            return;
+        }
         for h265 in [false, true] {
             direct_recording(h265);
         }
@@ -4853,6 +4859,9 @@ pub mod tests {
     /// The graphics card's picture of an area is the same as the older screen copy's.
     #[test]
     fn driver_picture_matches_screen_copy() {
+        if crate::capture::no_screen("driver_picture_matches_screen_copy") {
+            return;
+        }
         let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x + 8, y: m.y + 8, w: 400, h: 300 };
@@ -4898,6 +4907,9 @@ pub mod tests {
     /// (a second one can't start), not GDI's copy, which is an old picture where a game is in front.
     #[test]
     fn screenshot_during_a_recording() {
+        if crate::capture::no_screen("screenshot_during_a_recording") {
+            return;
+        }
         let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let out = std::env::temp_dir().join(format!("sharecrab-during-{}.mp4", crate::naming::random_u64()));

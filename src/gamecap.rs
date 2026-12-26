@@ -368,6 +368,9 @@ mod tests {
     /// the screen meanwhile is left out: pixels that differ between a GDI copy before and one after.
     #[test]
     fn driver_picture_is_exact() {
+        if crate::capture::no_screen("driver_picture_is_exact") {
+            return;
+        }
         for m in crate::capture::monitors() {
             for part in [m, crate::capture::Rect { x: m.x + 33, y: m.y + 57, w: 301, h: 203 }] {
                 let mut gdi = crate::capture::GdiGrabber::new(part.w, part.h).unwrap();
@@ -390,7 +393,7 @@ mod tests {
                 eprintln!("{part:?}: pixels compared and different: {best:?}");
                 // Not readable here (Remote Desktop, HDR), or a window GDI can't see is on the screen.
                 match best {
-                    Some(_) if crate::capture::gpu_drawn_window_over(part) => not_compared("a window drawn on the graphics card covers the area"),
+                    Some(_) if crate::capture::gpu_drawn_window_shown(part) => not_compared("a window drawn on the graphics card covers the area"),
                     Some((_, off)) => assert_eq!(off, 0),
                     None => not_compared("the driver gives no picture, or too much moves"),
                 }
