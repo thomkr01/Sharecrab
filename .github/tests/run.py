@@ -6,6 +6,11 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
+
+# (No folder of its own beside it in the repository.)
+sys.dont_write_bytecode = True
+import notes
 
 SYSTEM = "windows" if os.name == "nt" else "linux"
 KIND = sys.argv[1] if len(sys.argv) == 2 else ""
@@ -17,7 +22,7 @@ PARTS = ["sharecrab-swap", *(["sharecrab-setup"] if SYSTEM == "windows" else ["s
 # The folders in crates/ and where their tests run. A new folder has to be added here.
 FOLDERS = {"libdeflater", "picker", "setup", "swap", "system"}
 # On Windows these use shared things (the video system, the clipboard) or measure time: one at a time.
-ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows::"] if SYSTEM == "windows" else []
+ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows::"]
 FEATURES = ["--no-default-features"] if KIND == "webm" else []
 os.environ["CARGO_BUILD_WARNINGS"] = "deny"
 # Without debug data and increments the build is faster and the folder smaller.
@@ -57,6 +62,42 @@ def cargo(*args, read=False, keep=False):
     return "".join(lines)
 
 
+def in_the_code(name, whole=True):
+    """Whether the sources have this test, or with `whole=False` one whose name begins like this."""
+    *modules, function = name.split("::")
+    function = rf"\bfn {function}" + (r"\b" if whole else "")
+    for root in [pathlib.Path("src"), *pathlib.Path("crates").glob("*/src")]:
+        for n in range(len(modules), -1, -1):
+            folder = root.joinpath(*modules[:n])
+            files = [folder.with_name(folder.name + ".rs"), folder / "mod.rs"] if n else [root / "main.rs", root / "lib.rs"]
+            for file in filter(pathlib.Path.is_file, files):
+                text = file.read_text(encoding="utf-8")
+                if all(re.search(rf"\bmod {module}\b", text) for module in modules[n:]) and re.search(function, text):
+                    return True
+    return False
+
+
+def same_for_all():
+    """What differs between computers and changes how the tests go."""
+    if SYSTEM != "windows" and os.geteuid() == 0:
+        sys.exit("Not as root: it can open every file, so the tests of files that are refused fail.")
+    if missing := [name for name in ALONE if not in_the_code(name, whole=False)]:
+        sys.exit(f"ALONE in run.py names tests that don't exist: {missing}. Were they renamed?")
+    # cargo compares file times: two copies of the code with one folder get each other's programs.
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    target.mkdir(parents=True, exist_ok=True)
+    mark, here = target / "made-from.txt", str(pathlib.Path.cwd())
+    if not mark.is_file():
+        mark.write_text(here, encoding="utf-8")
+    elif (other := mark.read_text(encoding="utf-8")) != here:
+        sys.exit(f"{target} was built from {other}, and this is {here}. Give each copy its own CARGO_TARGET_DIR. (Was the folder moved? Remove {mark}.)")
+    if SYSTEM == "windows":
+        return
+    # The tests have no screen, on a desktop too: there they would use its clipboard and windows.
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+        os.environ.pop(name, None)
+
+
 def left_out():
     """The reasons of left-out.txt that hold on this system, by test name."""
     rules = {}
@@ -66,6 +107,9 @@ def left_out():
         where, name, why = (cell.strip() for cell in line.split("|"))
         if where not in ("all", "linux", "windows") or not why or name in rules:
             sys.exit("left-out.txt has a wrong line: " + line)
+        # (Also those of the other system, which this run doesn't build.)
+        if not in_the_code(name):
+            sys.exit(f"left-out.txt: no test in the code is named {name}. Was it renamed or removed?")
         if where in ("all", SYSTEM):
             rules[name] = why
     return rules
@@ -90,7 +134,7 @@ def test(package, rules, found, report):
                 sys.exit(f"left-out.txt: {name} is also a part of another test's name")
             skip += ["--skip", name]
             report.append(f"{package}: {name}: {rules[name]}")
-    if ALONE and package == APP:
+    if SYSTEM == "windows" and package == APP:
         runs = [[*skip, *(a for part in ALONE for a in ("--skip", part))], ["--test-threads=1", *skip, *ALONE]]
     else:
         runs = [skip]
@@ -111,6 +155,27 @@ def test(package, rules, found, report):
 
 
 def main():
+    same_for_all()
+    # A wrong line in the text of a commit has to stop here, and not at the release.
+    try:
+        commits = notes.read()
+    except SystemExit as why:
+        # (GitHub has them all. On another computer the tests go on without them.)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            raise
+        print(f"The texts of the commits are not checked: {why}", flush=True)
+        commits = []
+    if bad := notes.faults(commits):
+        sys.exit("\n".join(["Wrong texts of commits:", *bad]))
+    if SYSTEM == "windows":
+        return run()
+    # A folder for the session, as a desktop gives one. (With the one of the desktop, the tests would meet the Sharecrab that runs there.)
+    with tempfile.TemporaryDirectory(prefix="session-") as folder:
+        os.environ["XDG_RUNTIME_DIR"] = folder
+        run()
+
+
+def run():
     folders = {path.name for path in pathlib.Path("crates").iterdir() if path.is_dir()}
     if folders != FOLDERS:
         sys.exit(f"crates/ changed ({sorted(folders ^ FOLDERS)}): add or remove it in .github/tests/run.py")
