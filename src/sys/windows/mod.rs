@@ -21,7 +21,6 @@ pub mod shutter;
 pub mod toast;
 pub mod viewplace;
 pub mod window;
-pub mod words;
 
 /// Windows lets a program do all of it.
 pub fn can_do(_: crate::action::Needs) -> bool {

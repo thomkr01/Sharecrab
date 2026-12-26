@@ -9,6 +9,7 @@ pub mod pc;
 pub mod photos;
 pub mod ping;
 pub mod secrets;
+pub mod words;
 
 static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 

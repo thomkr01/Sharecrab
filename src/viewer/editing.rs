@@ -116,7 +116,11 @@ impl Viewer {
         }
         // Marked in the list the next time.
         self.format = format;
-        crate::settings::Settings::keep_editor_format(&format!("{format:?}"));
+        // (The running Sharecrab writes the settings it holds, so it's told; without one, the file is written here.)
+        let name = format!("{format:?}");
+        if !crate::native::format_to_running(&name) {
+            crate::settings::Settings::keep_editor_format(&name);
+        }
         if !video.stands_still() {
             video.play_pause();
         }

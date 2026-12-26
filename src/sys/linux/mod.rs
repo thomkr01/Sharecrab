@@ -37,9 +37,8 @@ pub mod viewplace;
 pub mod webcam;
 pub mod webm;
 pub mod window;
-pub mod words;
 
-use super::{offers, Depends};
+use super::{offers, words, Depends};
 use crate::action::{Action, Needs};
 use crate::locks::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};

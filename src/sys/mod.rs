@@ -13,7 +13,7 @@ mod linux;
 pub use self::linux::*;
 
 /// The low parts, which use no other module of Sharecrab.
-pub use crate::os::{card, clipboard, files, fonts, once, pc, photos, secrets};
+pub use crate::os::{card, clipboard, files, fonts, once, pc, photos, secrets, words};
 
 mod depends;
 pub use depends::{shows, Depends};

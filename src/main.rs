@@ -235,6 +235,7 @@ pub static BENCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 type Ended = Result<(), String>;
 
 fn main() -> Ended {
+    settings::ask(settings::System { offers: sys::offers, key_free: native::hotkey_free });
     // (Until it's known that this is Sharecrab itself, and not one of its windows with a program of its own.)
     rescue::watch_over(true);
     #[cfg(target_os = "linux")]
@@ -427,7 +428,7 @@ fn main() -> Ended {
     if shot.is_none() && !bench {
         history::take_over(&sys::files::working_folder().join("Sharecrab").join("history.jsonl"), &history::path());
     }
-    viewer::set_preferred(settings.internal_viewer);
+    settings::set_internal_viewer(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
     rescue::watch_over(false);
     applog::line("Sharecrab starting.");

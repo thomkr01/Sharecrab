@@ -2,7 +2,8 @@
 //! keeps a window out of the pictures, so the bar and the outline stay beside the area.
 
 use super::capture::{self, Plane};
-use super::{over, window, words};
+use super::{over, window};
+use crate::os::words;
 use crate::capture::Rect;
 use crate::icons;
 use crate::locks::Mutex;

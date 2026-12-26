@@ -27,17 +27,11 @@ use gpui::{Context, RenderImage, Window};
 use pictures::picture;
 use program::launch;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use video::{card, last_time, Shown, Video};
 
-static PREFERRED: AtomicBool = AtomicBool::new(false);
 /// The running Sharecrab, when this is it.
 static HERE: std::sync::OnceLock<Arc<crate::tasks::Shared>> = std::sync::OnceLock::new();
-
-pub fn set_preferred(on: bool) {
-    PREFERRED.store(on, Ordering::Relaxed);
-}
 
 /// From now on pictures open in this program: a new one takes far longer to start.
 pub fn open_here(shared: Arc<crate::tasks::Shared>) {
@@ -50,7 +44,7 @@ pub fn is_viewer(args: &[std::ffi::OsString]) -> bool {
 }
 
 pub fn open_preferred(path: &Path) -> bool {
-    if !PREFERRED.load(Ordering::Relaxed) || !supported_file(path) {
+    if !crate::settings::has_internal_viewer() || !supported_file(path) {
         return false;
     }
     match HERE.get() {

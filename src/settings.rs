@@ -6,6 +6,42 @@ use crate::locks::Mutex;
 use crate::movie::{by_kind, WEBM_ONLY};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+/// What the settings ask the system. The program says it as the first thing it does (`ask`).
+pub struct System {
+    /// This action works here: one that can't gets no key.
+    pub offers: fn(Action) -> bool,
+    /// No other program has these keys.
+    pub key_free: fn(&Hotkey) -> bool,
+}
+
+static SYSTEM: OnceLock<System> = OnceLock::new();
+
+pub fn ask(system: System) {
+    let _ = SYSTEM.set(system);
+}
+
+/// (Where nobody said it, as in most tests, each action works and each key is free.)
+fn offers(action: Action) -> bool {
+    SYSTEM.get().is_none_or(|system| (system.offers)(action))
+}
+
+fn key_free(hotkey: &Hotkey) -> bool {
+    SYSTEM.get().is_none_or(|system| (system.key_free)(hotkey))
+}
+
+/// Whether Sharecrab opens pictures and videos itself, for what has no settings at hand.
+static INTERNAL_VIEWER: AtomicBool = AtomicBool::new(false);
+
+pub fn set_internal_viewer(on: bool) {
+    INTERNAL_VIEWER.store(on, Ordering::Relaxed);
+}
+
+pub fn has_internal_viewer() -> bool {
+    INTERNAL_VIEWER.load(Ordering::Relaxed)
+}
 
 /// What is in the settings file: settings and their text, something else, or it can't be opened.
 enum Kept {
@@ -88,7 +124,7 @@ impl Hotkey {
             s += "Shift + ";
         }
         if self.win {
-            s += crate::sys::words::SUPER;
+            s += crate::os::words::SUPER;
             s += " + ";
         }
         s += &key_name(self.key);
@@ -478,7 +514,7 @@ pub struct ExternalAction {
 
 impl Default for ExternalAction {
     fn default() -> Self {
-        let (name, program) = crate::sys::words::PAINT;
+        let (name, program) = crate::os::words::PAINT;
         ExternalAction { name: name.into(), program: program.into(), args: "\"%input\"".into(), enabled: false, hidden: false }
     }
 }
@@ -702,10 +738,10 @@ fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(file:
 
 pub fn default_hotkeys() -> Vec<Hotkey> {
     #[cfg(target_os = "linux")]
-    if crate::sys::pc::print_is_taken() {
+    if crate::os::pc::print_is_taken() {
         // Windows' key and Shift, with S, F, W and T.
         let own = [(Action::Region, 0x53), (Action::Fullscreen, 0x46), (Action::ActiveWindow, 0x57), (Action::Ocr, 0x54)];
-        return own.into_iter().filter(|o| crate::sys::offers(o.0)).map(|(a, key)| Hotkey { win: true, ..Hotkey::new(a, false, false, true, key) }).collect();
+        return own.into_iter().filter(|o| offers(o.0)).map(|(a, key)| Hotkey { win: true, ..Hotkey::new(a, false, false, true, key) }).collect();
     }
     let mut all = vec![
         Hotkey::new(Action::Region, true, false, false, VK_SNAPSHOT),
@@ -715,7 +751,7 @@ pub fn default_hotkeys() -> Vec<Hotkey> {
         Hotkey::new(Action::RecordGif, true, false, true, VK_SNAPSHOT),
         text_hotkey(),
     ];
-    all.retain(|h| crate::sys::offers(h.action));
+    all.retain(|h| offers(h.action));
     all
 }
 
@@ -889,7 +925,7 @@ impl Settings {
 
     /// What the settings file itself holds.
     fn kept(path: &Path) -> Kept {
-        let bytes = match crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::sys::files::used, || std::fs::read(path)) {
+        let bytes = match crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || std::fs::read(path)) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing,
             Err(e) => return Kept::Closed(e),
@@ -932,12 +968,8 @@ impl Settings {
         Self::read(&Self::path()).map(|(s, _)| s.editor_format).unwrap_or_default()
     }
 
-    /// From the viewer. The running Sharecrab writes the settings it holds, so it's told; without
-    /// one, the file is written here.
+    /// From the viewer, where no Sharecrab runs that writes the settings it holds.
     pub fn keep_editor_format(name: &str) {
-        if crate::native::format_to_running(name) {
-            return;
-        }
         let mut s = Self::read_aloud(&Self::path()).map(|(s, _)| s).unwrap_or_default();
         s.editor_format = name.into();
         s.write(&Self::path());
@@ -988,7 +1020,7 @@ impl Settings {
         }
         changed |= s.turn_gradients_off();
         changed |= s.name_the_program();
-        changed |= s.add_text_hotkey(crate::native::hotkey_free);
+        changed |= s.add_text_hotkey(key_free);
         if changed {
             s.save();
         }
@@ -1083,7 +1115,7 @@ impl Settings {
 
     pub fn save(&self) {
         #[cfg(windows)]
-        crate::viewer::set_preferred(self.internal_viewer);
+        set_internal_viewer(self.internal_viewer);
         self.write(&Self::path());
     }
 
