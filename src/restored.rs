@@ -95,6 +95,7 @@ impl Settings {
             (&mut self.delete_after_upload, here.delete_after_upload, "Delete the file after uploading: tick it in the After capture tasks menu."),
             (&mut self.shorten_url, here.shorten_url, "Shorten URL (is.gd): tick it in the After upload tasks menu."),
             (&mut self.replay, here.replay, "Replay: switch it on in Settings › Screen recording."),
+            (&mut self.replay_all_screens, here.replay_all_screens, "All screens in replay: choose it in Settings › Screen recording."),
             (&mut self.replay_mic, here.replay_mic, "The microphone in replay: tick it in Settings › Screen recording."),
             (&mut self.record_desktop_audio, here.record_desktop_audio, "Record desktop sound: switch it on in Settings › Screen recording."),
             (&mut self.webcam, here.webcam, "The webcam in recordings: switch it on in Settings › Screen recording."),
@@ -202,7 +203,7 @@ mod tests {
     /// What is off here stays off, also when it would go to the same place, and each one is named.
     #[test]
     fn a_backup_leaves_off_what_is_off_here() {
-        let on = |s: &Settings| [s.upload_image, s.share_url, s.run_actions, s.print_image, s.analyze_image, s.delete_after_upload, s.shorten_url, s.replay, s.replay_mic, s.webcam, !s.record_mic.is_empty(), s.record_desktop_audio, s.backup_cleanup, !s.screenshots_folder.is_empty()];
+        let on = |s: &Settings| [s.upload_image, s.share_url, s.run_actions, s.print_image, s.analyze_image, s.delete_after_upload, s.shorten_url, s.replay, s.replay_all_screens, s.replay_mic, s.webcam, !s.record_mic.is_empty(), s.record_desktop_audio, s.backup_cleanup, !s.screenshots_folder.is_empty()];
         let all = Settings {
             upload_image: true,
             share_url: true,
@@ -212,6 +213,7 @@ mod tests {
             delete_after_upload: true,
             shorten_url: true,
             replay: true,
+            replay_all_screens: true,
             replay_mic: true,
             webcam: true,
             record_mic: DEFAULT_MIC.into(),
@@ -223,12 +225,12 @@ mod tests {
         let text = serde_json::to_string(&all.clone().for_file()).unwrap();
         // One's own changes nothing.
         let (own, off) = Settings::restored(&text, &all).unwrap();
-        assert!(off.is_empty() && on(&own) == [true; 14], "{off:?}");
+        assert!(off.is_empty() && on(&own) == [true; 15], "{off:?}");
         let here = Settings { autostart_listed: true, print_screen_claimed: true, record_desktop_audio: false, ..Default::default() };
         let (theirs, off) = Settings::restored(&text, &here).unwrap();
-        assert_eq!(on(&theirs), [false; 14]);
+        assert_eq!(on(&theirs), [false; 15]);
         // (The microphone is one line, for recordings and replay.)
-        assert_eq!(off.len(), 12 + crate::sys::shows("Print") as usize, "{off:?}");
+        assert_eq!(off.len(), 13 + crate::sys::shows("Print") as usize, "{off:?}");
         assert!(off.iter().all(|line| line.contains("Settings › ") || line.contains(" tasks menu")), "{off:?}");
         // Answered here already: Sharecrab doesn't add itself to what starts with the desktop again.
         assert!(theirs.autostart_listed && theirs.print_screen_claimed);
@@ -257,7 +259,7 @@ mod tests {
         use serde_json::json;
         let action = |program: &str, enabled: bool| json!([ExternalAction { program: program.into(), enabled, ..Default::default() }]);
         let switches = [
-            "analyze_image", "backup_cleanup", "delete_after_upload", "print_image", "record_desktop_audio", "replay", "replay_mic", "run_actions", "search_pictures", "share_url", "shorten_url",
+            "analyze_image", "backup_cleanup", "delete_after_upload", "print_image", "record_desktop_audio", "replay", "replay_all_screens", "replay_mic", "run_actions", "search_pictures", "share_url", "shorten_url",
             "upload_image", "webcam",
         ];
         let mut all: Vec<_> = switches.into_iter().map(|name| (name, json!(true), json!(false))).collect();

@@ -8,6 +8,7 @@ use crate::faults::{self, Code};
 use crate::hardware::{self, Hardware, Here};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
+use crate::replay::films::{sentence, Clips, Savers};
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,11 +94,6 @@ impl Recording {
         self.native.clock.set_paused(on);
         on
     }
-}
-
-/// Put a finished recording on the clipboard as a file (pasted as the video itself).
-pub fn copy_recording(path: &Path) -> bool {
-    crate::tasks::copy_file(path)
 }
 
 /// Not a fault: the person closed it.
@@ -279,35 +275,60 @@ fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32), wind
     }
 }
 
-/// The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or a folder:
+/// The recordings themselves go to the clipboard, ready to paste into a chat, an e-mail or a folder:
 /// "Copy image to clipboard" means the recording here (there's no picture to copy), as does "Copy
 /// file to clipboard".
-fn copy_steps(s: &crate::settings::Settings, path: &Path) {
-    let copied = !(s.copy_file || s.copy_image) || copy_recording(path);
-    if s.copy_file_path && !crate::tasks::copy_text(&path.to_string_lossy()) || !copied {
+fn copy_steps(s: &crate::settings::Settings, paths: &[&Path]) {
+    let copied = !(s.copy_file || s.copy_image) || crate::tasks::copy_files(paths);
+    let lines = || paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+    if s.copy_file_path && !crate::tasks::copy_text(&lines()) || !copied {
         faults::told(Code::CopyText);
     }
 }
 
 /// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
 /// everything that was on the screen is in it.
-pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: NameInfo) -> std::thread::JoinHandle<()> {
+pub fn save_replay(shared: Arc<Shared>, savers: Savers, info: NameInfo) -> std::thread::JoinHandle<()> {
     crate::working::spawn_as(Code::Replay, move || {
         let s = shared.settings();
-        (info.width, info.height) = saver.size().unwrap_or_default();
-        let to = crate::tasks::new_path(&s, &info, false, crate::movie::RECORDED);
-        match saver.save(&to) {
-            Ok(saved) => {
-                if saved.path.parent() != to.parent() {
-                    shared.send(Event::Failed(format!("The replay is in {} instead.", saved.path.parent().unwrap_or(&saved.path).display())));
-                }
-                copy_steps(&s, &saved.path);
-                shared.send(Event::Captured(made(&saved.path, Kind::Video, history::REPLAY, (saved.width, saved.height), info.window())));
-            }
-            Err(e) if e.starts_with(crate::replay::NO_ROOM) => faults::report_as(Code::Full, e, "no room for the replay"),
-            Err(e) => faults::report(Code::Replay, e),
+        let info = NameInfo { at: Some(info.at.unwrap_or_else(naming::taken_now)), ..info };
+        let to = crate::tasks::paths_together(&s, &info, &savers.sizes(), crate::movie::RECORDED);
+        let folder = to.first().and_then(|p| p.parent()).map(Path::to_path_buf);
+        let clips = savers.save(to);
+        if let Some(other) = clips.saved.iter().map(|c| c.path.parent()).find(|f| *f != folder.as_deref()) {
+            shared.send(Event::Failed(format!("The replay is in {} instead.", other.unwrap_or(Path::new("")).display())));
         }
+        if !clips.saved.is_empty() {
+            copy_steps(&s, &clips.saved.iter().map(|c| c.path.as_path()).collect::<Vec<_>>());
+        }
+        // One message for all: the one of the main screen's clip, which comes last and so stands first in the history.
+        for (n, clip) in clips.saved.iter().enumerate().rev() {
+            let item = made(&clip.path, Kind::Video, history::REPLAY, (clip.width, clip.height), info.window());
+            shared.send(if n == 0 { Event::Captured(item) } else { Event::Added(item) });
+        }
+        tell_missing(&shared, &clips);
     })
+}
+
+/// Which screens have no clip, or an older one, and why.
+fn tell_missing(shared: &Shared, clips: &Clips) {
+    let full = clips.missing.iter().find(|(_, why)| why.starts_with(crate::replay::NO_ROOM));
+    if let Some((_, why)) = full.or(clips.missing.first()).filter(|_| clips.saved.is_empty()) {
+        return match full {
+            Some(_) => faults::report_as(Code::Full, why, "no room for the replay"),
+            None => faults::report(Code::Replay, why),
+        };
+    }
+    let screen = |n: Option<usize>| n.map_or("A screen".into(), |n| format!("Screen {n}"));
+    let missing = clips.missing.iter().map(|(n, why)| format!("{} is missing from the replay. {}", screen(*n), sentence(why)));
+    let early = clips.early.iter().map(|n| format!("{} can't be seen now, so its video ends earlier.", screen(Some(*n))));
+    let says = missing.chain(early).collect::<Vec<_>>().join(" ");
+    if full.is_some() {
+        faults::report_as(Code::Full, says, "no room for a part of the replay");
+    } else if !says.is_empty() {
+        crate::applog::line(&format!("Warning: {says}"));
+        shared.send(Event::Failed(says));
+    }
 }
 
 pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
@@ -367,7 +388,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         let rest = {
             let (shared, item, target) = (shared.clone(), item.clone(), rec.target.clone());
             move || {
-                copy_steps(&s, &target);
+                copy_steps(&s, &[&target]);
                 if s.upload_image {
                     crate::tasks::upload_step(&shared, &crate::tasks::Steps::from(&s), item);
                 }

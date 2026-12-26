@@ -1,8 +1,7 @@
-//! Replay's pictures and video on Linux: a film of the main screen, and our own encoder. Each picture
+//! Replay's pictures and video on Linux: a film of a screen, and our own encoder. Each picture
 //! becomes a part of its own, and one that stands is neither read nor encoded again. The end of this
 //! file is replay's own helper thread, as the one for actions can be waiting for the person.
 
-use super::capture::Plane;
 use crate::mf::coder::{self, Coded, Coder};
 use crate::mf::{self, Voice};
 use super::recording;
@@ -13,7 +12,8 @@ use crate::clock::RecClock;
 use crate::locks::Mutex;
 use crate::movie::WEBM_ONLY;
 use crate::mp4file::{video_time, Mp4};
-use crate::replay::{open, Clip, Eyes, Host, Part, Plan, Saver, Shelf, World, SECOND};
+use crate::replay::films::{Host, Savers};
+use crate::replay::{films, open, Clip, Eyes, Part, Plan, Shelf, World, SECOND};
 use crate::tasks::{Event, Shared};
 use crate::webcam::{Ring, RingLook};
 use sharecrab_linux::film::{self, Pointer};
@@ -184,76 +184,168 @@ fn write_mp4(clip: Clip, to: &Path) -> Result<(), String> {
     }
 }
 
-type Told = Option<(Rect, String)>;
-
-/// The last answer about the main screen, and when it was asked for.
-static MAIN: Mutex<Option<(Instant, Told)>> = Mutex::new(None);
+/// The last answer about the screens, and when it was asked for.
+static SCREENS: Mutex<Option<(Instant, Vec<Screen>)>> = Mutex::new(None);
 /// So long an answer holds: asking takes some milliseconds.
 const HOLDS: Duration = Duration::from_secs(2);
 
-/// The main screen: where it is, and its name. For the window: a slow desktop doesn't hold it up, so the
-/// answer can be the one from before.
-pub fn main_screen() -> Option<(Rect, String)> {
-    let Some((at, screen)) = open(&MAIN).clone() else { return ask_main() };
-    if at.elapsed() > HOLDS {
-        *open(&MAIN) = Some((Instant::now(), screen.clone()));
-        crate::working::spawn(|| {
-            ask_main();
-        });
+/// All screens, the main one first: where each is, and its name. For the window: a slow desktop doesn't hold it
+/// up, so the answer can be the one from before.
+pub fn screens() -> Vec<(Rect, String)> {
+    // (Taken out first: else the lock would be held while it is asked for.)
+    let last = open(&SCREENS).clone();
+    let screens = match last {
+        Some((at, screens)) if at.elapsed() > HOLDS => {
+            *open(&SCREENS) = Some((Instant::now(), screens.clone()));
+            crate::working::spawn(|| {
+                ask();
+            });
+            screens
+        }
+        Some((_, screens)) => screens,
+        None => ask(),
+    };
+    screens.iter().map(told).collect()
+}
+
+/// (Any screen that the desktop shows can be filmed.)
+pub fn can_film(_: &str) -> bool {
+    true
+}
+
+/// As the film knows it. (Its place is the desktop's own: that one only changes when the screen really moves.)
+fn told(screen: &Screen) -> (Rect, String) {
+    let (at, (w, h)) = (screen.place, screen.pixels);
+    (Rect { x: at.x, y: at.y, w: w as i32, h: h as i32 }, screen.name.clone())
+}
+
+/// When the screens were last seen to be others (one came or went, moved or changed its size), or a question
+/// about them was taken back.
+struct Changes {
+    now: Vec<Screen>,
+    at: Option<Instant>,
+}
+
+static CHANGES: Mutex<Changes> = Mutex::new(Changes { now: Vec::new(), at: None });
+
+impl Changes {
+    fn look(&mut self, all: &[Screen]) {
+        if self.now != all {
+            self.at = (!self.now.is_empty()).then(Instant::now);
+            self.now = all.to_vec();
+        }
     }
-    screen
 }
 
-fn ask_main() -> Told {
-    let screen = filmed().map(|(screen, at)| (at, screen.name));
-    *open(&MAIN) = Some((Instant::now(), screen.clone()));
-    screen
+fn ask() -> Vec<Screen> {
+    let now = screens::list().and_then(|all| Ok((screens::main()?.name, all)));
+    if let Ok((_, all)) = &now {
+        open(&CHANGES).look(all);
+    }
+    let screens = now.map(|(main, all)| in_order(all, &main)).unwrap_or_default();
+    *open(&SCREENS) = Some((Instant::now(), screens.clone()));
+    screens
 }
 
-/// The main screen, and its place on the plane of all screens.
-fn filmed() -> Option<(Screen, Rect)> {
-    let main = screens::main().ok()?;
-    let plane = Plane::now()?;
-    let found = plane.screens().find(|(screen, _)| screen.name == main.name).map(|(screen, at)| (screen.clone(), at));
-    found
+/// The main screen first, and each picture once: a screen that shows only what is on one before it is left out.
+fn in_order(mut all: Vec<Screen>, main: &str) -> Vec<Screen> {
+    let area = |s: &Screen| u64::from(s.place.width) * u64::from(s.place.height);
+    all.sort_by_key(|s| (s.name != main, std::cmp::Reverse(area(s))));
+    let within = |s: &Place, on: &Place| {
+        let ends = |p: &Place| (p.x + p.width as i32, p.y + p.height as i32);
+        s.x >= on.x && s.y >= on.y && ends(s).0 <= ends(on).0 && ends(s).1 <= ends(on).1
+    };
+    let mut kept: Vec<Screen> = Vec::new();
+    for screen in all {
+        if !kept.iter().any(|other| within(&screen.place, &other.place)) {
+            kept.push(screen);
+        }
+    }
+    kept
+}
+
+fn lately() -> Vec<Screen> {
+    let last = open(&SCREENS).clone().filter(|(at, _)| at.elapsed() <= HOLDS);
+    last.map_or_else(ask, |(_, screens)| screens)
 }
 
 /// Takes back the question that the desktop asks the person for replay.
 pub fn take_back() {
+    // (GNOME's own part can fall over when the question's screen is gone. Then all its films end at once,
+    // and that isn't the person's word.)
+    open(&CHANGES).at = Some(Instant::now());
     film::take_back();
 }
 
+/// Films that one question gave for the other screens, until those take theirs.
+type Spare = Vec<(String, Box<dyn film::Film>)>;
+
 /// What Settings says about it besides.
 pub fn note() -> &'static str {
-    if film::is_asked_for() { " Your desktop asks first, and shows a sign while the screen is shared." } else { "" }
+    match super::film::can() {
+        false if screens().len() > 1 => " This desktop doesn't let Sharecrab see several screens, so replay can only work while one is connected.",
+        _ if film::is_asked_for() => " Your desktop asks first, and shows a sign while the screen is shared.",
+        _ => "",
+    }
 }
 
 const REFUSED: &str = "Replay is off: the desktop doesn't let Sharecrab see the screen. Switch replay on again to be asked once more.";
-const SOME_SCREENS: &str = "Replay is off: share all screens with Sharecrab when the desktop asks. It keeps only the main one. Switch replay on again to be asked once more.";
+const SOME_SCREENS: &str = "Replay is off: share all screens with Sharecrab when the desktop asks. The settings choose which of them it keeps. Switch replay on again to be asked once more.";
 const NO_FILM: &str = "Replay is off: the desktop gives Sharecrab no pictures of the screen. Switch replay on again to try once more.";
 const ENDED: &str = "Replay is off, as the screen is no longer shared. What it kept is gone.";
 
 pub struct Pc {
+    /// The name of the screen to film. None: the main one, whichever that is.
+    which: Option<String>,
     /// The person knows that the microphone is missing.
     told: Arc<AtomicBool>,
     lock: Arc<locked::Watch>,
     /// When it was last asked for the lock.
     asked: Cell<Instant>,
+    /// The person's word: it's for all screens.
     over: Arc<Mutex<Option<String>>>,
-    /// How often in a row the desktop gave no film, without a reason of the person's.
+    /// The desktop gives no film of this screen.
+    given_up: Arc<AtomicBool>,
+    /// How often in a row that was so, without a reason of the person's.
     failed: Arc<AtomicUsize>,
+    /// One film after the other, as the desktop shares all screens at once: what the first one is given for the
+    /// others is here, with the time.
+    spare: Arc<Mutex<(Instant, Spare)>>,
 }
 
 impl Default for Pc {
     fn default() -> Pc {
-        Pc { told: Default::default(), lock: Arc::new(locked::watch()), asked: Instant::now().into(), over: Default::default(), failed: Default::default() }
+        Pc {
+            which: None,
+            told: Default::default(),
+            lock: Arc::new(locked::watch()),
+            asked: Instant::now().into(),
+            over: Default::default(),
+            given_up: Default::default(),
+            failed: Default::default(),
+            spare: Arc::new(Mutex::new((Instant::now(), Spare::new()))),
+        }
     }
 }
 
 impl World for Pc {
+    fn screens(&self) -> Vec<(Rect, String)> {
+        // (What nobody took. While a question is open, it is asked for at the next look.)
+        if let Ok(mut spare) = self.spare.try_lock() {
+            if spare.0.elapsed() > UNTAKEN {
+                spare.1.clear();
+            }
+        }
+        lately().iter().map(told).collect()
+    }
+
+    fn of(&self, screen: Option<String>) -> Pc {
+        let (told, lock, over, spare) = (self.told.clone(), self.lock.clone(), self.over.clone(), self.spare.clone());
+        Pc { which: screen, told, lock, asked: Instant::now().into(), over, given_up: Default::default(), failed: Default::default(), spare }
+    }
+
     fn screen(&self) -> Option<(Rect, String)> {
-        let last = open(&MAIN).clone().filter(|(at, _)| at.elapsed() <= HOLDS);
-        last.map_or_else(ask_main, |(_, screen)| screen)
+        self.find(&lately()).map(told)
     }
 
     fn locked(&self) -> Option<Instant> {
@@ -264,14 +356,13 @@ impl World for Pc {
     }
 
     fn over(&self) -> Option<String> {
-        open(&self.over).clone()
+        open(&self.over).clone().or_else(|| self.given_up.load(Ordering::SeqCst).then(|| NO_FILM.into()))
     }
 
     fn open(&self, area: Rect, plan: &Plan, called_off: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String> {
-        let (screen, _) = filmed().ok_or("There is no main screen.")?;
-        let mut eyes = Main {
+        let screen = self.find(&ask()).ok_or("The screen isn't there.")?.clone();
+        let mut eyes = Filmed {
             film: None,
-            all: Vec::new(),
             ended: None,
             screen,
             area,
@@ -283,6 +374,9 @@ impl World for Pc {
             buffers: Default::default(),
             lock: self.lock.clone(),
             over: self.over.clone(),
+            given_up: self.given_up.clone(),
+            spare: self.spare.clone(),
+            alone: self.which.is_none(),
             called_off: called_off.clone(),
             tried: Instant::now(),
             may: false,
@@ -298,12 +392,17 @@ impl World for Pc {
     }
 }
 
-/// The film of the main screen.
-struct Main {
+impl Pc {
+    fn find<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+        screens.iter().find(|s| self.which.as_ref().is_none_or(|which| *which == s.name))
+    }
+}
+
+/// The film of one screen.
+struct Filmed {
     /// None: it ended.
     film: Option<Box<dyn film::Film>>,
-    /// All screens when it was opened, and since when it's gone.
-    all: Vec<Screen>,
+    /// Since when it's gone.
     ended: Option<Instant>,
     screen: Screen,
     area: Rect,
@@ -317,6 +416,10 @@ struct Main {
     buffers: Buffers,
     lock: Arc<locked::Watch>,
     over: Arc<Mutex<Option<String>>>,
+    given_up: Arc<AtomicBool>,
+    spare: Arc<Mutex<(Instant, Spare)>>,
+    /// No other screen is filmed.
+    alone: bool,
     /// Replay is switched off: the person isn't asked any more.
     called_off: Arc<AtomicBool>,
     /// When it was last tried to open it again, and whether that's known to be all right.
@@ -345,27 +448,61 @@ const CLEARS: Duration = Duration::from_millis(500);
 /// So many films in a row that didn't open, where the desktop asks: then it isn't tried any more.
 const TRIES: usize = 3;
 
+/// So long a film waits for the one that it is for.
+const UNTAKEN: Duration = Duration::from_secs(10);
+
 /// Rows that are read at once: the screen's own format takes far more memory than the video's.
 const ROWS: usize = 64;
 
-impl Main {
+impl Filmed {
     fn start(&mut self) -> Result<(), String> {
-        self.all = screens::list().map_err(|e| format!("{e:#}"))?;
+        let spare = self.spare.clone();
+        let mut spare = open(&spare);
+        if let Some(why) = open(&self.over).clone() {
+            return Err(why);
+        }
+        let all = screens::list().map_err(|e| format!("{e:#}"))?;
+        // (Nobody is asked for a film that ends, or for a screen that is gone.)
+        if self.called_off.load(Ordering::SeqCst) || !all.iter().any(|s| s.name == self.screen.name) {
+            return Err("The screen isn't there.".into());
+        }
         let pointer = Pointer { drawn: self.cursor, told: self.highlight };
-        let opened = film::open(std::slice::from_ref(&self.screen), pointer, &self.called_off);
+        // One question brings a film for each screen.
+        if let Some(i) = spare.1.iter().position(|(name, _)| *name == self.screen.name) {
+            let (_, mut film) = spare.1.swap_remove(i);
+            if spare.0.elapsed() <= UNTAKEN && film.look().is_ok() {
+                // (What it has now can be older than the last look.)
+                (self.film, self.ended, self.may, self.unread, self.new) = (Some(film), None, false, None, true);
+                return Ok(());
+            }
+        }
+        let mut wanted = vec![self.screen.clone()];
+        if film::is_asked_for() && !self.alone {
+            wanted.extend(in_order(all, &self.screen.name).into_iter().filter(|s| s.name != self.screen.name));
+        }
+        let opened = film::open(&wanted, pointer, &self.called_off);
         let films = opened.map_err(|e| {
+            // (It was taken back, or its screen went before the answer. That is no word against the others.)
+            if self.called_off.load(Ordering::SeqCst) {
+                return format!("{e:#}");
+            }
             let says = match e.downcast_ref::<NoPicture>() {
                 Some(NoPicture::SomeScreens) => SOME_SCREENS,
                 Some(_) => REFUSED,
                 // (Each try can be a question to the person.)
-                None if film::is_asked_for() && self.failed.fetch_add(1, Ordering::SeqCst) + 1 >= TRIES => NO_FILM,
+                None if film::is_asked_for() && self.failed.fetch_add(1, Ordering::SeqCst) + 1 >= TRIES => {
+                    self.given_up.store(true, Ordering::SeqCst);
+                    return NO_FILM.into();
+                }
                 None => return format!("{e:#}"),
             };
             *open(&self.over) = Some(says.into());
             says.into()
         })?;
         self.failed.store(0, Ordering::SeqCst);
-        (self.film, self.ended, self.may, self.unread) = (films.into_iter().next(), None, false, None);
+        let mut films = films.into_iter();
+        (self.film, self.ended, self.may, self.unread) = (films.next(), None, false, None);
+        *spare = (Instant::now(), wanted.into_iter().skip(1).map(|s| s.name).zip(films).collect());
         Ok(())
     }
 
@@ -410,7 +547,7 @@ impl Main {
     }
 }
 
-impl Eyes for Main {
+impl Eyes for Filmed {
     fn changed(&mut self) -> Option<bool> {
         match self.film.as_mut()?.look() {
             Ok(new) => self.new |= new.is_some(),
@@ -434,14 +571,25 @@ impl Eyes for Main {
             }
             self.tried = Instant::now();
             let locked = self.lock.last_locked().is_some_and(|at| at + SOON > ended);
-            let same = screens::list().is_ok_and(|now| now == self.all);
-            self.may |= !same || locked;
+            // (Not against those at its start: a screen can come, and go again.)
+            ask();
+            let changed = open(&CHANGES).at.is_some_and(|at| at + SOON > ended);
+            self.may |= changed || locked;
             if !self.may {
                 *open(&self.over) = Some(ENDED.into());
                 return false;
             }
         }
         self.start().is_ok()
+    }
+
+    fn moved(&mut self, to: Rect) -> bool {
+        (self.screen.place.x, self.screen.place.y) = (to.x, to.y);
+        // (On X11 a film is of a place. One that the person was asked for goes with its screen.)
+        film::is_asked_for() || {
+            self.film = None;
+            self.start().is_ok()
+        }
     }
 
     fn ready(&mut self) -> bool {
@@ -548,6 +696,10 @@ pub fn renew(shared: &Arc<Shared>) {
 }
 
 fn look(shared: &Shared, at_once: bool) {
+    // (Asked before: a slow desktop must not hold up who saves, or a recording that starts.)
+    if shared.settings().replay {
+        lately();
+    }
     // (Held meanwhile: a recording that starts takes replay after this, or this sees the recording.)
     let mut host = open(&HOST);
     let may = !ENDS.load(Ordering::SeqCst) && !recording::busy();
@@ -578,7 +730,7 @@ pub fn listens() -> bool {
     open(&HOST).as_ref().is_some_and(Host::listens)
 }
 
-pub fn saver() -> Option<Saver> {
+pub fn saver() -> Option<Savers> {
     open(&HOST).as_ref().and_then(Host::saver)
 }
 
@@ -590,7 +742,7 @@ pub fn make_way(shared: &Shared) {
         host.take()
     });
     if was.is_some() {
-        shared.send(Event::Status(crate::replay::MAKES_WAY.into()));
+        shared.send(Event::Status(films::MAKES_WAY.into()));
     }
 }
 
@@ -681,9 +833,8 @@ pub mod tests {
     /// Without a key picture nothing before it could ever go.
     #[test]
     fn what_is_drawn_again_and_looks_the_same_gets_its_key_picture_too() {
-        let mut eyes = Main {
+        let mut eyes = Filmed {
             film: Some(Box::new(Same)),
-            all: Vec::new(),
             ended: None,
             screen: Screen { name: "one".into(), place: Place { x: 0, y: 0, width: 64, height: 64 }, pixels: (64, 64) },
             area: Rect { x: 0, y: 0, w: 64, h: 64 },
@@ -695,6 +846,9 @@ pub mod tests {
             buffers: Default::default(),
             lock: Arc::new(locked::watch()),
             over: Default::default(),
+            given_up: Default::default(),
+            spare: Arc::new(Mutex::new((Instant::now(), Spare::new()))),
+            alone: true,
             called_off: Default::default(),
             tried: Instant::now(),
             may: false,
@@ -710,6 +864,46 @@ pub mod tests {
         };
         let drawn: Vec<_> = (0..6).map(|_| next()).collect();
         assert_eq!(drawn, [(true, false), (false, false), (true, true), (false, false), (false, false), (false, false)]);
+    }
+
+    /// The window gets an answer at once, whether there is none yet, an old one or a new one.
+    #[test]
+    fn the_window_never_waits_for_the_screens() {
+        let (done, was) = channel();
+        std::thread::spawn(move || {
+            let old = Instant::now().checked_sub(HOLDS * 2);
+            for last in [None, old.map(|at| (at, Vec::new())), Some((Instant::now(), Vec::new()))] {
+                *open(&SCREENS) = last;
+                screens();
+            }
+            let _ = done.send(());
+        });
+        assert!(was.recv_timeout(Duration::from_secs(20)).is_ok());
+    }
+
+    /// The main screen comes first, and screens that show the same are one.
+    #[test]
+    fn a_screen_that_comes_and_goes_is_a_change_each_time() {
+        let screen = |name: &str| Screen { name: name.into(), place: Place { x: 0, y: 0, width: 800, height: 600 }, pixels: (800, 600) };
+        let mut changes = Changes { now: Vec::new(), at: None };
+        changes.look(&[screen("1")]);
+        assert_eq!(changes.at, None, "the first look is no change");
+        changes.look(&[screen("1"), screen("2")]);
+        assert!(changes.at.take().is_some(), "one came");
+        changes.look(&[screen("1"), screen("2")]);
+        assert_eq!(changes.at, None);
+        changes.look(&[screen("1")]);
+        assert!(changes.at.is_some(), "the same screens as at the start, and yet a change");
+    }
+
+    #[test]
+    fn each_picture_is_filmed_once() {
+        let at = |name: &str, x: i32, width: u32, height: u32| Screen { name: name.into(), place: Place { x, y: 0, width, height }, pixels: (width, height) };
+        let names = |all: Vec<Screen>, main: &str| in_order(all, main).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(vec![at("left", -800, 800, 600), at("main", 0, 1920, 1080), at("right", 1920, 800, 600)], "main"), ["main", "left", "right"]);
+        // The beamer shows the same as the main screen, or a part of it.
+        assert_eq!(names(vec![at("beamer", 0, 1920, 1080), at("main", 0, 1920, 1080)], "main"), ["main"]);
+        assert_eq!(names(vec![at("beamer", 0, 1024, 768), at("main", 0, 1920, 1080), at("right", 1920, 800, 600)], "main"), ["main", "right"]);
     }
 
     #[test]

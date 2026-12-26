@@ -60,9 +60,10 @@ pub fn copy_picture(program: &Path, png: &[u8]) -> Result<()> {
     copy(program, "image/png", png)
 }
 
-pub fn copy_file(program: &Path, file: &Path) -> Result<()> {
-    let file = std::path::absolute(file)?;
-    copy(program, FILES, address_of(&file).as_bytes())
+pub fn copy_files(program: &Path, files: &[&Path]) -> Result<()> {
+    let address = |file: &&Path| Ok(address_of(&std::path::absolute(file)?));
+    let addresses = files.iter().map(address).collect::<Result<Vec<_>>>()?;
+    copy(program, FILES, addresses.join("\r\n").as_bytes())
 }
 
 /// On Linux the program that copied something hands it out itself. A second process does that, so what
@@ -115,7 +116,9 @@ pub fn keep() {
 fn offered(kind: &str, data: Vec<u8>) -> Vec<(&str, Vec<u8>)> {
     // (The file managers of Xfce, Cinnamon and MATE paste a file only from this one.)
     let copied = (kind == FILES).then(|| {
-        let copied = [b"copy\n", &data[..]].concat();
+        // (Its lines have no "\r".)
+        let files: Vec<u8> = data.iter().copied().filter(|byte| *byte != b'\r').collect();
+        let copied = [b"copy\n", &files[..]].concat();
         ("x-special/gnome-copied-files", copied)
     });
     [(kind, data)].into_iter().chain(copied).collect()

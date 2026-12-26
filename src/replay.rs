@@ -1,4 +1,5 @@
-//! Replay: the last seconds of the screen, kept in memory as finished video.
+//! Replay: the last seconds of a screen, kept in memory as finished video. This is the film of one
+//! screen; `films` has one for each screen, as the settings want it.
 //!
 //! What's kept is a row of parts, each with its own pictures, so the oldest can go while new ones
 //! come. The system makes them (`sys::replay`): Windows' writer an endless file (`parts`), Linux one
@@ -18,13 +19,12 @@ use crate::sound::{Chunk, Mixer, RATE};
 use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
 use crate::movie::{by_kind, RECORDED, WEBM_ONLY};
-use crate::naming::NameInfo;
 use crate::mf;
 use crate::rec_native::{Pace, REFRESH_AT_LEAST};
-use crate::settings::{Hotkey, Settings};
+use crate::settings::Settings;
 use crate::sys::replay::{self as own, Picture, Press};
-use crate::tasks::{Event, Shared};
 
+pub mod films;
 #[cfg(any(windows, test))]
 pub mod parts;
 
@@ -85,6 +85,8 @@ pub struct Shelf {
     length: i64,
     pub most: usize,
     used: Arc<AtomicUsize>,
+    /// One of the clips of several screens is made of it: that one waits for its turn, and holds all it has.
+    queued: bool,
     /// Why it can't be used any more.
     pub fault: Option<String>,
 }
@@ -107,6 +109,7 @@ impl Shelf {
             length: i64::from(seconds) * SECOND,
             most,
             used: Default::default(),
+            queued: false,
             fault: None,
         }
     }
@@ -161,6 +164,11 @@ impl Shelf {
         self.sound_at + self.sound.len() as u64 / 2 >= units(time, RATE)
     }
 
+    /// Where the part ends that has this time, or the last one.
+    fn end_at(&self, time: i64) -> i64 {
+        self.parts.iter().map(|p| p.end).find(|end| *end >= time).unwrap_or(self.until())
+    }
+
     /// Pictures and sound are there up to `time`.
     fn covers(&self, time: i64) -> bool {
         self.until() >= time && self.heard(time)
@@ -178,13 +186,14 @@ impl Shelf {
     /// Old parts go once the rest is long enough from a key picture on, or when the bytes don't
     /// fit: then whatever the length. Sound from before the first part goes too. Parts that only a
     /// save still holds may come on top of the limit, up to a quarter of it (64 MB at most): it
-    /// lets go of them as it writes, and without this a slow drive would cost all that's kept.
+    /// lets go of them as it writes, and without this a slow drive would cost all that's kept. A clip that is
+    /// `queued` may be there whole.
     pub fn drop_old(&mut self) {
         while let Some(last) = self.parts.back() {
             let second = self.parts.iter().enumerate().skip(1).find_map(|(i, p)| Some((i, p.key?)));
             let enough = second.is_some_and(|(_, key)| last.end - key >= self.length);
             let own = bytes(&self.parts) + self.rest();
-            if !enough && own <= self.most && self.used() <= self.most + (self.most / 4).min(64 << 20) {
+            if !enough && own <= self.most && (self.queued || self.used() <= self.most + (self.most / 4).min(64 << 20)) {
                 break;
             }
             self.parts.drain(..second.map_or(1, |s| s.0));
@@ -249,6 +258,8 @@ pub struct Plan {
     pub seconds: u32,
     pub fps: u32,
     pub cursor: bool,
+    /// A film for each screen, not only one of the main screen.
+    pub all_screens: bool,
     /// A ring around the mouse pointer.
     pub highlight: bool,
     #[cfg(windows)]
@@ -267,6 +278,7 @@ impl Plan {
             seconds: s.replay_seconds.clamp(15, 60),
             fps: s.record_fps.clamp(1, 120),
             cursor: s.record_cursor,
+            all_screens: s.replay_all_screens,
             highlight: s.record_highlight,
             #[cfg(windows)]
             hdr: s.hdr_mode,
@@ -282,10 +294,21 @@ fn kbps(area: Rect, fps: u32) -> u32 {
     crate::settings::quality_bitrate_kbps(area.w, area.h, fps, 0)
 }
 
-/// The most memory (in MB) replay keeps of this PC's main screen, with these settings.
+/// The most memory (in MB) replay keeps of this PC's screens, with these settings.
 pub fn most_megabytes(s: &Settings) -> usize {
-    let area = crate::rec_native::recorded_area(own::main_screen().map_or(crate::capture::virtual_screen(), |s| s.0));
-    most_bytes(s.replay_seconds.clamp(15, 60), kbps(area, s.record_fps.clamp(1, 120))).div_ceil(1_000_000)
+    let mut screens = own::screens();
+    if s.replay_all_screens {
+        screens.retain(|(_, name)| own::can_film(name));
+    } else {
+        screens.truncate(1);
+    }
+    let mut screens: Vec<Rect> = screens.into_iter().map(|s| s.0).collect();
+    if screens.is_empty() {
+        // (Nobody tells them now.)
+        screens.push(crate::capture::virtual_screen());
+    }
+    let most = |screen: Rect| most_bytes(s.replay_seconds.clamp(15, 60), kbps(crate::rec_native::recorded_area(screen), s.record_fps.clamp(1, 120)));
+    screens.into_iter().map(most).sum::<usize>().div_ceil(1_000_000)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -300,7 +323,17 @@ pub enum State {
 
 /// Where the pictures and the sound come from. (The tests have their own.)
 pub trait World: Send + 'static {
-    /// The main screen: where it is, and its name (another one can have the same size).
+    /// All screens, the main one first: where each is, and its name (another one can have the same size).
+    fn screens(&self) -> Vec<(Rect, String)>;
+    /// Whether this screen can be filmed at all, by its name.
+    fn can_film(&self, _screen: &str) -> bool {
+        true
+    }
+    /// The same PC for the film of the screen with this name. None: of the main one, whichever that is.
+    fn of(&self, screen: Option<String>) -> Self
+    where
+        Self: Sized;
+    /// The screen that's filmed.
     fn screen(&self) -> Option<(Rect, String)>;
     /// Since when it's locked. Pictures and sound from then on don't stay.
     fn locked(&self) -> Option<Instant>;
@@ -318,6 +351,8 @@ pub trait World: Send + 'static {
 pub trait Eyes {
     fn changed(&mut self) -> Option<bool>;
     fn reopen(&mut self) -> bool;
+    /// The same screen, of the same size, is at another place now. Whether it can go on with that.
+    fn moved(&mut self, to: Rect) -> bool;
     fn ready(&mut self) -> bool;
     fn draw(&mut self) -> Option<Picture>;
     /// What makes video of its pictures, for this shelf.
@@ -393,7 +428,7 @@ impl Own {
     }
 }
 
-/// Replay while it's on: the main screen's last seconds stay in memory. Dropping it switches it
+/// Replay of one screen while it's on: its last seconds stay in memory. Dropping it switches it
 /// off, and nothing is left.
 pub struct Replay {
     own: Arc<Own>,
@@ -401,10 +436,6 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn start(plan: Plan) -> Result<Replay, String> {
-        Self::on(plan, own::Pc::default())
-    }
-
     fn on(plan: Plan, world: impl World) -> Result<Replay, String> {
         let own = Arc::new(Own { stop: Default::default(), hurry: false.into(), kept: Mutex::new(None), state: Mutex::new(State::Starting) });
         let own2 = own.clone();
@@ -417,26 +448,42 @@ impl Replay {
         open(&self.own.state).clone()
     }
 
-    /// Saves clips, on a thread of its own: replay goes on meanwhile, or can be switched off.
-    pub fn saver(&self) -> Saver {
-        Saver(self.own.clone())
-    }
-}
-
-impl Drop for Replay {
-    fn drop(&mut self) {
+    /// It ends by itself, without anybody waiting for it.
+    fn leave(&self) {
         self.own.stop.store(true, Ordering::SeqCst);
-        if self.state() != State::On {
+    }
+
+    fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Switch it off, and wait until then at most.
+    fn end(&mut self, until: Instant) {
+        self.leave();
+        let Some(t) = self.thread.take() else { return };
+        // (One that has ended asks nothing. The question can be another film's.)
+        if !t.is_finished() && self.state() != State::On {
             own::take_back();
         }
-        // A stuck driver or sound service must not hold up the caller too: then it ends by itself later.
-        let until = Instant::now() + Duration::from_secs(5);
-        let Some(t) = self.thread.take() else { return };
         while !t.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
         let ended = t.is_finished() && t.join().is_ok();
         crate::applog::line(if ended { "Replay off." } else { "Replay off, but its thread has not ended." });
+    }
+
+    /// Saves clips, on a thread of its own: replay goes on meanwhile, or can be switched off.
+    fn saver(&self) -> Saver {
+        Saver(self.own.clone())
+    }
+}
+
+/// A stuck driver or sound service must not hold up who ends replay: after this it ends by itself.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        self.end(Instant::now() + PATIENCE);
     }
 }
 
@@ -492,8 +539,8 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
         return Err("The PC is locked.".into());
     }
     let _session = mf::Session::start()?;
-    let screen = world.screen().ok_or("There is no main screen.")?;
-    let area = crate::rec_native::recorded_area(screen.0);
+    let mut screen = world.screen().ok_or("The screen isn't there.")?;
+    let mut area = crate::rec_native::recorded_area(screen.0);
     let fps = plan.fps.clamp(1, 120);
     let kbps = kbps(area, fps);
     let mut eyes = world.open(area, plan, &own.stop)?;
@@ -549,8 +596,14 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
             if since.is_none() {
                 lock = None;
             }
-            if lock.is_none() && world.screen().is_some_and(|s| s != screen) {
-                return Ok(());
+            if let Some(now) = world.screen().filter(|now| lock.is_none() && *now != screen) {
+                // (One beside it came or went. What's kept stays.)
+                let only_moved = (now.0.w, now.0.h, &now.1) == (screen.0.w, screen.0.h, &screen.1);
+                if !only_moved || !eyes.moved(now.0) {
+                    return Ok(());
+                }
+                screen = now;
+                area = crate::rec_native::recorded_area(screen.0);
             }
         }
         let locked = lock.is_some();
@@ -573,6 +626,8 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
             if locked {
                 tried = turn;
             } else if eyes.reopen() {
+                // (That can wait for the person. The PC didn't sleep.)
+                turn = Instant::now();
                 continue;
             } else if let Some(why) = world.over() {
                 return Err(why);
@@ -638,51 +693,80 @@ pub struct Saved {
     pub height: u32,
 }
 
-/// Saves what replay keeps (see `Replay::saver`).
-pub struct Saver(Arc<Own>);
+/// Saves what replay keeps of one screen (see `Replay::saver`).
+struct Saver(Arc<Own>);
 
 impl Saver {
     /// The size of what's kept now.
-    pub fn size(&self) -> Option<(u32, u32)> {
+    fn size(&self) -> Option<(u32, u32)> {
         open(&self.0.kept).as_ref().map(|k| open(&k.shelf).size)
     }
 
-    /// The last seconds as a video: `to`, or another free name or folder when that one can't be used.
-    /// Takes a moment.
-    pub fn save(&self, to: &Path) -> Result<Saved, String> {
-        self.save_or(to, &crate::tasks::other_folders())
+    /// Why nothing is kept now.
+    fn waiting(&self) -> Option<String> {
+        match &*open(&self.0.state) {
+            State::Waiting(why) => Some(why.clone()),
+            // (What the person said ends all films. This is one alone.)
+            State::Over(_) => Some("The desktop gives no pictures of it.".into()),
+            _ => None,
+        }
     }
 
+    #[cfg(test)]
     fn save_or(&self, to: &Path, others: &[PathBuf]) -> Result<Saved, String> {
-        let _saving = match SAVING.try_lock() {
-            Ok(s) => s,
-            Err(TryLockError::Poisoned(s)) => s.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(crate::faults::NOT_YET[0].into()),
-        };
-        let kept = open(&self.0.kept).clone().ok_or(crate::faults::NOT_YET[1])?;
-        // Up to this moment: the newest pictures are still in the encoder.
-        let (now, until) = (kept.clock.ticks(), Instant::now() + Duration::from_millis(1500));
-        self.0.hurry.store(true, Ordering::SeqCst);
-        while !open(&kept.shelf).covers(now) && Instant::now() < until && !self.0.stopped() {
+        save_all(&[(self, to.into())], others).remove(0)
+    }
+}
+
+/// The last seconds of these screens, each as a video: its path, or another free name or folder when that
+/// one can't be used. All end at this moment. One that fails doesn't keep the others. Takes a moment.
+fn save_all(films: &[(&Saver, PathBuf)], others: &[PathBuf]) -> Vec<Result<Saved, String>> {
+    let _saving = match SAVING.try_lock() {
+        Ok(s) => s,
+        Err(TryLockError::Poisoned(s)) => s.into_inner(),
+        Err(TryLockError::WouldBlock) => return films.iter().map(|_| Err(crate::faults::NOT_YET[0].into())).collect(),
+    };
+    // Up to this moment: the newest pictures are still in the encoder.
+    let until = Instant::now() + Duration::from_millis(1500);
+    let kept: Vec<_> = films.iter().map(|(film, _)| {
+        let kept = open(&film.0.kept).clone();
+        film.0.hurry.store(kept.is_some(), Ordering::SeqCst);
+        kept.map(|k| (k.clock.ticks(), k))
+    }).collect();
+    let wait = |until: Instant, there: &dyn Fn() -> bool| {
+        while !there() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.0.hurry.store(false, Ordering::SeqCst);
+    };
+    for ((film, _), kept) in films.iter().zip(&kept) {
+        let Some((now, kept)) = kept else { continue };
+        // (Nothing more comes from one that can't see its screen.)
+        wait(until, &|| open(&kept.shelf).covers(*now) || film.0.stopped() || film.waiting().is_some());
+        film.0.hurry.store(false, Ordering::SeqCst);
+    }
+    let clips: Vec<Result<_, String>> = films.iter().zip(kept).map(|((film, _), kept)| {
+        let (now, kept) = kept.ok_or(crate::faults::NOT_YET[1])?;
         // Sound comes a little after the pictures, up to 0.2 s with a silent source (a microphone
         // that's gone): it's waited for, so the clip doesn't end without it.
-        let end = open(&kept.shelf).until();
-        while !open(&kept.shelf).heard(end) && Instant::now() < until && !self.0.stopped() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let clip = open(&kept.shelf).clip(end)?;
+        let end = open(&kept.shelf).end_at(now);
+        wait(Instant::now() + Duration::from_millis(400), &|| open(&kept.shelf).heard(end) || film.0.stopped());
+        let mut shelf = open(&kept.shelf);
+        let clip = shelf.clip(end)?;
+        shelf.queued = films.len() > 1;
+        drop(shelf);
+        Ok((clip, kept.shelf))
+    }).collect();
+    films.iter().zip(clips).map(|((_, to), clip)| {
+        let (clip, shelf) = clip?;
         let (width, height) = clip.size;
-        let path = make(clip, to, others)?;
-        Ok(Saved { path, width, height })
-    }
+        let made = make(clip, to, others);
+        open(&shelf).queued = false;
+        Ok(Saved { path: made?, width, height })
+    }).collect()
 }
 
 /// No folder has room for it. What replay keeps stays there.
 pub const NO_ROOM: &str = "There is no room for the replay in";
-
 
 /// One save at a time: another would use the same working files, also one from before an off and on.
 static SAVING: Mutex<()> = Mutex::new(());
@@ -746,111 +830,6 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
     Ok(to)
 }
 
-/// Replay as a system's helper thread keeps it: it looks every second, while replay is on.
-#[derive(Default)]
-pub struct Host {
-    /// Replay while it runs, and what it was started with.
-    on: Option<(Plan, Replay)>,
-    /// What the settings wanted at the last look.
-    wanted: Option<Plan>,
-}
-
-impl Host {
-    /// The person said no to the desktop: the setting goes off too, and they are told why.
-    pub fn end_when_over(&mut self, shared: &Shared) {
-        let Some(State::Over(why)) = self.on.as_ref().map(|(_, r)| r.state()) else { return };
-        self.on = None;
-        if let Some(s) = shared.settings.lock().ok().map(|mut s| {
-            s.replay = false;
-            s.clone()
-        }) {
-            s.save();
-        }
-        shared.send(Event::Failed(why));
-    }
-
-    /// Start replay, stop it or start it anew, as the settings want it, but only when it `may` (never
-    /// beside a recording). Every start loses what was kept, so without `at_once` it waits until a
-    /// setting (a volume that's being dragged) stays the same for a second. Whether it keeps what's on
-    /// the screen, and what the tray tells about it.
-    pub fn look(&mut self, shared: &Shared, at_once: bool, may: bool) -> (bool, String) {
-        self.end_when_over(shared);
-        let wanted = Plan::of(&shared.settings());
-        let settled = at_once || wanted.is_none() || wanted == self.wanted;
-        self.wanted = wanted.clone();
-        let on = wanted.is_some();
-        // (Another plan: what was kept goes first.)
-        self.on.take_if(|(plan, _)| !may || settled && wanted.as_ref() != Some(plan));
-        if let (None, Some(plan)) = (&self.on, wanted.filter(|_| may)) {
-            self.on = Replay::start(plan.clone()).ok().map(|r| (plan, r));
-        }
-        let tip = match &self.on {
-            Some((plan, r)) => tip(&r.state(), plan.seconds, plan.mic.is_some().then(crate::audio::microphone_open)),
-            None if on && may => "Replay couldn't start".into(),
-            None if on => "Replay waits until the recording is saved".into(),
-            None => String::new(),
-        };
-        (self.on.as_ref().is_some_and(|(_, r)| r.state() == State::On), tip)
-    }
-
-    /// Replay, when it ran. It ends when this is dropped, which takes a moment, and nothing it kept is
-    /// left.
-    pub fn take(&mut self) -> Option<Replay> {
-        self.on.take().map(|on| on.1)
-    }
-
-    /// It hears the microphone now.
-    pub fn listens(&self) -> bool {
-        self.on.as_ref().is_some_and(|(plan, _)| plan.mic.is_some()) && crate::audio::microphone_open()
-    }
-
-    pub fn saver(&self) -> Option<Saver> {
-        self.on.as_ref().map(|(_, r)| r.saver())
-    }
-}
-
-/// What a recording tells when it ends replay.
-pub const MAKES_WAY: &str = "Replay stops for the recording, and starts again after it.";
-
-/// Save what replay keeps, if it's on. `front` says what's in front, for the clip's name.
-pub fn save(shared: &Arc<Shared>, saver: Option<Saver>, front: fn() -> NameInfo) {
-    match saver {
-        Some(saver) => {
-            crate::record::save_replay(shared.clone(), saver, front());
-        }
-        None => shared.send(Event::Failed(
-            if shared.settings().replay { "Replay is stopped until the recording is saved: there is nothing to save." } else { "Replay is off. Settings \u{203A} Screen recording switches it on." }.into(),
-        )),
-    }
-}
-
-/// The tray menu's switch: only the setting. (`free`: see `Settings::set_replay`.)
-pub fn switch(shared: &Shared, free: fn(&Hotkey) -> bool) {
-    let s = {
-        let Ok(mut s) = shared.settings.lock() else { return };
-        let on = !s.replay;
-        s.set_replay(on, free);
-        s.clone()
-    };
-    s.save();
-    shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
-}
-
-/// `mic`: whether the wanted microphone is really open; None when none is wanted.
-fn tip(state: &State, seconds: u32, mic: Option<bool>) -> String {
-    let with = match (state, mic) {
-        (State::Starting, _) => return "Replay starts".into(),
-        (State::Waiting(why) | State::Over(why), _) => {
-            let mut why = why.chars();
-            return format!("Replay waits. {}{}", why.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), why.as_str());
-        }
-        (State::On, None) => "",
-        (State::On, Some(true)) => ", microphone listening",
-        (State::On, Some(false)) => " without the microphone",
-    };
-    format!("Replay on{with}: last {seconds} s")
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -886,16 +865,6 @@ pub mod tests {
         assert_eq!(Plan::of(&s).unwrap().seconds, 60);
     }
 
-    #[test]
-    fn the_tip_tells_what_replay_does() {
-        assert_eq!(tip(&State::On, 30, None), "Replay on: last 30 s");
-        assert_eq!(tip(&State::On, 60, Some(true)), "Replay on, microphone listening: last 60 s");
-        assert_eq!(tip(&State::On, 15, Some(false)), "Replay on without the microphone: last 15 s");
-        // (Whatever the flag says for a moment: nothing is kept then.)
-        assert_eq!(tip(&State::Waiting("The PC is locked.".into()), 30, Some(true)), "Replay waits. The PC is locked.");
-        assert_eq!(tip(&State::Waiting("no graphics card".into()), 30, None), "Replay waits. No graphics card");
-    }
-
     /// A key picture that still stands takes its memory once, however long, and a clip can begin at
     /// each time it's kept again.
     #[test]
@@ -914,6 +883,28 @@ pub mod tests {
         (603..613).for_each(|i| s.stands(i * SECOND, (i + 1) * SECOND));
         drop(c);
         assert_eq!(s.used(), 1000);
+    }
+
+    /// A clip that waits for its turn costs nothing of what's kept since, and one that's written slowly may cost some of
+    /// it.
+    #[test]
+    fn a_clip_that_waits_leaves_the_rest() {
+        let mut s = Shelf::new((640, 360), 10, 12_000);
+        let ten_more = |s: &mut Shelf| {
+            let from = s.until() / SECOND;
+            (from..from + 10).for_each(|i| s.add(vec![1; 1000], i * SECOND, (i + 1) * SECOND, Some(i * SECOND)));
+            s.parts.len()
+        };
+        assert_eq!(ten_more(&mut s), 10);
+        let clip = s.clip(i64::MAX).unwrap();
+        s.queued = true;
+        assert_eq!(ten_more(&mut s), 10);
+        drop(clip);
+        let clip = s.clip(i64::MAX).unwrap();
+        s.queued = false;
+        assert!(ten_more(&mut s) < 10);
+        drop(clip);
+        assert_eq!(ten_more(&mut s), 10);
     }
 
     /// What a crash left goes, wherever a clip can be, and nothing else.
@@ -985,9 +976,15 @@ pub mod tests {
     /// A made-up PC: its screen and its sound have a flash and a tone in the first 0.1 s of each
     /// second of the kept time.
     #[derive(Clone, Default)]
-    struct Fake(Arc<Knobs>);
+    pub struct Fake(Arc<Knobs>, Arc<Mutex<Vec<Told>>>, FollowsMain);
 
-    struct Knobs {
+    /// Of several screens it's the main one, whichever that is.
+    type FollowsMain = bool;
+
+    /// A screen of it: its place, its name, and its own knobs.
+    type Told = ((Rect, String), Arc<Knobs>);
+
+    pub struct Knobs {
         screen: Mutex<(Rect, String)>,
         still: AtomicBool,
         locked: AtomicBool,
@@ -1040,9 +1037,76 @@ pub mod tests {
         }
     }
 
+    /// For the tests with several screens (`films`).
+    impl Fake {
+        pub fn with(screens: &[(&str, i32, i32, i32)]) -> Fake {
+            let pc = Fake::default();
+            screens.iter().for_each(|(name, x, w, h)| pc.plug_in(name, *x, *w, *h));
+            pc
+        }
+
+        pub fn plug_in(&self, name: &str, x: i32, w: i32, h: i32) {
+            let screen = (Rect { x, y: 0, w, h }, name.to_string());
+            let knobs = Knobs { screen: Mutex::new(screen.clone()), ..Default::default() };
+            open(&self.1).push((screen, Arc::new(knobs)));
+        }
+
+        pub fn screen_of(&self, name: &str) -> Fake {
+            self.of(Some(name.into()))
+        }
+
+        pub fn make_main(&self, name: &str) {
+            open(&self.1).sort_by_key(|((_, own), _)| own != name);
+        }
+
+        pub fn move_to(&self, name: &str, x: i32) {
+            for ((place, own), knobs) in open(&self.1).iter_mut().filter(|((_, own), _)| own == name) {
+                place.x = x;
+                *open(&knobs.screen) = (*place, own.clone());
+            }
+        }
+
+        pub fn unplug(&self, name: &str) {
+            open(&self.1).retain(|((_, own), _)| own != name);
+        }
+
+        pub fn unplug_all(&self) -> Vec<Told> {
+            std::mem::take(&mut open(&self.1))
+        }
+
+        pub fn plug_back(&self, screens: Vec<Told>) {
+            *open(&self.1) = screens;
+        }
+
+        /// It can't be read.
+        pub fn darken(&self, dark: bool) {
+            self.0.dark.store(dark, Ordering::SeqCst);
+        }
+
+        pub fn break_it(&self, broken: bool) {
+            self.0.broken.store(broken, Ordering::SeqCst);
+        }
+    }
+
+    impl Replay {
+        /// What it keeps now.
+        pub fn kept_now(&self) -> std::sync::Weak<Mutex<Shelf>> {
+            Arc::downgrade(&open(&self.own.kept).as_ref().unwrap().shelf)
+        }
+    }
+
     impl World for Fake {
+        fn screens(&self) -> Vec<(Rect, String)> {
+            open(&self.1).iter().map(|s| s.0.clone()).collect()
+        }
+        fn of(&self, screen: Option<String>) -> Fake {
+            let screens = open(&self.1);
+            let found = screens.iter().find(|((_, own), _)| Some(own) == screen.as_ref());
+            Fake(found.map_or(self.0.clone(), |s| s.1.clone()), self.1.clone(), screen.is_none())
+        }
         fn screen(&self) -> Option<(Rect, String)> {
-            Some(open(&self.0.screen).clone())
+            let main = self.2.then(|| open(&self.1).first().map(|s| s.0.clone())).flatten();
+            Some(main.unwrap_or_else(|| open(&self.0.screen).clone()))
         }
         fn locked(&self) -> Option<Instant> {
             let locked = self.0.locked.load(Ordering::SeqCst);
@@ -1097,6 +1161,9 @@ pub mod tests {
             self.knobs.gone.store(dark, Ordering::SeqCst);
             !dark
         }
+        fn moved(&mut self, _: Rect) -> bool {
+            true
+        }
         fn ready(&mut self) -> bool {
             true
         }
@@ -1112,12 +1179,12 @@ pub mod tests {
         }
     }
 
-    fn plan(seconds: u32) -> Plan {
-let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default::default() };
+    pub fn plan(seconds: u32) -> Plan {
+        let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default::default() };
         Plan { seconds, ..Plan::of(&s).unwrap() }
     }
 
-    fn until(what: &str, mut is: impl FnMut() -> bool) {
+    pub fn until(what: &str, mut is: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(15);
         while !is() {
             assert!(Instant::now() < end, "not in time: {what}");
@@ -1125,7 +1192,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         }
     }
 
-    fn folder() -> PathBuf {
+    pub fn folder() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sharecrab-replay-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1141,7 +1208,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         }
     }
 
-    fn files(dir: &Path) -> Vec<String> {
+    pub fn files(dir: &Path) -> Vec<String> {
         let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
         v.sort();
         v
@@ -1377,7 +1444,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
     fn keeps_the_real_screen() {
         let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         println!("main screen {:?}, locked {:?}, {:.0} MB before", own::Pc::default().screen(), own::Pc::default().locked(), memory());
-        let r = Replay::start(plan(30)).unwrap();
+        let r = Replay::on(plan(30), own::Pc::default()).unwrap();
         for i in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));
             if i % 10 == 9 {
@@ -1386,7 +1453,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
             }
         }
         let dir = folder();
-        let saved = r.saver().save(&dir.join(named("real"))).unwrap();
+        let saved = r.saver().save_or(&dir.join(named("real")), &[]).unwrap();
         println!("{saved:?}");
         drop(r);
         std::thread::sleep(Duration::from_secs(2));

@@ -75,7 +75,7 @@ pub(super) fn recording_part(s: &Settings, here: &Here, wake: &crate::icons::Wak
         .when(crate::sys::can_have(crate::sys::Depends::Ffmpeg), |d| d.child(heading("Video converter")).child(card("\u{E8B7}", crate::sys::Depends::Ffmpeg.name(), &ff_sub, ffmpeg)))
 }
 
-/// The last seconds of the main screen, kept to save them afterwards.
+/// The last seconds of the screens, kept to save them afterwards.
 pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let keys = match s.hotkeys.iter().find(|h| h.action == Action::SaveReplay) {
         Some(h) if h.key != 0 => Some(h.text()),
@@ -87,10 +87,18 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let command = crate::sys::no_hotkeys().filter(|_| crate::sys::offers(Action::SaveReplay)).and(Action::SaveReplay.info().command);
     let keys = command.map(|c| c.1.to_string()).or(keys);
     let saves = keys.map_or("Choose keys to save them in Settings \u{203A} Hotkeys.".into(), |k| format!("{k} saves them."));
-    let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.{}", crate::native::replay_megabytes(s), crate::sys::replay::note());
+    // (With one screen there is nothing to choose. The choice stays for when there are more.)
+    let several = crate::sys::replay::screens().len() > 1;
+    let what = match (several, s.replay_all_screens) {
+        (true, true) => "all your screens, a video for each,",
+        (true, false) => "your main screen",
+        (false, _) => "your screen",
+    };
+    let sub = format!("Keeps the last seconds of {what} and the PC's sound in memory. {saves} Uses up to {} MB.{}", crate::native::replay_megabytes(s), crate::sys::replay::note());
     let lengths = wrap().children([(15, "15 s"), (30, "30 s"), (60, "1 minute")].map(|(n, label)| pick(cx, label, s.replay_seconds == n, move |s| s.replay_seconds = n)));
+    let screens = several.then(|| wrap().children([(false, "Main screen"), (true, "All screens")].map(|(all, label)| pick(cx, label, s.replay_all_screens == all, move |s| s.replay_all_screens = all))));
     let on = toggle(cx, "replay", "\u{E81C}", "Replay", &sub, s.replay, |s, on| s.set_replay(on, crate::native::hotkey_free));
-    div().child(on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(lengths)))
+    div().child(on.child(col().mt(px(SPACE_M)).pl(px(CARD_INDENT)).gap(px(SPACE_S)).children(screens).child(lengths)))
 }
 
 /// The quality of recordings: fitted to the recording, or up to a bitrate of the person.

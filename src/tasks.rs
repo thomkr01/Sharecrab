@@ -620,6 +620,17 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
     free_path(&dir, &naming::with_room(&dir, &file_name(pattern, info)), ext)
 }
 
+/// Paths for files of these sizes that belong together: only the size in the name differs, not a random part or
+/// the number. (So several can be the same.)
+pub fn paths_together(s: &Settings, info: &NameInfo, sizes: &[(u32, u32)], ext: &str) -> Vec<PathBuf> {
+    const SIZE: [(&str, &str); 2] = [("%width", "\u{FDD0}"), ("%height", "\u{FDD1}")];
+    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, info.at));
+    let _ = std::fs::create_dir_all(&dir);
+    let name = file_name(&SIZE.iter().fold(s.name_pattern.clone(), |name, (token, place)| name.replace(token, place)), info);
+    let name = |(w, h): &(u32, u32)| naming::with_room(&dir, &name.replace(SIZE[0].1, &w.to_string()).replace(SIZE[1].1, &h.to_string()));
+    sizes.iter().map(|size| dir.join(format!("{}.{ext}", name(size)))).collect()
+}
+
 /// Ask where to save a file. A name typed without its ending gets it: not every system's window adds it.
 pub fn ask_where(window: rfd::FileDialog, ext: &str) -> Option<PathBuf> {
     window.save_file().map(|p| with_ending(p, ext))
@@ -900,7 +911,11 @@ fn copied<E: std::fmt::Display>(code: Code, done: Result<(), E>) -> bool {
 
 /// The file itself on the clipboard, ready to paste into a folder, chat or e-mail.
 pub fn copy_file(path: &Path) -> bool {
-    copied(Code::CopyText, crate::sys::clipboard::file(path))
+    copy_files(&[path])
+}
+
+pub fn copy_files(paths: &[&Path]) -> bool {
+    copied(Code::CopyText, crate::sys::clipboard::files(paths))
 }
 
 /// Open something with its default handler: the default file manager for folders, the default
@@ -1488,6 +1503,17 @@ mod tests {
         upload_content_here(&shared, ClipContent::Files(vec!["/x/a.png".into(), "/x/b.mp4".into(), "/x/c.txt".into()]));
         let kinds: Vec<Kind> = rx.try_iter().filter_map(|e| if let Event::Added(i) = e { Some(i.kind) } else { None }).collect();
         assert!(kinds == [Kind::Image, Kind::Video, Kind::File]);
+    }
+
+    /// The videos of one press have one name, also with a random part, and each its own size.
+    #[test]
+    fn files_of_one_press_have_one_name() {
+        let root = std::env::temp_dir().join(format!("sharecrab-together-{}", crate::naming::random_u64()));
+        let s = Settings { screenshots_folder: root.display().to_string(), name_pattern: "%ra{10}_%widthx%height".into(), ..Default::default() };
+        let names: Vec<_> = paths_together(&s, &NameInfo::default(), &[(640, 360), (800, 600)], "mp4").iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!((&names[0][10..], &names[1][10..]), ("_640x360.mp4", "_800x600.mp4"));
+        assert_eq!(names[0][..10], names[1][..10]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

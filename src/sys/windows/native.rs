@@ -297,7 +297,7 @@ struct Host {
     pending: Option<(Planned, std::time::Instant)>,
     /// A recording that's being started, on a thread of its own.
     starting: Option<Starting>,
-    replay: crate::replay::Host,
+    replay: crate::replay::films::Host,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
 }
@@ -1878,7 +1878,7 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     let Planned { area, gif, window, game, info } = plan;
     let replay = take_replay();
     if replay.is_some() {
-        shared.send(Event::Status(crate::replay::MAKES_WAY.into()));
+        shared.send(Event::Status(crate::replay::films::MAKES_WAY.into()));
     }
     RECORDING.store(true, Ordering::SeqCst);
     let (done, started) = std::sync::mpsc::channel();
@@ -2050,7 +2050,7 @@ pub fn renew_replay() {
     }
 }
 
-/// Do what the settings say about replay (see `replay::Host::look`), but never beside a recording.
+/// Do what the settings say about replay (see `films::Host::look`), but never beside a recording.
 unsafe fn look_after_replay(at_once: bool) {
     // (Starting and ending take a moment, in which other messages can come: it's taken out meanwhile.)
     let Some((shared, mut replay, may)) = HOST.with(|h| {
@@ -2077,7 +2077,7 @@ unsafe fn look_after_replay(at_once: bool) {
 }
 
 /// Replay, when it ran.
-fn take_replay() -> Option<crate::replay::Replay> {
+fn take_replay() -> Option<crate::replay::films::Films> {
     let was = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.replay.take()));
     if was.is_some() {
         show_replay(false, String::new());
@@ -2095,14 +2095,14 @@ fn show_replay(keeps: bool, tip: String) {
 /// The tray menu's switch.
 unsafe fn switch_replay() {
     let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) else { return };
-    crate::replay::switch(&shared, hotkey_free);
+    crate::replay::films::switch(&shared, hotkey_free);
     look_after_replay(true);
     reload_hotkeys();
 }
 
 pub fn save_replay(shared: &Arc<Shared>) {
     let saver = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.replay.saver()));
-    crate::replay::save(shared, saver, program_in_front);
+    crate::replay::films::save(shared, saver, program_in_front);
 }
 
 /// The quick task menu: right after a capture, a menu at the pointer says what to do with

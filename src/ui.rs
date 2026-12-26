@@ -487,7 +487,8 @@ impl App {
         if s.hotkeys != before.hotkeys || s.admin_keys != before.admin_keys {
             crate::native::reload_hotkeys();
         }
-        if (s.replay, s.replay_mic, s.replay_seconds) != (before.replay, before.replay_mic, before.replay_seconds) {
+        let replay = |s: &Settings| (s.replay, s.replay_all_screens, s.replay_mic, s.replay_seconds);
+        if replay(&s) != replay(&before) {
             crate::native::renew_replay();
         }
         cx.notify();

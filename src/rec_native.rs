@@ -1527,6 +1527,14 @@ impl Direct {
         self.d.reopen()
     }
 
+    /// The desktop has the same screen at another place now.
+    pub fn moved(&mut self, screen: Rect) {
+        if let (Some(was), Ok(mut all)) = (self.d.screen.replace(screen), READING.lock()) {
+            all.iter_mut().filter(|s| **s == was).for_each(|s| *s = screen);
+        }
+        self.d.origin = (screen.x, screen.y);
+    }
+
     /// A game fills the screen (an HDR one gets other colours than the desktop).
     pub fn set_game(&mut self, game: bool) {
         self.d.game = game;

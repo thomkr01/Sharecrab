@@ -11,7 +11,7 @@ pub fn text_of_window(_: &str, _: &mut gpui::App) -> bool {
     false
 }
 
-/// The file itself, ready to paste into a folder.
-pub fn file(file: &Path) -> Result<(), String> {
-    arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[file])).map_err(|e| e.to_string())
+/// The files themselves, ready to paste into a folder.
+pub fn files(files: &[&Path]) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut c| c.set().file_list(files)).map_err(|e| e.to_string())
 }

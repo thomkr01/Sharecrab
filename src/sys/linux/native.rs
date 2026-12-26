@@ -636,7 +636,7 @@ fn chosen(does: traymenu::Does) {
         }
         traymenu::Does::Replay => {
             if let Some(shared) = SHARED.get() {
-                crate::replay::switch(shared, hotkey_free);
+                crate::replay::films::switch(shared, hotkey_free);
                 replay::renew(shared);
                 renew_tray();
                 reload_hotkeys();
@@ -1189,7 +1189,7 @@ pub use recording::on as recording;
 pub use recording::on as recording_now;
 
 pub fn save_replay(shared: &Arc<Shared>) {
-    crate::replay::save(shared, replay::saver(), program_in_front);
+    crate::replay::films::save(shared, replay::saver(), program_in_front);
 }
 
 pub fn renew_replay() {

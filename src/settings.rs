@@ -317,6 +317,8 @@ pub struct Settings {
     pub record_length_secs: u32,
     /// Replay: the last seconds of the main screen stay in memory, to save them afterwards.
     pub replay: bool,
+    /// Of all screens instead, each as a video of its own.
+    pub replay_all_screens: bool,
     /// How many: 15, 30 or 60.
     pub replay_seconds: u32,
     /// Replay hears the microphone too. (Choosing a microphone doesn't switch this on.)
@@ -627,6 +629,7 @@ impl Default for Settings {
             record_delay_secs: 0,
             record_length_secs: 0,
             replay: false,
+            replay_all_screens: false,
             replay_seconds: 30,
             replay_mic: false,
             replay_hotkey_added: false,
@@ -1366,7 +1369,7 @@ mod tests {
     fn replay_is_off_until_it_is_switched_on() {
         let old: Settings = serde_json::from_str(r#"{"record_mic": "My microphone", "record_desktop_audio": true}"#).unwrap();
         for mut s in [Settings::default(), old] {
-            assert!(!s.replay && !s.replay_mic && s.replay_seconds == 30);
+            assert!(!s.replay && !s.replay_all_screens && !s.replay_mic && s.replay_seconds == 30);
             let before = s.hotkeys.clone();
             s.set_replay(false, |_| true);
             assert_eq!(s.hotkeys, before);

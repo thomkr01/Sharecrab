@@ -29,6 +29,11 @@ Replay keeps the last 15 seconds, 30 seconds or 1 minute of your main screen. It
 **Settings › Screen recording › Replay**. Press Ctrl + Shift + F10 to save the last seconds as a video.
 Your voice is in it only if you tick **Also in replay** on the Microphone card.
 
+With two or more screens, choose **All screens** on the Replay card to keep each of them. Then you get a video for each
+screen, in its own size, and all end at the same moment. The names end in "screen 1", "screen 2" and so on, counted from
+left to right. You can connect or remove a screen, and the others go on. More screens need more memory and more work.
+The card shows the memory. On Windows, replay cannot keep a screen that is turned.
+
 - The icon of Sharecrab shows a red dot while replay is on.
 - Replay stops for a screen recording, and starts again after it.
 - Replay keeps nothing while the screen is locked.

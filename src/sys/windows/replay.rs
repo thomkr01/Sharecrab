@@ -64,14 +64,16 @@ pub fn write(clip: Clip, beside: &Path, to: &Path) -> Result<(), String> {
 
 /// What Settings says about it besides.
 pub fn note() -> &'static str {
-    ""
+    if screens().iter().all(|(_, name)| can_film(name)) { "" } else { " It can't keep a screen that is turned." }
 }
 
 /// (Windows asks nobody before a screen is read.)
 pub fn take_back() {}
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Pc {
+    /// The name of the screen to film. None: the main one, whichever that is.
+    which: Option<String>,
     /// The person knows that the microphone is missing.
     told: Arc<AtomicBool>,
 }
@@ -85,19 +87,37 @@ fn game_on(screen: Rect) -> bool {
     crate::gamecap::fullscreen_foreground() == Some(screen)
 }
 
-/// The main screen: where it is, and its name.
-pub fn main_screen() -> Option<(Rect, String)> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
-    unsafe {
+/// All screens, the main one first: where each is, and its name. (Screens that show the same are one.)
+pub fn screens() -> Vec<(Rect, String)> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+    type Found = Vec<(bool, (Rect, String))>;
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> windows_sys::core::BOOL {
         let mut mi: MONITORINFOEXW = std::mem::zeroed();
         mi.monitorInfo.cbSize = std::mem::size_of_val(&mi) as u32;
-        let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        if GetMonitorInfoW(main, &mut mi as *mut _ as _) == 0 {
-            return None;
+        if GetMonitorInfoW(monitor, &mut mi as *mut _ as _) != 0 {
+            let r = mi.monitorInfo.rcMonitor;
+            let area = Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top };
+            let name = String::from_utf16_lossy(&mi.szDevice).trim_end_matches('\0').to_string();
+            (*(found as *mut Found)).push((mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0, (area, name)));
         }
-        let r = mi.monitorInfo.rcMonitor;
-        Some((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, String::from_utf16_lossy(&mi.szDevice)))
+        1
+    }
+    let mut found = Found::new();
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut found as *mut _ as LPARAM) };
+    found.sort_by_key(|(main, _)| !main);
+    found.into_iter().map(|(_, screen)| screen).collect()
+}
+
+/// Not a screen that is turned: its pictures can't be read through the graphics card.
+pub fn can_film(name: &str) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of_val(&mode) as u16;
+        EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 || mode.Anonymous1.Anonymous2.dmDisplayOrientation == 0
     }
 }
 
@@ -118,8 +138,20 @@ pub fn locked() -> bool {
 }
 
 impl World for Pc {
+    fn screens(&self) -> Vec<(Rect, String)> {
+        screens()
+    }
+
+    fn can_film(&self, screen: &str) -> bool {
+        can_film(screen)
+    }
+
+    fn of(&self, screen: Option<String>) -> Pc {
+        Pc { which: screen, ..self.clone() }
+    }
+
     fn screen(&self) -> Option<(Rect, String)> {
-        main_screen()
+        screens().into_iter().find(|(_, name)| self.which.as_ref().is_none_or(|which| which == name))
     }
 
     fn locked(&self) -> Option<Instant> {
@@ -128,7 +160,10 @@ impl World for Pc {
     }
 
     fn open(&self, area: Rect, plan: &Plan, _: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String> {
-        let screen = self.screen().map_or(area, |s| s.0);
+        let (screen, name) = self.screen().ok_or("The screen isn't there.")?;
+        if !can_film(&name) {
+            return Err("A screen that is turned can't be kept.".into());
+        }
         let extras = Extras { hdr: plan.hdr, highlight: plan.highlight, ..Default::default() };
         Ok(Box::new(Screen { direct: Direct::open(area, plan.cursor, game_on(screen), &extras)?, screen }))
     }
@@ -144,6 +179,11 @@ impl Eyes for Screen {
     }
     fn reopen(&mut self) -> bool {
         self.direct.reopen()
+    }
+    fn moved(&mut self, to: Rect) -> bool {
+        self.direct.moved(to);
+        self.screen = to;
+        true
     }
     fn ready(&mut self) -> bool {
         self.direct.ready()

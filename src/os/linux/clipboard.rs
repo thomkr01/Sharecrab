@@ -14,9 +14,9 @@ pub fn text_of_window(text: &str, cx: &mut gpui::App) -> bool {
     true
 }
 
-/// The file itself, ready to paste into a folder.
-pub fn file(file: &Path) -> Result<(), String> {
-    copied(|program| clipboard::copy_file(program, file))
+/// The files themselves, ready to paste into a folder.
+pub fn files(files: &[&Path]) -> Result<(), String> {
+    copied(|program| clipboard::copy_files(program, files))
 }
 
 /// The picture is a PNG file.
