@@ -128,6 +128,7 @@ mod newer;
 mod photos;
 mod picturefiles;
 mod plaintext;
+mod pngfile;
 mod playback;
 mod nav;
 mod ocr;

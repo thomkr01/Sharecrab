@@ -1,0 +1,264 @@
+//! Writes a PNG on all cores. The rows are cut into blocks, and each block is packed by itself. It knows the
+//! end of the block before it, so the file is about as small as one that is packed in one go, and the blocks
+//! together are one ordinary PNG. The number of cores changes nothing in the file.
+
+use flate2::{Compress, Compression, FlushCompress, Status};
+use image::RgbaImage;
+
+/// So many bytes of rows make a block.
+const BLOCK: usize = 512 << 10;
+
+/// How far back the packing looks for the same bytes.
+const LOOKS_BACK: usize = 32 << 10;
+
+/// The number that says how a row is stored: each value as its distance to a guess from its neighbours.
+const PAETH: u8 = 4;
+
+/// Add the picture as a PNG file to `to`, with all its pixels. Without see-through parts, as in every
+/// screenshot, it's stored as RGB: a quarter less to pack. `level`: 1 is the fastest, 9 the smallest.
+/// (To try all ways to store each row took half as long again, for files 0.3 % smaller.)
+pub fn write(img: &RgbaImage, level: u32, to: &mut Vec<u8>) -> Result<(), String> {
+    let (wide, high) = (img.width() as usize, img.height() as usize);
+    if wide == 0 || high == 0 {
+        return Err("there is no picture".into());
+    }
+    let kind = if opaque(img) { 3 } else { 4 };
+    let row = wide * kind + 1;
+    let (each, before) = ((BLOCK / row).max(1), LOOKS_BACK.div_ceil(row));
+    let count = high.div_ceil(each);
+    let blocks = crate::cores::jobs(count, || Packer::new(img, kind, level), |packer, n| {
+        let first = n * each;
+        packer.block(first.saturating_sub(before), first, (first + each).min(high), n + 1 == count)
+    });
+    let blocks = blocks.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+    to.reserve(blocks.iter().map(|b| b.packed.len() + 12).sum::<usize>() + 64);
+    to.extend(b"\x89PNG\r\n\x1a\n");
+    let mut head = [img.width(), img.height()].map(u32::to_be_bytes).concat();
+    // (8 bits for each value; the last three are the only ones there are, and "not interlaced".)
+    head.extend([8, if kind == 3 { 2 } else { 6 }, 0, 0, 0]);
+    chunk(to, b"IHDR", &[&head]);
+    let mut sum = simd_adler32::Adler32::new().finish();
+    for (n, block) in blocks.iter().enumerate() {
+        sum = joined(sum, block.sum, block.long);
+        let start: &[u8] = if n == 0 { &[0x78, 0x9C] } else { &[] };
+        let end = sum.to_be_bytes();
+        chunk(to, b"IDAT", &[start, &block.packed, if n + 1 == count { &end } else { &[] }]);
+    }
+    chunk(to, b"IEND", &[]);
+    Ok(())
+}
+
+/// Nothing in the picture is see-through.
+fn opaque(img: &RgbaImage) -> bool {
+    img.as_raw().chunks(1 << 14).all(|some| some.chunks_exact(4).fold(255, |all, p| all & p[3]) == 255)
+}
+
+fn chunk(to: &mut Vec<u8>, name: &[u8; 4], parts: &[&[u8]]) {
+    // (A block is far smaller than what the number can hold.)
+    to.extend((parts.iter().map(|p| p.len()).sum::<usize>() as u32).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    for part in [&name[..]].iter().chain(parts) {
+        crc.update(part);
+        to.extend_from_slice(part);
+    }
+    to.extend(crc.sum().to_be_bytes());
+}
+
+struct Block {
+    packed: Vec<u8>,
+    /// The check sum of its rows, and how many bytes they are.
+    sum: u32,
+    long: usize,
+}
+
+/// What a thread uses again for each block.
+struct Packer<'a> {
+    img: &'a RgbaImage,
+    kind: usize,
+    deflate: Compress,
+    /// Rows as they are stored, the row that is made, and the one above it.
+    rows: Vec<u8>,
+    now: Vec<u8>,
+    above: Vec<u8>,
+}
+
+impl Packer<'_> {
+    fn new(img: &RgbaImage, kind: usize, level: u32) -> Packer<'_> {
+        Packer { img, kind, deflate: Compress::new(Compression::new(level), false), rows: Vec::new(), now: Vec::new(), above: Vec::new() }
+    }
+
+    /// The rows from `first` to `end`, packed. Those from `before` on are only looked back at.
+    fn block(&mut self, before: usize, first: usize, end: usize, last: bool) -> Result<Block, String> {
+        self.deflate.reset();
+        if before < first {
+            self.store(before, first);
+            let known = &self.rows[self.rows.len().saturating_sub(LOOKS_BACK)..];
+            self.deflate.set_dictionary(known).map_err(|e| e.to_string())?;
+        }
+        self.store(first, end);
+        let mut packed = Vec::with_capacity(self.rows.len() / 8 + 1024);
+        // (Each block but the last ends at a whole byte, so the next one can go right behind it.)
+        let how = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+        loop {
+            let taken = self.deflate.total_in() as usize;
+            let left = self.rows.get(taken..).unwrap_or_default();
+            let state = self.deflate.compress_vec(left, &mut packed, how).map_err(|e| e.to_string())?;
+            let all = self.deflate.total_in() as usize == self.rows.len();
+            if if last { state == Status::StreamEnd } else { all && packed.len() < packed.capacity() } {
+                break;
+            }
+            packed.reserve(self.rows.len() / 4 + 1024);
+        }
+        Ok(Block { packed, sum: simd_adler32::adler32(&self.rows.as_slice()), long: self.rows.len() })
+    }
+
+    /// Put these rows into `rows` as a PNG stores them.
+    fn store(&mut self, first: usize, end: usize) {
+        let kind = self.kind;
+        let long = self.img.width() as usize * kind;
+        self.rows.clear();
+        self.above.clear();
+        match first.checked_sub(1) {
+            Some(above) => plain(self.img, above, kind, &mut self.above),
+            None => self.above.resize(long, 0),
+        }
+        for y in first..end {
+            plain(self.img, y, kind, &mut self.now);
+            self.rows.push(PAETH);
+            let at = self.rows.len();
+            self.rows.resize(at + long, 0);
+            let (to, now, above) = (&mut self.rows[at..], &self.now[..long], &self.above[..long]);
+            // (The first pixel has none on its left: the guess is the one above.)
+            for i in 0..kind {
+                to[i] = now[i].wrapping_sub(above[i]);
+            }
+            let beside = now.iter().zip(above).zip(&above[kind..]);
+            for ((to, v), ((left, corner), up)) in to[kind..].iter_mut().zip(&now[kind..]).zip(beside) {
+                *to = v.wrapping_sub(guess(*left, *up, *corner));
+            }
+            std::mem::swap(&mut self.now, &mut self.above);
+        }
+    }
+}
+
+/// A row's values, without the see-through ones when `kind` is 3.
+fn plain(img: &RgbaImage, y: usize, kind: usize, to: &mut Vec<u8>) {
+    let long = img.width() as usize * 4;
+    let row = &img.as_raw()[y * long..][..long];
+    to.resize(long / 4 * kind, 0);
+    if kind == 4 {
+        to.copy_from_slice(row);
+        return;
+    }
+    for (to, p) in to.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+        to.copy_from_slice(&p[..3]);
+    }
+}
+
+/// The neighbour that is nearest to left + above - corner, in this order when two are as near (Paeth).
+/// (Without a jump, so that many values are done at once.)
+#[inline(always)]
+fn guess(left: u8, up: u8, corner: u8) -> u8 {
+    let (l, u, c) = (left as i16, up as i16, corner as i16);
+    let (to_left, to_up, to_corner) = ((u - c).abs(), (l - c).abs(), (l + u - 2 * c).abs());
+    let other = if to_up <= to_corner { up } else { corner };
+    if to_left <= to_up && to_left <= to_corner { left } else { other }
+}
+
+/// The check sum (Adler-32) of some bytes and `long` more, from the sums of both.
+fn joined(first: u32, then: u32, long: usize) -> u32 {
+    const M: u64 = 65521;
+    let [(a1, b1), (a2, b2)] = [first, then].map(|sum| ((sum & 0xFFFF) as u64, (sum >> 16) as u64));
+    let a = (a1 + a2 + M - 1) % M;
+    let b = (b1 + b2 + (long as u64 % M) * ((a1 + M - 1) % M)) % M;
+    (b << 16 | a) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(img: &RgbaImage, level: u32) -> Vec<u8> {
+        let mut to = Vec::new();
+        write(img, level, &mut to).unwrap();
+        to
+    }
+
+    /// Another reader checks both sums and gets the same pixels, and it says which kind the file is.
+    fn read(png: &[u8]) -> (RgbaImage, png::ColorType) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut px = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut px).unwrap();
+        reader.finish().unwrap();
+        if info.color_type == png::ColorType::Rgb {
+            px = px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+        }
+        (RgbaImage::from_raw(info.width, info.height, px).unwrap(), info.color_type)
+    }
+
+    /// Plain, soft, noisy and mixed pictures, each a little different.
+    fn picture(kind: u32, w: u32, h: u32) -> RgbaImage {
+        let mut seed = 0x1234_5678u32 ^ (w * 31 + h);
+        RgbaImage::from_fn(w, h, |x, y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = seed.to_le_bytes();
+            image::Rgba(match kind {
+                0 => [240, 240, 240, 255],
+                1 => [(x / 3) as u8, (y / 2) as u8, (x + y) as u8, 255],
+                2 => [noise[0], noise[1], noise[2], 255],
+                3 if y % 97 < 40 => [noise[0], noise[0], noise[0], 255],
+                3 => [if x % 9 < 4 { 20 } else { 250 }, 250, 250, 255],
+                _ => [noise[0], x as u8, 7, if x == w - 1 && y == h - 1 { 254 } else { 255 }],
+            })
+        })
+    }
+
+    #[test]
+    fn every_pixel_comes_back() {
+        // (One row or column, a block of one row, blocks that end in the middle, and exactly full ones.)
+        let sizes = [(1, 1), (2, 1), (1, 700), (3, 3), (17, 9), (640, 480), (10923, 33), (200_000, 3), (4095, 128), (4096, 43), (1921, 1081)];
+        for (w, h) in sizes {
+            for kind in 0..5 {
+                let img = picture(kind, w, h);
+                for level in [2, 6] {
+                    let png = file(&img, level);
+                    let (back, colours) = read(&png);
+                    assert!(back == img, "{w}×{h}, kind {kind}, level {level}");
+                    assert_eq!(colours, if kind == 4 { png::ColorType::Rgba } else { png::ColorType::Rgb });
+                    assert!(image::load_from_memory(&png).unwrap().to_rgba8() == img);
+                }
+            }
+        }
+    }
+
+    /// The blocks cost next to nothing against a file that is packed in one go.
+    #[test]
+    fn files_stay_as_small() {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        for img in [crate::testimage::make(), picture(1, 1920, 1200), picture(3, 1920, 1200), picture(0, 3840, 2160)] {
+            let mut one_go = Vec::new();
+            let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+            rgb.write_with_encoder(PngEncoder::new_with_quality(&mut one_go, CompressionType::Default, FilterType::Paeth)).unwrap();
+            let ours = file(&img, 6).len();
+            assert!(ours <= one_go.len() + one_go.len() / 100 + 2000, "{ours} bytes, and {} in one go", one_go.len());
+        }
+    }
+
+    #[test]
+    fn no_picture_is_an_error() {
+        assert!(write(&RgbaImage::new(0, 5), 6, &mut Vec::new()).is_err());
+        assert!(write(&RgbaImage::new(5, 0), 6, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn check_sums_are_joined() {
+        let all: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        for at in [0, 1, 65_521, 199_999, 200_000] {
+            let sum = |part: &[u8]| simd_adler32::adler32(&part);
+            assert_eq!(joined(sum(&all[..at]), sum(&all[at..]), all.len() - at), sum(&all));
+        }
+    }
+}

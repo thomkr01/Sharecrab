@@ -50,6 +50,33 @@ pub fn parts<T: Sync, R: Send>(all: &[T], least: usize, work: impl Fn(usize, &[T
     })
 }
 
+/// Does so many jobs, each on the next core that is free, and gives their results in order. `own` makes what a
+/// thread uses again for each of its jobs.
+pub fn jobs<K, T: Send>(count: usize, own: impl Fn() -> K + Sync, job: impl Fn(&mut K, usize) -> T + Sync) -> Vec<T> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MOST).min(count);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let some = || {
+        let (mut own, mut done) = (own(), Vec::new());
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n >= count {
+                return done;
+            }
+            done.push((n, job(&mut own, n)));
+        }
+    };
+    let mut done = std::thread::scope(|s| {
+        let others: Vec<_> = (1..cores).map(|_| s.spawn(some)).collect();
+        let mut done = some();
+        for other in others {
+            done.extend(other.join().unwrap_or_else(|broke| std::panic::resume_unwind(broke)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(n, _)| *n);
+    done.into_iter().map(|(_, made)| made).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +102,19 @@ mod tests {
         for n in [0, 1, 2, 9, 100, 1001] {
             let all: Vec<usize> = (0..n).collect();
             assert_eq!(parts(&all, 3, |first, part| part.iter().enumerate().inspect(|(i, v)| assert_eq!(first + i, **v)).map(|(_, v)| v * 2).collect()), all.iter().map(|v| v * 2).collect::<Vec<_>>());
+        }
+    }
+
+    /// Each job is done once and its result has its place, also when there are more cores than jobs.
+    #[test]
+    fn every_job_is_done_once() {
+        for count in [0, 1, 2, 7, 500] {
+            let done = jobs(count, || 0usize, |own, n| {
+                *own += 1;
+                (n, *own)
+            });
+            assert!(done.iter().map(|d| d.0).eq(0..count));
+            assert_eq!(done.iter().filter(|d| d.1 == 1).count().min(1), count.min(1));
         }
     }
 }

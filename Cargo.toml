@@ -30,6 +30,9 @@ ab_glyph = "0.2.32"
 qrcode = { version = "0.15.0", default-features = false }
 gif = "0.14"
 png = "0.18"
+# The packing and the check sum of our own PNG writer (pngfile.rs); the libraries above use both too.
+flate2 = { version = "1.1", features = ["zlib-rs"] }
+simd-adler32 = "0.3"
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 rqrr = "0.11.0"
 oxipng = { version = "10", default-features = false }

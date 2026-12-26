@@ -1,25 +1,11 @@
 //! A picture as a PNG or a JPEG.
 
 use image::RgbaImage;
-use std::io::Cursor;
 
-/// Lossless either way. The Paeth filter measured as fast as it gets for the same size on a
-/// 2560×1440 screenshot (69 ms against 101 ms for adaptive filtering, 0.3 % bigger); with fast it
-/// squeezes less: 13 ms, about 10 % bigger files, the very same pixels.
+/// Lossless either way. With `fast` it squeezes less: about 70 % of the time for files that
+/// are about 5 % bigger, the very same pixels.
 pub fn png_bytes(img: &RgbaImage, fast: bool, buf: &mut Vec<u8>) -> Result<(), String> {
-    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    use image::ImageEncoder;
-    let level = if fast { CompressionType::Fast } else { CompressionType::Default };
-    let enc = PngEncoder::new_with_quality(Cursor::new(buf), level, FilterType::Paeth);
-    if img.pixels().all(|p| p[3] == 255) {
-        // Screenshots are opaque: store RGB, a quarter less to compress.
-        let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-        enc.write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
-    } else {
-        // Pictures with see-through parts (from the editor) keep them.
-        enc.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
-    }
-    .map_err(|e| e.to_string())
+    crate::pngfile::write(img, if fast { 2 } else { 6 }, buf)
 }
 
 /// Every JPEG is made here, without see-through parts. Colour keeps its full resolution (4:4:4)
