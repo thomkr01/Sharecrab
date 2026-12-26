@@ -147,7 +147,7 @@ impl App {
         let focus = cx.focus_handle();
         let mut app = App {
             gone: Default::default(),
-            looked: (0, None),
+            looked: Default::default(),
             thumbs: Thumbs::new(shared.wake.clone()),
             saved_region: s.last_region,
             unwritten: None,
@@ -525,8 +525,10 @@ impl App {
         }
         self.thumbs.poll(shown, cx);
         self.handle_events(cx);
-        if self.looked != (self.items.len(), self.items.first().map(|i| i.id)) {
-            self.look_for_files(cx);
+        match self.looked.new(&self.items) {
+            Some(0) => {}
+            Some(new) => self.look_for_new(new, cx),
+            None => self.look_for_files(cx),
         }
         self.silent_update(cx);
         // The helper thread can change the last region; kept lazily.
@@ -546,16 +548,69 @@ impl App {
         }
     }
 
+    /// Those of one file go, whatever way its path is written: as it was with this size and time, or else
+    /// as it is now.
+    pub(super) fn forget_small(&self, paths: Vec<String>, was: Option<(u64, std::time::SystemTime)>, cx: &mut Context<Self>) {
+        if self.shot.is_none() {
+            let forget = move || paths.iter().fold(true, |all, p| crate::thumbs::forget_kept(p, was) && all);
+            let job = faults::background(cx.background_executor(), Code::Background, forget);
+            cx.spawn(async move |this, cx| {
+                if job.await == Some(false) {
+                    let _ = this.update(cx, |app: &mut App, cx| app.tidy_thumbs(cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// The first `new` items came since the last look: only their files are asked about.
+    fn look_for_new(&mut self, new: usize, cx: &mut Context<Self>) {
+        self.looked.at(&self.items);
+        let paths: Vec<String> = self.items[..new].iter().map(|i| i.path.clone()).collect();
+        let job = faults::background(cx.background_executor(), Code::Background, move || paths.into_iter().map(|p| (Path::new(&p).exists(), p)).collect::<Vec<_>>());
+        cx.spawn(async move |this, cx| {
+            let Some(asked) = job.await else { return };
+            let _ = this.update(cx, |app: &mut App, cx| {
+                for (there, path) in asked {
+                    app.file_seen(path, there, cx);
+                }
+                app.search.stale();
+                app.wake_reader();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// This file is there, or gone.
+    pub(super) fn file_seen(&mut self, path: String, there: bool, cx: &mut Context<Self>) {
+        if self.gone.contains(&path) != there {
+            return;
+        }
+        let gone = std::rc::Rc::make_mut(&mut self.gone);
+        if there {
+            gone.remove(&path);
+            // (It gets its small picture now.)
+            self.thumbs.forget(&path, cx);
+        } else {
+            gone.insert(path);
+        }
+    }
+
     /// Which files are gone. Asked in the background: a question to the disk for each picture in
     /// each frame makes scrolling slow.
     pub(super) fn look_for_files(&mut self, cx: &mut Context<Self>) {
-        self.looked = (self.items.len(), self.items.first().map(|i| i.id));
+        self.looked.at(&self.items);
+        self.looked.running += 1;
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
         let job = faults::background(cx.background_executor(), Code::Background, move || paths.into_iter().filter(|p| !Path::new(p).exists()).collect());
         let index = self.reader.is_some().then(|| self.index.clone());
         cx.spawn(async move |this, cx| {
-            let Some(gone) = job.await else { return };
+            let gone = job.await;
             let _ = this.update(cx, |app: &mut App, cx| {
+                app.looked.running -= 1;
+                app.looked.all = Some(std::time::Instant::now());
+                let Some(gone) = gone else { return };
                 if *app.gone != gone {
                     // Those that are back get their small pictures now.
                     for back in app.gone.difference(&gone) {
@@ -576,5 +631,71 @@ impl App {
             }
         })
         .detach();
+    }
+}
+
+/// What the look for lost files was about.
+#[derive(Default)]
+pub(super) struct Looked {
+    /// How many items there were, and the newest.
+    items: (usize, Option<u64>),
+    /// How many looks at all files go on, and when the last one ended.
+    running: usize,
+    all: Option<std::time::Instant>,
+}
+
+impl Looked {
+    /// After this time a new capture is a reason to look at all files again.
+    const ALL: Duration = Duration::from_secs(600);
+
+    pub(super) fn at(&mut self, items: &[Item]) {
+        self.items = (items.len(), items.first().map(|i| i.id));
+    }
+
+    /// The next look is at all files.
+    pub(super) fn again(&mut self) {
+        self.all = None;
+    }
+
+    pub(super) fn goes_on(&self) -> bool {
+        self.running > 0
+    }
+
+    /// So many items came in front since the last look. None: all files are to be looked at.
+    pub(super) fn new(&self, items: &[Item]) -> Option<usize> {
+        let (count, first) = self.items;
+        if items.len() == count && items.first().map(|i| i.id) == first {
+            return Some(0);
+        }
+        // (One that goes on may not have seen what is new.)
+        let lately = !self.goes_on() && self.all.is_some_and(|t| t.elapsed() < Looked::ALL);
+        let new = items.len().checked_sub(count).filter(|_| lately)?;
+        items.get(new).is_some_and(|i| Some(i.id) == first).then_some(new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_new_files_are_looked_at() {
+        let list = |ids: &[u64]| ids.iter().map(|id| serde_json::from_str(&format!(r#"{{"id":{id},"kind":"File","path":"","unix":0}}"#)).unwrap()).collect::<Vec<Item>>();
+        let mut looked = Looked::default();
+        assert_eq!(looked.new(&list(&[])), Some(0));
+        assert_eq!(looked.new(&list(&[2, 1])), None, "never looked");
+        looked.at(&list(&[2, 1]));
+        looked.all = Some(std::time::Instant::now());
+        assert_eq!(looked.new(&list(&[2, 1])), Some(0));
+        assert_eq!(looked.new(&list(&[4, 3, 2, 1])), Some(2));
+        // One is gone, or the first is another.
+        assert_eq!(looked.new(&list(&[2])), None);
+        assert_eq!(looked.new(&list(&[3, 1])), None);
+        assert_eq!(looked.new(&list(&[4, 3, 1])), None);
+        looked.running = 1;
+        assert_eq!(looked.new(&list(&[3, 2, 1])), None);
+        looked.running = 0;
+        looked.again();
+        assert_eq!(looked.new(&list(&[3, 2, 1])), None);
     }
 }

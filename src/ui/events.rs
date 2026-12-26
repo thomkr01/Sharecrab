@@ -350,14 +350,17 @@ impl App {
                     Place::Borderless => self.open_tool(crate::toolpage::Tool::Borderless),
                     Place::Tools => self.go(Page::Tools),
                 },
-                Event::Shrunk { id, bytes } => {
+                Event::Shrunk { id, bytes, was } => {
                     // (Not when it was edited since.)
                     let is = |i: &Item| i.id == id && std::fs::metadata(&i.path).is_ok_and(|m| m.len() == bytes);
                     if let Some(it) = self.items.iter_mut().find(|i| is(i)) {
                         it.bytes = bytes;
                         history::append(it);
+                        let path = it.path.clone();
+                        self.forget_small(vec![path], Some(was), cx);
+                    } else {
+                        self.tidy_thumbs(cx);
                     }
-                    self.tidy_thumbs(cx);
                 }
                 Event::AutoCapture(on) => {
                     self.auto_capture = on;
@@ -401,6 +404,7 @@ impl App {
             same.iter().for_each(|p| self.thumbs.forget(p, cx));
             self.search.let_go();
             self.tidy_thumbs(cx);
+            self.looked.again();
         }
         self.items.insert(0, item);
     }

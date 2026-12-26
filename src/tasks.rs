@@ -93,8 +93,8 @@ pub enum Event {
     ClipboardPreview(bool, Option<ClipContent>),
     /// Auto capture switched on or off.
     AutoCapture(bool),
-    /// A saved PNG was made smaller in the background.
-    Shrunk { id: u64, bytes: u64 },
+    /// A saved PNG was made smaller in the background. `was`: its size and time before.
+    Shrunk { id: u64, bytes: u64, was: (u64, std::time::SystemTime) },
     /// So many pictures are read for the search, of so many.
     PicturesRead(usize, usize),
     /// Open one of the window's pages (from a hotkey).

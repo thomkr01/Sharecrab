@@ -115,8 +115,7 @@ pub struct App {
     read: (usize, usize),
     /// The files of `items` that are gone, as last looked at (`look_for_files`).
     gone: std::rc::Rc<std::collections::HashSet<String>>,
-    /// What `gone` was looked up for: how many items, and the newest.
-    looked: (usize, Option<u64>),
+    looked: setup::Looked,
     pub(crate) thumbs: Thumbs,
     /// Keys go here while no text box has them.
     focus: FocusHandle,

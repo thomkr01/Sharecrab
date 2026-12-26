@@ -115,6 +115,15 @@ pub fn keep_only(paths: &[String]) {
     crate::keptthumbs::keep_only(&cache_dir(), paths);
 }
 
+/// Delete those of a file that was there with this size and changed time, or else as it is now. False: it is
+/// gone, so nobody knows which they are.
+pub fn forget_kept(path: &str, was: Option<(u64, std::time::SystemTime)>) -> bool {
+    let now = || std::fs::metadata(path).and_then(|m| Ok((m.len(), m.modified()?))).ok();
+    let Some((size, changed)) = was.or_else(now) else { return false };
+    crate::keptthumbs::forget_kept(&cache_dir(), path, size, changed);
+    true
+}
+
 /// Named after the file's path, size and time, so a changed file gets a new small picture.
 fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
     Some(cache_dir().join(name_of(path, &std::fs::metadata(path).ok()?, side)?))
@@ -307,12 +316,13 @@ mod sizes {
         assert_eq!(kept(), 3);
         assert_eq!(super::make(&path, 420).unwrap().get_pixel(9, 9)[2], 0);
         // A file that moves away takes all its small pictures with it, and no others.
-        let (one, meta) = (super::cache_file(&small, 420).unwrap(), std::fs::metadata(&small).unwrap());
+        let one = super::cache_file(&small, 420).unwrap();
         super::make(&small, 420).unwrap();
         super::make(&small, 1280).unwrap();
-        crate::keptthumbs::forget_kept(&super::cache_dir(), &small, meta.len(), meta.modified().unwrap());
+        assert!(super::forget_kept(&small, None));
         assert!(!one.exists() && !super::cache_file(&small, 1280).unwrap().exists() && super::cache_file(&path, 420).unwrap().exists());
         std::fs::remove_file(&p).unwrap();
+        assert!(!super::forget_kept(&path, None));
         super::keep_only(&[path]);
         assert!(kept() == 1 && other.is_file());
         let _ = std::fs::remove_dir_all(super::cache_dir());

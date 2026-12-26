@@ -55,8 +55,8 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
                     let _ = again.send((id, path));
                     continue;
                 };
-                if let Some(bytes) = squeeze_file(&path, || ()) {
-                    shared.send(Event::Shrunk { id, bytes });
+                if let Some((bytes, was)) = squeeze_file(&path, || ()) {
+                    shared.send(Event::Shrunk { id, bytes, was });
                 }
             }
         });
@@ -65,9 +65,9 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
     let _ = tx.send((id, path.to_path_buf()));
 }
 
-/// Returns the new size when the file was made smaller. `checked`: for a test, just before the file
+/// Returns the new size when the file was made smaller, and its size and time before. `checked`: for a test, just before the file
 /// gets its place.
-fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
+fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<(u64, (u64, std::time::SystemTime))> {
     let time = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     let png = std::fs::read(path).ok()?;
     let out = smaller(&png)?;
@@ -86,7 +86,7 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
         let _ = std::fs::remove_file(&tmp);
         return None;
     }
-    Some(out.len() as u64)
+    Some((out.len() as u64, (png.len() as u64, time)))
 }
 
 /// What was left beside a picture when Sharecrab ended while it made it smaller: it still shows what is
@@ -109,7 +109,8 @@ mod tests {
         assert_eq!(image::load_from_memory(&out).unwrap().to_rgba8().as_raw(), img.as_raw());
         let p = std::env::temp_dir().join(format!("sharecrab-sq-{}.png", crate::naming::random_u64()));
         std::fs::write(&p, &png).unwrap();
-        assert_eq!(squeeze_file(&p, || ()), Some(out.len() as u64));
+        let was = (png.len() as u64, std::fs::metadata(&p).unwrap().modified().unwrap());
+        assert_eq!(squeeze_file(&p, || ()), Some((out.len() as u64, was)));
         std::fs::write(&p, b"not a png").unwrap();
         assert_eq!(squeeze_file(&p, || ()), None);
         let _ = std::fs::remove_file(&p);

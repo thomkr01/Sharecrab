@@ -44,16 +44,36 @@ impl App {
             Gone::Entry => self.remove_item(id, cx),
             Gone::Online => self.delete_online(it, cx),
             // The file leaves the list once it's gone, unless its line holds what deletes its upload.
-            Gone::File => in_background_as(cx, Code::Delete, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(it), move |app, it, cx| {
-                drop(used);
-                let Some(it) = it.flatten() else { return };
-                app.search.forget(&app.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&it.path)).map(|i| i.id).collect::<Vec<_>>());
-                if app.items.iter().any(|i| i.id == id && !i.deletable()) {
-                    app.remove_item(id, cx);
-                }
-                app.look_for_files(cx);
-                app.tidy_thumbs(cx);
-            }),
+            Gone::File => in_background_as(
+                cx,
+                Code::Delete,
+                move || {
+                    let was = std::fs::metadata(&it.path).and_then(|m| Ok((m.len(), m.modified()?))).ok();
+                    crate::viewer::recycle(Path::new(&it.path), owner).then_some((it, was))
+                },
+                move |app, done, cx| {
+                    drop(used);
+                    let Some((it, was)) = done.flatten() else { return };
+                    let name = crate::os::files::one_name(Path::new(&it.path));
+                    let (ids, paths): (Vec<u64>, Vec<String>) =
+                        app.items.iter().filter(|i| crate::os::files::one_name(Path::new(&i.path)) == name).map(|i| (i.id, i.path.clone())).unzip();
+                    app.search.forget(&ids);
+                    if app.items.iter().any(|i| i.id == id && !i.deletable()) {
+                        app.remove_item(id, cx);
+                    }
+                    match was.filter(|_| !app.looked.goes_on()) {
+                        Some(was) => {
+                            paths.iter().for_each(|p| app.file_seen(p.clone(), false, cx));
+                            app.forget_small(paths, Some(was), cx);
+                            app.forget_text(ids, cx);
+                        }
+                        None => {
+                            app.look_for_files(cx);
+                            app.tidy_thumbs(cx);
+                        }
+                    }
+                },
+            ),
         }
     }
 
@@ -100,12 +120,19 @@ impl App {
 
     pub(in crate::ui) fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(pos) = self.items.iter().position(|i| i.id == id) {
+            let known = self.looked.new(&self.items) == Some(0);
             let it = self.items.remove(pos);
+            // (Nothing is new by that.)
+            if known {
+                self.looked.at(&self.items);
+            }
             self.thumbs.forget(&it.path, cx);
             self.search.forget(&[id]);
             history::remove(id);
             self.forget_text(vec![id], cx);
-            self.tidy_thumbs(cx);
+            if !self.items.iter().any(|i| i.path == it.path) {
+                self.forget_small(vec![it.path], None, cx);
+            }
         }
     }
 
