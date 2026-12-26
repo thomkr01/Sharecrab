@@ -20,6 +20,15 @@ fn civil(z: i64) -> (i64, u32, u32) {
 /// CREDITS.md must list exactly the libraries of this build, with their licences, or the build stops.
 fn licences() {
     use std::collections::BTreeSet;
+    // What the answer comes from. As long as it is the same as at the last good check, that one holds.
+    let crates = std::fs::read_dir("crates").unwrap().flatten().map(|e| e.path().join("Cargo.toml")).filter(|f| f.exists());
+    let mut from: Vec<_> = ["Cargo.toml", "Cargo.lock", "CREDITS.md", "build.rs"].map(std::path::PathBuf::from).into_iter().chain(crates).collect();
+    from.sort();
+    let from: Vec<u8> = from.iter().flat_map(|f| std::fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))).collect();
+    let checked = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("licences-checked");
+    if std::fs::read(&checked).is_ok_and(|last| last == from) {
+        return;
+    }
     // One list for both systems. The first build gets the other system's libraries for it (they
     // aren't compiled).
     let tree = std::process::Command::new(std::env::var("CARGO").unwrap())
@@ -49,6 +58,7 @@ fn licences() {
         .collect();
     let (new, old): (Vec<_>, Vec<_>) = (used.difference(&listed).collect(), listed.difference(&used).collect());
     assert!(new.is_empty() && old.is_empty(), "CREDITS.md doesn't match the libraries of this build. Not in it: {new:?}. No longer used: {old:?}.");
+    std::fs::write(checked, from).unwrap();
 }
 
 fn main() {
