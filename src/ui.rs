@@ -223,6 +223,8 @@ pub struct App {
     hwnd: isize,
     /// The settings' last region as last saved (the helper thread can change it).
     saved_region: Option<[i32; 4]>,
+    /// The settings changed while the person still drags: written a moment later (`keeping`).
+    unwritten: Option<gpui::Task<()>>,
     upload_test: Option<pages::Tested>,
     /// The ShareX comparison: running or finished.
     #[cfg(windows)]
@@ -473,9 +475,7 @@ impl App {
         if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind, &s.glass_tone) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind, &before.glass_tone) {
             self.themed(&s, cx);
         }
-        if self.shot.is_none() {
-            s.save();
-        }
+        self.keep_settings(cx);
         if s.search_pictures != before.search_pictures && self.shot.is_none() {
             if let Err(e) = self.index.switch(s.search_pictures) {
                 self.toast(text_trouble(s.search_pictures, &e), true);
@@ -619,6 +619,7 @@ impl Render for App {
         begin_view(window);
         self.check_viewer(window, cx);
         self.look_for_installed();
+        self.write_let_go();
         let s = self.shared.settings();
         let glass = self.glass_behind(&s, window);
         let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, 0.0));
@@ -768,6 +769,7 @@ mod settings_list;
 mod places;
 mod setup;
 mod lifecycle;
+mod keeping;
 mod events;
 #[cfg(windows)]
 mod preview_input;

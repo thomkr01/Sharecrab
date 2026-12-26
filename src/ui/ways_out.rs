@@ -143,6 +143,11 @@ fn two_in_a_row_are_both_asked_about() {
 
 /// Runs this in the main window, which no screen shows.
 fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
+    beside_a_window(move |app, _, cx| app.update(cx, test));
+}
+
+/// Runs this with the main window beside it, which no screen shows.
+pub(super) fn beside_a_window(test: impl FnOnce(&gpui::Entity<App>, gpui::AnyWindowHandle, &mut Cx) + 'static) {
     type Went = Option<std::thread::Result<()>>;
     let went: std::rc::Rc<std::cell::RefCell<Went>> = Default::default();
     let tell = went.clone();
@@ -154,7 +159,7 @@ fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
         let made = cx.open_window(gpui::WindowOptions::default(), |window, cx| cx.new(|cx| App::new(hwnd_of(window), cx, shared, rx, None)));
         cx.spawn(async move |cx| {
             let made = made.await.unwrap();
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| made.update(cx, |app, _, cx| test(app, cx)).unwrap()));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cx.update(|cx| test(&made.entity(cx).unwrap(), made.into(), cx))));
             *tell.borrow_mut() = Some(done);
             cx.update(|cx| cx.quit());
         })

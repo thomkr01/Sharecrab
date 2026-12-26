@@ -150,6 +150,7 @@ impl App {
             looked: (0, None),
             thumbs: Thumbs::new(shared.wake.clone()),
             saved_region: s.last_region,
+            unwritten: None,
             shared,
             rx: tasks::Events::new(rx),
             items: Items(items, 0),

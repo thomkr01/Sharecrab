@@ -97,6 +97,7 @@ mod folders;
 mod frames;
 mod frozen;
 mod gamecap;
+mod held;
 mod geo;
 mod glass;
 mod gifrec;

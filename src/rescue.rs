@@ -122,6 +122,18 @@ fn now(code: Code) -> ! {
 /// window does it any more. `host`: it's the hotkeys' thread that broke off.
 fn finish(host: bool) {
     let Some(shared) = tasks::shared() else { return };
+    // Changed by a drag that hasn't ended. (Not waited for without an end: the thread that broke off can hold them.)
+    let settings = (0..50).find_map(|_| {
+        let there = shared.settings.try_lock().map(|s| s.clone()).ok();
+        if there.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        there
+    });
+    match settings {
+        Some(settings) => settings.save(),
+        None => crate::applog::line("The settings couldn't be saved: they were in use when Sharecrab stopped."),
+    }
     let (tx, rx) = mpsc::channel();
     if let Ok(mut to) = shared.tx.lock() {
         *to = tx;

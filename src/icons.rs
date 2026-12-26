@@ -2240,7 +2240,7 @@ pub struct Touch {
 
 #[derive(Default)]
 struct PadState {
-    held: Cell<Option<MouseButton>>,
+    held: crate::held::Held,
     over: Cell<bool>,
 }
 
@@ -2426,9 +2426,14 @@ impl Num {
                 _ => return,
             };
             if !e.keystroke.modifiers.modified() {
+                crate::held::key(e.is_held);
                 (n.set)(n.tidy(n.v + by), w, cx);
                 cx.stop_propagation();
             }
+        })
+        .on_key_up(|_, w, _| {
+            crate::held::key(false);
+            w.refresh();
         })
     }
     /// Only the slider.

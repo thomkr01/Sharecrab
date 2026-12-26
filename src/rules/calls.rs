@@ -180,6 +180,7 @@ const RULES: &[Rule] = &[
             ("frozen/view.rs", 1, "the drawing tool used last"),
             ("main.rs", 1, "takes what was kept to be said at the start"),
             ("replay/films.rs", 2, "replay is switched on or off by the person, or by itself for good"),
+            ("rescue.rs", 1, "a copy for the file, from a thread that must not wait"),
             ("sharex_import/keep.rs", 1, "the import, when the person has asked for it"),
             ("sys/linux/native.rs", 3, "the area taken last, where the toolbar is, and the file type of the video editor"),
             ("sys/windows/native.rs", 4, "the area taken last, where the toolbar is, the file type of the video editor, and the keys over administrator programs"),

@@ -345,7 +345,7 @@ fn keys_that_are_held_count_once() {
 /// Where a key can do it again and again while it is held: the file, how many functions, and why.
 const KEYS_REPEAT: &[(&str, usize, &str)] = &[
     ("src/editor.rs", 1, "ends the text that is typed, once; `take_key` asks for the others"),
-    ("src/icons.rs", 5, "the keys of a text box and a number, Tab, and what keeps Enter for a button, which acts when it comes up"),
+    ("src/icons.rs", 4, "the keys of a text box, Tab, and what keeps Enter for a button, which acts when it comes up"),
     ("src/sys/linux/rulerbar.rs", 1, "moves, turns and makes the ruler longer"),
     ("src/sys/linux/screentest.rs", 1, "goes on to the next picture of the monitor test"),
     ("src/sys/linux/menu.rs", 1, "Esc closes the menu, once"),

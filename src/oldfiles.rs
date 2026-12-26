@@ -236,16 +236,17 @@ fn unknown_fields_change_nothing_else() {
 /// The folder that stands for the person's own, in a test run that has one.
 const OWN: &str = "SHARECRAB_OLD_FILES";
 
-/// Run `test` again, as a program of its own whose settings and history are in a folder of the test.
+/// Run `test` (its whole name, with its modules) again, as a program of its own whose settings and history are in a
+/// folder of the test.
 /// Some(that folder) in that program; None here, after it has passed.
-fn in_a_folder_of_its_own(test: &str) -> Option<PathBuf> {
+pub fn in_a_folder_of_its_own(test: &str) -> Option<PathBuf> {
     if let Some(folder) = std::env::var_os(OWN) {
         return Some(folder.into());
     }
     let folder = std::env::temp_dir().join(format!("sharecrab-old-files-{:x}", crate::naming::random_u64()));
     std::fs::create_dir_all(folder.join("Documents")).unwrap();
     let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-    again.args([&format!("oldfiles::{test}"), "--exact", "--include-ignored", "--nocapture"]);
+    again.args([test, "--exact", "--include-ignored", "--nocapture"]);
     // (The temporary folder too: an older Sharecrab's settings in it would be taken over.)
     again.env(OWN, &folder);
     for name in ["HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR"] {
@@ -273,7 +274,7 @@ fn own_data(folder: &Path) -> PathBuf {
 /// An update: the files of an older version are in place, and this one starts, saves and starts again.
 #[test]
 fn an_update_keeps_what_older_versions_saved() {
-    let Some(folder) = in_a_folder_of_its_own("an_update_keeps_what_older_versions_saved") else { return };
+    let Some(folder) = in_a_folder_of_its_own("oldfiles::an_update_keeps_what_older_versions_saved") else { return };
     let data = own_data(&folder);
     for version in versions() {
         let (settings, history) = (file(&version, "settings.json").unwrap(), file(&version, "history.jsonl").unwrap());
@@ -337,7 +338,7 @@ fn an_update_keeps_what_older_versions_saved() {
 #[ignore = "writes tests/old/<SHARECRAB_SAMPLE>"]
 fn write_a_sample() {
     let Ok(version) = std::env::var("SHARECRAB_SAMPLE") else { return };
-    let Some(folder) = in_a_folder_of_its_own("write_a_sample") else { return };
+    let Some(folder) = in_a_folder_of_its_own("oldfiles::write_a_sample") else { return };
     own_data(&folder);
     let newest = versions().pop().unwrap();
 
