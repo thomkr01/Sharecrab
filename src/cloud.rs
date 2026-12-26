@@ -70,10 +70,14 @@ fn random(n: usize) -> String {
 
 /// A request's answer: status and text, whatever the status.
 pub fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String), String> {
+    let (status, text) = whole_answer(r)?;
+    Ok((status, text.unwrap_or_default()))
+}
+
+/// The same, and why its text broke off.
+fn whole_answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Result<String, String>), String> {
     let mut r = r.map_err(|e| e.to_string())?;
-    let status = r.status().as_u16();
-    let text = r.body_mut().read_to_string().unwrap_or_default();
-    Ok((status, text))
+    Ok((r.status().as_u16(), r.body_mut().read_to_string().map_err(|e| e.to_string())))
 }
 
 fn json(text: &str) -> serde_json::Value {
@@ -407,6 +411,99 @@ pub fn dropbox_delete(auth: &str, id: &str) -> Result<(u16, String), String> {
     answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", auth).header("Content-Type", "application/json").send(body))
 }
 
+/// The seconds before each new try when a piece was cut off. They begin again once more of the file is there.
+const WAITS: &[u64] = &[1, 2, 4, 8, 15];
+
+/// How much of a file an upload address has.
+enum Has {
+    Until(u64),
+    /// All of it, with the service's answer about the finished file.
+    All(serde_json::Value),
+    /// It knows nothing of the upload any more.
+    Nothing,
+}
+
+type Asks = fn(&str, &Outgoing) -> Result<Has, String>;
+
+/// Send a file in pieces to an address that remembers what it has. When a piece is cut off or the service is
+/// busy, `has` asks for the place to go on from. (Never for an upload that begins anew: that could make two files.)
+fn in_pieces(file: &Outgoing, to: &str, piece: u64, waits: &[u64], has: Asks) -> Result<serde_json::Value, String> {
+    let (mut from, mut most, mut tries) = (0u64, 0u64, 0usize);
+    loop {
+        let end = from.saturating_add(piece).min(file.long);
+        let mut put = agent().put(to).config().http_status_as_error(false).build();
+        if from > 0 || end < file.long {
+            put = put.header("Content-Range", format!("bytes {from}-{}/{}", end.saturating_sub(1), file.long));
+        }
+        let mut longer = 0;
+        let why = match send(put, end - from, file.part(from, end)?) {
+            Err(e) => e.to_string(),
+            Ok(r) => {
+                longer = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok()).unwrap_or(0).min(60);
+                match whole_answer(Ok(r))? {
+                    // (Only a middle piece is "accepted".)
+                    (200 | 201, Ok(text)) if end == file.long => return Ok(json(&text)),
+                    (200..300, _) if end < file.long => {
+                        from = end;
+                        if end > most {
+                            (most, tries) = (end, 0);
+                        }
+                        continue;
+                    }
+                    // Busy, a part that it has already, or not all of it yet.
+                    (status @ (202 | 308 | 408 | 416 | 429 | 500..), Ok(text)) => ok(status.max(300), &text, "uploading").err().unwrap_or_default(),
+                    (status, Ok(text)) => return ok(status, &text, "uploading"),
+                    // (It can be there already.)
+                    (_, Err(e)) => e,
+                }
+            }
+        };
+        from = loop {
+            if let Some(over) = file.way.over() {
+                return Err(over);
+            }
+            let Some(wait) = waits.get(tries) else { return Err(why) };
+            tries += 1;
+            file.way.pause(std::time::Duration::from_secs(longer.max(*wait)));
+            match has(to, file) {
+                Ok(Has::All(v)) => return Ok(v),
+                Ok(Has::Until(at)) if at < file.long => break at,
+                Ok(Has::Nothing) if end == file.long => return Err(format!("{why}. The file may be there all the same: look there before you upload it again")),
+                Ok(Has::Nothing) => return Err(why),
+                Ok(Has::Until(_)) | Err(_) => {}
+            }
+        };
+        if from > most {
+            (most, tries) = (from, 0);
+        }
+    }
+}
+
+fn onedrive_has(to: &str, _: &Outgoing) -> Result<Has, String> {
+    match get(agent(), to, &[]) {
+        Err(ureq::Error::StatusCode(404 | 410)) => Ok(Has::Nothing),
+        other => {
+            let (_, text) = answer(other)?;
+            let missing = json(&text);
+            let starts = missing.get("nextExpectedRanges").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|r| r.as_str()?.split('-').next()?.parse().ok());
+            starts.min().map(Has::Until).ok_or_else(|| "OneDrive didn't say what it has".into())
+        }
+    }
+}
+
+fn google_has(to: &str, file: &Outgoing) -> Result<Has, String> {
+    let ask = agent().put(to).config().http_status_as_error(false).build().header("Content-Range", format!("bytes */{}", file.long));
+    let r = ask.send_empty().map_err(|e| e.to_string())?;
+    let until = r.headers().get("range").and_then(|v| v.to_str().ok()?.rsplit('-').next()?.parse::<u64>().ok());
+    match whole_answer(Ok(r))? {
+        (200 | 201, text) => Ok(Has::All(json(&text?))),
+        // (Without the header it has nothing yet.)
+        (308, _) => Ok(Has::Until(until.map_or(0, |last| last.saturating_add(1)))),
+        (404 | 410, _) => Ok(Has::Nothing),
+        (status, _) => Err(format!("Google Drive answered {status}")),
+    }
+}
+
 pub fn onedrive(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
     let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
     let id = if file.long <= 4 * 1024 * 1024 {
@@ -419,14 +516,7 @@ pub fn onedrive(auth: &str, file: &Outgoing) -> Result<(String, String), String>
         let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
         let (st, text) = answer(post(&url).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
         let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
-        let piece = 32 * 320 * 1024;
-        let mut last = serde_json::Value::Null;
-        for from in (0..file.long).step_by(piece) {
-            let end = (from + piece as u64).min(file.long);
-            let range = format!("bytes {from}-{}/{}", end - 1, file.long);
-            let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), end - from, file.part(from, end)?))?;
-            last = ok(st, &text, "uploading")?;
-        }
+        let last = in_pieces(file, &to, 32 * 320 * 1024, WAITS, onedrive_has)?;
         field(&last, &["id"])
     }
     .ok_or("OneDrive didn't say where the file went")?;
@@ -449,8 +539,7 @@ pub fn google_drive(auth: &str, file: &Outgoing) -> Result<(String, String), Str
     };
     ok(st, &text, "starting the upload")?;
     let place = place.ok_or("Google Drive gave no upload address")?;
-    let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), file.long, file.all()?))?;
-    let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
+    let id = field(&in_pieces(file, &place, file.long, WAITS, google_has)?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
     let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
     let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
     ok(st, &text, "sharing the file")?;
@@ -473,6 +562,7 @@ fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::outgoing::Way;
 
     /// A server on this computer: an answer for each request, and what it was asked.
     pub fn answers(list: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -643,6 +733,70 @@ pub mod tests {
             assert_eq!(answer(way(&at)).unwrap(), (200, "fine".into()));
             crate::upload::tests::whole(&asked.join().unwrap());
         }
+    }
+
+    fn says(status: u16, header: &str, text: &str) -> String {
+        format!("HTTP/1.1 {status} X\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+    }
+
+    /// Send 250 bytes in pieces to a server with these answers ("" cuts the connection): what came of it, and for each
+    /// request its kind, its range and how many bytes of the file came.
+    fn pieces_to(piece: u64, waits: &[u64], has: Asks, answered: &[String]) -> (Result<serde_json::Value, String>, Vec<String>) {
+        let bytes: Vec<u8> = (0..250).map(|i| b'a' + (i % 23) as u8).collect();
+        crate::outgoing::tests::with_file(&bytes, |path| {
+            let (at, asked) = answers(answered.to_vec());
+            let sent = in_pieces(&Outgoing::open(path, &Way::new()).unwrap(), &at, piece, waits, has);
+            let short = |request: &String| {
+                let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                let range = head.lines().find_map(|l| l.strip_prefix("content-range: bytes ")).unwrap_or("all");
+                let from = range.split('-').next().unwrap().parse().unwrap_or(0);
+                assert!(bytes[from..].starts_with(body.as_bytes()), "other bytes than those of {range}");
+                format!("{} {range} {}", &head[..3], body.len())
+            };
+            (sent, asked.join().unwrap().iter().map(short).collect())
+        })
+    }
+
+    #[test]
+    fn a_piece_that_is_cut_off_is_sent_again() {
+        let (next, busy) = (|from: &str| says(200, "", &format!(r#"{{"nextExpectedRanges":["{from}"]}}"#)), says(503, "Retry-After: 0\r\n", "busy"));
+        let taken = says(202, "", "{}");
+        let done = says(201, "", r#"{"id":"x1"}"#);
+        let cut = String::new;
+        let list = [taken.clone(), cut(), next("100-249"), busy.clone(), cut(), next("100-"), taken.clone(), done.clone()];
+        let (sent, asked) = pieces_to(100, &[0, 0, 0], onedrive_has, &list);
+        assert_eq!(sent.unwrap()["id"], "x1");
+        assert_eq!(asked, ["put 0-99/250 100", "put 100-199/250 100", "get all 0", "put 100-199/250 100", "get all 0", "get all 0", "put 100-199/250 100", "put 200-249/250 50"]);
+        // A service that forgets a piece each time isn't asked for ever.
+        let forgets = [taken.clone(), busy.clone(), next("0-")];
+        let (sent, asked) = pieces_to(100, &[0, 0], onedrive_has, &[&forgets[..], &forgets[..], &forgets[..2]].concat());
+        assert!(sent.unwrap_err().contains("503") && asked.len() == 8);
+        // Google gets it in one go, and says itself how far it came.
+        let (sent, asked) = pieces_to(250, &[0], google_has, &[cut(), says(308, "Range: bytes=0-99\r\n", ""), done.clone()]);
+        assert_eq!(sent.unwrap()["id"], "x1");
+        assert_eq!(asked, ["put all 250", "put */250 0", "put 100-249/250 150"]);
+        // It had nothing yet, and then everything: only its answer was lost.
+        let (sent, asked) = pieces_to(250, &[0, 0], google_has, &[busy.clone(), says(308, "", ""), done[..done.len() - 5].to_string(), done.clone()]);
+        assert_eq!(sent.unwrap()["id"], "x1");
+        assert_eq!(asked, ["put all 250", "put */250 0", "put all 250", "put */250 0"]);
+    }
+
+    #[test]
+    fn an_upload_that_cannot_go_on_ends() {
+        let next = says(200, "", r#"{"nextExpectedRanges":["0-"]}"#);
+        let busy = says(503, "", "busy");
+        // Busy for good, refused, forgotten on the way, and forgotten after the last piece.
+        let (sent, asked) = pieces_to(100, &[0, 0], onedrive_has, &[busy.clone(), next.clone(), busy.clone(), next.clone(), busy.clone()]);
+        assert!(sent.unwrap_err().contains("503 busy") && asked.len() == 5);
+        let (sent, asked) = pieces_to(100, &[0, 0], onedrive_has, &[says(403, "", "no")]);
+        assert!(sent.unwrap_err().contains("403 no") && asked.len() == 1);
+        let (sent, _) = pieces_to(100, &[0, 0], onedrive_has, &[busy.clone(), says(404, "", "")]);
+        assert!(!sent.unwrap_err().contains("may be there"));
+        let (sent, _) = pieces_to(250, &[0, 0], onedrive_has, &[String::new(), says(404, "", "")]);
+        assert!(sent.unwrap_err().contains("may be there all the same"));
+        // Stopped: nothing is sent again.
+        let sent = crate::outgoing::tests::with_file(b"12345", |path| in_pieces(&Outgoing::open(path, &crate::outgoing::tests::stopped()).unwrap(), "http://127.0.0.1:9/", 5, &[60], google_has));
+        assert_eq!(sent.unwrap_err(), "stopped");
     }
 
     #[test]
