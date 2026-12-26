@@ -76,6 +76,7 @@ impl App {
                     }
                 }
                 Event::Status(m) => self.toast(m, false),
+                Event::Uploading(what, way) => self.toasts.push(Toast { way: Some(way), ..Toast::new(what, false) }),
                 Event::PicturesRead(n, all) => {
                     self.read = (n, all);
                     self.search.stale();

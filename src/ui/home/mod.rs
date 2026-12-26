@@ -30,24 +30,31 @@ pub(super) struct Seen {
     menu: Option<u64>,
 }
 
+/// The messages beside an upload are all as wide as this, so nothing moves while it counts.
+const UPLOADS_W: f32 = 440.0;
+/// The place for "99 %".
+const FAR_W: f32 = 36.0;
+
 type Lines = fn(&mut App, &mut Context<App>) -> Vec<Mi>;
 
 impl App {
     // ------------------------------------------------------------- messages in the corner
 
-    pub(super) fn toasts_view(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn toasts_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let uploads = self.toasts.iter().any(|t| t.way.is_some() && t.says().is_some());
         div()
             .absolute()
             .right(px(14.0))
             .bottom(px(20.0))
             .flex()
             .flex_col()
-            .items_start()
+            .when(uploads, |d| d.w(px(UPLOADS_W)))
             .gap(px(SPACE_XL))
-            .children(self.toasts.iter().map(|t| {
-                div()
-                    .max_w(px(404.0))
+            .children(self.toasts.iter().enumerate().filter_map(|(n, t)| {
+                let (says, far) = t.says()?;
+                let toast = div()
+                    .when(!uploads, |d| d.max_w(px(404.0)))
                     .px(px(SPACE_XL))
                     .py(px(SPACE_M))
                     .rounded(px(ROUND))
@@ -55,7 +62,16 @@ impl App {
                     .border_color(p.sep)
                     .bg(if t.error { TOAST_ERROR } else if self.on_glass { p.window } else { p.tile_hover })
                     .text_color(if t.error { Color32::WHITE } else { p.text })
-                    .child(t.text.clone())
+                    .child(div().flex_1().min_w_0().child(says));
+                // (One that stays as long as its upload runs is in the way at times.)
+                let close = t.way.clone().map(|way| {
+                    let close = App::on(cx, move |app, _, _| app.toasts.retain(|t| !t.is_about(&way)));
+                    crate::ui::pages::cross(format!("close-upload-{n}"), "Hide this message. The upload goes on.".into(), close)
+                });
+                Some(match close {
+                    Some(close) => toast.occlude().flex().items_center().gap(px(SPACE_M)).child(div().flex_none().w(px(FAR_W)).text_right().child(far)).child(close),
+                    None => toast,
+                })
             }))
             .into_any_element()
     }
@@ -72,6 +88,32 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(folder_words(r"C:\Sharecrab\Screenshots\a.png"), " › Sharecrab");
         assert_eq!(folder_words("a.png"), "folder");
+    }
+
+    /// The message of an upload stays until it ends, tells how far it is, and others don't push it out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn messages_of_uploads_stay() {
+        use crate::outgoing::{Turn, Way};
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            app.toasts.clear();
+            let ways: Vec<_> = (0..4).map(|_| Way::new()).collect();
+            let line: Vec<_> = ways.iter().map(Turn::queue).collect();
+            for way in &ways {
+                app.toasts.push(Toast { way: Some(way.clone()), at: Instant::now() - Duration::from_secs(60), ..Toast::new("Uploading\u{2026}", false) });
+            }
+            assert!(line[0].wait());
+            (0..6).for_each(|n| app.toast(n.to_string(), false));
+            app.tick(cx);
+            let says: Vec<_> = app.toasts.iter().filter_map(Toast::says).map(|(text, _)| text).collect();
+            assert_eq!(says, ["Uploading\u{2026}\n1 more waiting", "2", "3", "4", "5"]);
+            let waits = app.toasts.len();
+            app.toasts.retain(|t| !t.is_about(&ways[1]));
+            assert!(app.toasts.len() == waits - 1 && !ways[1].ended(), "only the message goes");
+            drop(line);
+            app.tick(cx);
+            assert_eq!(app.toasts.len(), 4);
+        });
     }
 
     #[test]

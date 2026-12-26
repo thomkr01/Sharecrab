@@ -21,8 +21,8 @@ pub(super) fn tile(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-/// The cross on a kept thing's tile, which deletes it.
-pub(super) fn cross(id: String, name: &str, delete: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+/// The cross on something that goes away with it: a kept thing's tile, a message.
+pub(in crate::ui) fn cross(id: String, tip: String, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
     let p = pal();
     div()
         .id(SharedString::from(id))
@@ -30,11 +30,11 @@ pub(super) fn cross(id: String, name: &str, delete: impl Fn(&mut Window, &mut Cx
         .px(px(3.0))
         .rounded(px(ROUND_SMALL))
         .hover(move |d| d.bg(p.button_hover))
-        .tip(format!("Delete \u{201C}{name}\u{201D}"))
+        .tip(tip)
         .child(icon("\u{E711}", 11.0, p.weak))
         .on_click(move |_, w, cx| {
             cx.stop_propagation();
-            delete(w, cx);
+            act(w, cx);
         })
 }
 
@@ -158,7 +158,7 @@ pub(super) fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<
                 app.toast(format!("\u{201C}{name}\u{201D} is deleted from your custom themes."), false);
             }
         });
-        let cross = cross(format!("delete-theme-{n}"), &name, delete);
+        let cross = cross(format!("delete-theme-{n}"), format!("Delete \u{201C}{name}\u{201D}"), delete);
         reach(tile(themes().len() + 1 + n, on).w(px(176.0)).child(mark).child(div().flex_1().min_w_0().truncate().child(name)).child(cross)).on_click(move |_, w, cx| choose(w, cx))
     });
     col()

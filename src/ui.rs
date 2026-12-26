@@ -64,9 +64,29 @@ struct Toast {
     text: String,
     error: bool,
     at: Instant,
+    /// The upload that it's about: it stays as long as that runs, and says how far it is.
+    way: Option<Arc<crate::outgoing::Way>>,
 }
 
 impl Toast {
+    fn new(text: impl Into<String>, error: bool) -> Toast {
+        Toast { text: text.into(), error, at: Instant::now(), way: None }
+    }
+
+    /// Its words, and how far its upload is. Uploads that wait show nothing of their own: the first one that runs
+    /// tells how many there are.
+    fn says(&self) -> Option<(String, String)> {
+        self.way.as_ref().map_or_else(|| Some((self.text.clone(), String::new())), |way| way.says(&self.text))
+    }
+
+    fn is_about(&self, way: &Arc<crate::outgoing::Way>) -> bool {
+        self.way.as_ref().is_some_and(|w| Arc::ptr_eq(w, way))
+    }
+
+    fn is_over(&self) -> bool {
+        self.way.as_ref().map_or_else(|| self.at.elapsed() >= self.lasts(), |way| way.ended())
+    }
+
     /// Errors stay longer.
     fn lasts(&self) -> Duration {
         Duration::from_secs(if self.error { 8 } else { 4 })
@@ -584,15 +604,17 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
-        self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
-        if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+        self.toasts.push(Toast::new(text, error));
+        // (Those of uploads go by themselves.)
+        let mut others = (0..self.toasts.len()).filter(|i| self.toasts[*i].way.is_none());
+        if let (Some(oldest), 4..) = (others.next(), others.count()) {
+            self.toasts.remove(oldest);
         }
     }
 
     /// Messages that were there long enough go, and the windows are drawn again shortly for what still changes.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        self.toasts.retain(|t| t.at.elapsed() < t.lasts());
+        self.toasts.retain(|t| !t.is_over());
         if (!self.toasts.is_empty() || self.recording || self.moving.is_some()) && !self.ticking {
             self.ticking = true;
             cx.spawn(async move |this, cx| {

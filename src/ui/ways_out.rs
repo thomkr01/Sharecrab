@@ -142,7 +142,7 @@ fn two_in_a_row_are_both_asked_about() {
 }
 
 /// Runs this in the main window, which no screen shows.
-fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
+pub fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
     beside_a_window(move |app, _, cx| app.update(cx, test));
 }
 

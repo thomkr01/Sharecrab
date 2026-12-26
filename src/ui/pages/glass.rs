@@ -267,7 +267,7 @@ impl App {
                     }
                 });
                 let picture = self.glass_samples.show(&format!("kept-{n}"), &g, &own, SMALL_SIZE, window);
-                let under = row().w(px(SMALL_SIZE.0)).child(small(name.clone()).flex_1().min_w_0().truncate()).child(cross(format!("delete-glass-{n}"), &name, delete));
+                let under = row().w(px(SMALL_SIZE.0)).child(small(name.clone()).flex_1().min_w_0().truncate()).child(cross(format!("delete-glass-{n}"), format!("Delete \u{201C}{name}\u{201D}"), delete));
                 Some(reach(tall(format!("glass-kept-{n}"), chosen == OWN && file_name(&open) == name).child(picture).child(under)).on_click(move |_, w, cx| set(w, cx)))
             })
             .collect();

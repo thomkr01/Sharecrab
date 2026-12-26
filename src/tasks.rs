@@ -78,6 +78,8 @@ pub enum Event {
     UpdateStatus(String),
     /// The same, when there's nothing to update to: one that waited was taken back.
     NoUpdate(String),
+    /// An upload began or waits for its turn: what it is, and how far.
+    Uploading(String, Arc<Way>),
     /// The after-upload window: the file and its link.
     AfterUpload(Box<(Item, String)>),
     /// Ask before uploading this file (and whether to delete it after).
@@ -1158,7 +1160,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     let turn = Turn::queue(&way);
     spawn_as(Code::Upload, move || {
         let s = shared.settings();
-        shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
+        shared.send(Event::Uploading(format!("Uploading {} to {}…", item.file_name(), s.service.short()), way.clone()));
         let file = match Outgoing::open(Path::new(&item.path), &way) {
             Ok(file) => file,
             Err(e) => return faults::report(Code::Upload, e),

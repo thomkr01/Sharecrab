@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+/// An upload that takes no longer shows no percentage.
+const QUICK: Duration = Duration::from_secs(1);
+
 /// How often "Stop all uploads" was used: each upload notes the number when it starts.
 static STOPS: AtomicU64 = AtomicU64::new(0);
 
@@ -17,16 +20,27 @@ pub fn stop_all() {
     STOPS.fetch_add(1, SeqCst);
 }
 
-/// One upload from the click to its end: whether it goes on.
+/// One upload from the click to its end: whether it goes on, and how far it is.
 pub struct Way {
     stops: u64,
+    sent: AtomicU64,
+    of: AtomicU64,
     /// Its file can't be read any more.
     broke: std::sync::OnceLock<String>,
+    state: Mutex<State>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Waits,
+    /// Its place in the line, and since when.
+    Runs(u64, Instant),
+    Ended,
 }
 
 impl Way {
     pub fn new() -> Arc<Way> {
-        Arc::new(Way { stops: STOPS.load(SeqCst), broke: Default::default() })
+        Arc::new(Way { stops: STOPS.load(SeqCst), sent: AtomicU64::new(0), of: AtomicU64::new(0), broke: Default::default(), state: Mutex::new(State::Waits) })
     }
 
     pub fn stopped(&self) -> bool {
@@ -36,6 +50,32 @@ impl Way {
     /// Why there is no use in going on.
     pub fn over(&self) -> Option<String> {
         if self.stopped() { Some("stopped".into()) } else { self.broke.get().cloned() }
+    }
+
+    fn state(&self) -> State {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, state: State) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+
+    /// The server has answered, or nobody waits for that any more.
+    pub fn ended(&self) -> bool {
+        self.stopped() || self.state() == State::Ended
+    }
+
+    /// The text, with how many wait for the first of those that run, and how far it is. None: it waits itself.
+    pub fn says(&self, text: &str) -> Option<(String, String)> {
+        let State::Runs(id, since) = self.state() else { return None };
+        // (Not 100: the server hasn't answered.)
+        let percent = (self.sent.load(SeqCst) * 100 / self.of.load(SeqCst).max(1)).min(99);
+        // (A small file is up before anybody can read a number.)
+        let far = if since.elapsed() > QUICK { format!("{percent}\u{A0}%") } else { String::new() };
+        let line = line();
+        let waiting = line.len().saturating_sub(MOST);
+        let more = if waiting > 0 && line.first() == Some(&id) { format!("\n{waiting} more waiting") } else { String::new() };
+        Some((format!("{text}{more}"), far))
     }
 
     /// Wait so long, or until it is stopped.
@@ -85,12 +125,14 @@ impl Turn {
         while !way.stopped() && !self.has_come() && !HURRY.load(SeqCst) {
             way.pause(Duration::from_millis(100));
         }
+        way.set(State::Runs(self.0, Instant::now()));
         !way.stopped()
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        self.1.set(State::Ended);
         line().retain(|id| *id != self.0);
     }
 }
@@ -115,6 +157,7 @@ impl Outgoing {
     /// Once it goes: another program can have written into it while it waited.
     pub fn as_it_is_now(self) -> Result<Outgoing, String> {
         let about = self.file.metadata().map_err(|e| e.to_string())?;
+        self.way.of.store(about.len(), SeqCst);
         Ok(Outgoing { long: about.len(), changed: about.modified().ok(), ..self })
     }
 
@@ -166,6 +209,7 @@ impl Read for Part {
         };
         let read = read.map_err(|why| Error::other(self.way.broke.get_or_init(|| why).clone()))?;
         self.at += read as u64;
+        self.way.sent.store(self.at, SeqCst);
         Ok(read)
     }
 }
@@ -232,18 +276,28 @@ pub mod tests {
         });
     }
 
-    /// Three run, and the others follow in order.
+    /// Three run, the others follow in order, and the first that runs says how many wait.
     #[test]
     fn uploads_take_turns() {
         let mut ways: Vec<_> = (0..5).map(|_| Way::new()).collect();
         ways[4] = stopped();
         let mut turns: Vec<_> = ways.iter().map(Turn::queue).collect();
         assert_eq!(turns.iter().map(Turn::has_come).collect::<Vec<_>>(), [true, true, true, false, false]);
+        assert_eq!(ways[0].says("Up\u{2026}"), None);
         assert!(turns[..3].iter().all(Turn::wait) && !turns[4].wait());
+        let says = |way: &Way| way.says("Up\u{2026}").unwrap();
+        assert_eq!(says(&ways[1]), ("Up\u{2026}".into(), String::new()));
+        let State::Runs(id, since) = ways[0].state() else { panic!("it doesn't run") };
+        ways[0].set(State::Runs(id, since - 2 * QUICK));
+        ways[0].of.store(200, SeqCst);
+        ways[0].sent.store(87, SeqCst);
+        assert_eq!(says(&ways[0]), ("Up\u{2026}\n2 more waiting".into(), "43\u{A0}%".into()));
+        assert_eq!(says(&ways[1]).0, "Up\u{2026}");
+        assert_eq!(ways[3].says("Up\u{2026}"), None);
         // One that breaks off gives its place away too.
         turns.remove(1);
-        assert!(turns[2].wait());
+        assert!(ways[1].ended() && turns[2].wait() && !ways[3].ended() && ways[4].ended());
         turns.clear();
-        assert!(line().is_empty());
+        assert!(ways.iter().all(|w| w.ended()) && line().is_empty());
     }
 }
