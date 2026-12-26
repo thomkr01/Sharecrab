@@ -11,7 +11,7 @@ use crate::thumbqueue::{Key, Queue};
 use crate::videothumb::{self, Facts};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar};
 
 pub enum Thumb {
@@ -71,8 +71,10 @@ impl Waiting {
 const MAX_SIDE: u32 = SIZES[0];
 /// Pictures kept on the graphics card, counted in pixels (as many as 400 of the usual size).
 const MAX_PIXELS: usize = 400 * 420 * 315;
-/// Most small pictures kept on disk; the oldest go first.
-const MAX_ON_DISK: usize = 3000;
+/// The most bytes that the small pictures take on the disk; the oldest go first.
+const MOST_ON_DISK: u64 = 256 << 20;
+/// After so many new ones it's looked at again.
+const LOOK_AFTER: u64 = 8 << 20;
 
 /// The small picture for a file: from the disk cache when it's there and the file hasn't
 /// changed since, otherwise made from the file and stored.
@@ -175,29 +177,13 @@ fn store(file: &std::path::Path, t: &image::RgbaImage) -> Result<(), String> {
     let tmp = file.with_extension("tmp");
     std::fs::write(&tmp, &buf).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
-    prune(&dir);
+    // (Looked at with the first one, and then now and then.)
+    static WRITTEN: AtomicU64 = AtomicU64::new(LOOK_AFTER);
+    if WRITTEN.fetch_add(buf.len() as u64, Relaxed) >= LOOK_AFTER {
+        WRITTEN.store(0, Relaxed);
+        crate::keptthumbs::make_room(&dir, MOST_ON_DISK);
+    }
     Ok(())
-}
-
-/// Keep the cache from growing without end: drop the oldest beyond MAX_ON_DISK.
-fn prune(dir: &std::path::Path) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static WRITES: AtomicUsize = AtomicUsize::new(0);
-    if WRITES.fetch_add(1, Ordering::Relaxed) % 100 != 0 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
-        .flatten()
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    if files.len() <= MAX_ON_DISK {
-        return;
-    }
-    files.sort();
-    for (_, p) in files.iter().take(files.len() - MAX_ON_DISK) {
-        let _ = std::fs::remove_file(p);
-    }
 }
 
 fn pixels(p: &Pic) -> usize {
