@@ -3,6 +3,7 @@
 //! a recording that broke off: the next start finishes its file and puts it into the gallery.
 
 use crate::faults::{self, Code};
+use crate::locks::Mutex;
 use crate::{gifrec, matroska, mp4file, mp4read, savefile, working::InUse};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -142,6 +143,31 @@ fn look(path: &Path) -> io::Result<Found> {
     Ok(Found::Later)
 }
 
+/// The try that runs: its note, and what that says.
+static TRYING: Mutex<Option<(File, About)>> = Mutex::new(None);
+
+struct Trying;
+
+impl Trying {
+    fn start(note: &File, about: &About) -> Trying {
+        *TRYING.lock().unwrap_or_else(|e| e.into_inner()) = note.try_clone().ok().map(|note| (note, about.clone()));
+        Trying
+    }
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        *TRYING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Sharecrab ends and can't wait any longer: a try that still runs hasn't failed, so it doesn't count.
+pub fn called_off() {
+    if let Some((note, about)) = &*TRYING.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = write(note, &About { tried: about.tried.saturating_sub(1), ..about.clone() });
+    }
+}
+
 /// Finishes what broke off, on this thread. `saved` gets each one, and when its last picture came.
 pub fn finish_all(saved: impl Fn(About, SystemTime)) {
     for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
@@ -169,6 +195,7 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
         let why = if about.tried > TRIES {
             "the program ended while it was finished".into()
         } else {
+            let _trying = Trying::start(&file, &about);
             match finish(&mut about) {
                 Ok(when) => {
                     when.into_iter().for_each(|when| saved(about.clone(), when));
@@ -301,6 +328,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sharecrab-{name}-{:x}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A long GIF isn't given up only because Sharecrab was ended before it was made.
+    #[test]
+    fn a_try_that_was_called_off_does_not_count() {
+        let dir = own_folder("called-off");
+        let path = dir.join("note.json");
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        let about = About { path: "film.gif".into(), tried: TRIES, ..Default::default() };
+        write(&file, &about).unwrap();
+        let tried = || serde_json::from_slice::<About>(&std::fs::read(&path).unwrap()).unwrap().tried;
+        let trying = Trying::start(&file, &about);
+        (0..2).for_each(|_| called_off());
+        assert_eq!(tried(), TRIES - 1);
+        write(&file, &about).unwrap();
+        // It has come to its end.
+        drop(trying);
+        called_off();
+        assert_eq!(tried(), TRIES);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Records at the speed of the clock until it's ended from outside.

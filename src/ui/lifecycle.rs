@@ -9,7 +9,10 @@ fn finish(cut_off: bool) {
         crate::actions::all_done(Duration::from_secs(180));
     }
     crate::native::shutdown();
+    // (Before the wait too: the computer can go off during it.)
+    crate::unfinished::called_off();
     crate::working::finish_work();
+    crate::unfinished::called_off();
 }
 
 impl App {
