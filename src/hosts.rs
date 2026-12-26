@@ -76,7 +76,7 @@ pub struct Account {
     pub app: Typed,
     pub secret: Option<Typed>,
     /// Takes the authorization and the file. Gives a link anyone with it can open, and the file's id.
-    pub upload: fn(&str, &crate::outgoing::Outgoing) -> Result<(String, String), String>,
+    pub upload: fn(&crate::cloud::Pass, &crate::outgoing::Outgoing) -> Result<(String, String), String>,
     /// What stands before the id in the upload's delete key, and how the file is deleted by it.
     pub key: &'static str,
     pub delete: fn(&str, &str) -> Result<(u16, String), String>,

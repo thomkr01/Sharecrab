@@ -11,9 +11,11 @@ use crate::hosts::{Account, Service};
 use crate::locks::Mutex;
 use crate::outgoing::Outgoing;
 use crate::settings::Settings;
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
+use std::time::SystemTime;
 
 /// Where the services send the answer after signing in; registered with the app.
 pub const REDIRECT: &str = "http://localhost:53682/";
@@ -348,8 +350,45 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account, open: impl FnOnce(&str))
     store(svc, Some(&refresh)).map(|_| Some(format!("Signed in to {}.", svc.short())))
 }
 
+/// Lets requests in: an access token, with a new one when that runs out. (It lasts an hour or so, and a long upload
+/// takes longer.)
+pub struct Pass<'a> {
+    fresh: Box<dyn Fn() -> Result<Access, String> + 'a>,
+    now: RefCell<Option<Access>>,
+}
+
+/// An access token and when it runs out. (By the clock, which goes on while the computer sleeps.)
+type Access = (String, SystemTime);
+
+impl<'a> Pass<'a> {
+    fn new(fresh: impl Fn() -> Result<Access, String> + 'a) -> Pass<'a> {
+        Pass { fresh: Box::new(fresh), now: RefCell::default() }
+    }
+
+    /// What the "Authorization" header says now.
+    fn header(&self) -> Result<String, String> {
+        let mut now = self.now.borrow_mut();
+        let lasts = |until: &SystemTime| until.duration_since(SystemTime::now()).is_ok_and(|left| left > SPARE);
+        let access = match now.take() {
+            Some(kept) if lasts(&kept.1) => kept,
+            _ => (self.fresh)()?,
+        };
+        Ok(format!("Bearer {}", now.insert(access).0))
+    }
+}
+
+/// A token that lasts no longer than this isn't used for another step.
+const SPARE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The token in a service's answer.
+fn granted(v: &serde_json::Value) -> Result<Access, String> {
+    let lasts = v.get("expires_in").and_then(|s| s.as_u64()).unwrap_or(3600).min(86_400);
+    let token = field(v, &["access_token"]).ok_or("the service gave no access")?;
+    Ok((token, SystemTime::now() + std::time::Duration::from_secs(lasts)))
+}
+
 /// A fresh access token from the kept sign-in.
-fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
+fn access(s: &Settings, svc: Service, k: &Account) -> Result<Access, String> {
     let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: sign in under Settings › Destinations.", svc.short()))?;
     let (id, secret) = keys(s, k);
     let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh), ("client_id", id)];
@@ -364,39 +403,38 @@ fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
             crate::faults::report(crate::faults::Code::SignIn, format!("The new sign-in to {} couldn't be kept: {e}", svc.short()));
         }
     }
-    field(&v, &["access_token"]).ok_or_else(|| "the service gave no access".into())
+    granted(&v)
 }
 
 // ---------------------------------------------------------------- uploading
 
 /// Upload a file: a link anyone with it can open, and what `crate::upload::remove` deletes it with.
 pub fn upload(s: &Settings, svc: Service, k: &Account, file: &Outgoing) -> Result<(String, String), String> {
-    let token = access(s, svc, k)?;
-    let (link, id) = (k.upload)(&format!("Bearer {token}"), file)?;
+    let (link, id) = (k.upload)(&Pass::new(|| access(s, svc, k)), file)?;
     Ok((link, format!("{}:{id}", k.key)))
 }
 
 /// Delete an upload, by its id. Dropbox and OneDrive keep it among their deleted files for a while;
 /// Google Drive deletes it at once, as files in its bin stay shared.
 pub fn remove(s: &Settings, svc: Service, k: &Account, id: &str) -> Result<(), String> {
-    let (st, text) = (k.delete)(&format!("Bearer {}", access(s, svc, k)?), id)?;
+    let (st, text) = (k.delete)(&Pass::new(|| access(s, svc, k)).header()?, id)?;
     gone(svc.short(), st, &text)
 }
 
-pub fn dropbox(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
+pub fn dropbox(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
     if file.long > 150 * 1024 * 1024 {
         return Err("Dropbox takes up to 150 MB in one go".into());
     }
     // Strict: the same file again is a file of its own, so deleting one leaves the other.
     let arg = serde_json::json!({ "path": format!("/{}", file.name), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
-    let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", auth).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
+    let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", pass.header()?).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
     let (st, text) = answer(send(to, file.long, file.all()?))?;
     let v = ok(st, &text, "uploading")?;
     let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
     // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
     let id = field(&v, &["id"]).ok_or("Dropbox didn't say where the file went")?;
     let body = serde_json::json!({ "path": at }).to_string();
-    let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
     let v = json(&text);
     if (200..300).contains(&st) {
         return Ok((field(&v, &["url"]).ok_or("Dropbox gave no link")?, id));
@@ -504,33 +542,41 @@ fn google_has(to: &str, file: &Outgoing) -> Result<Has, String> {
     }
 }
 
-pub fn onedrive(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
-    let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
+pub fn onedrive(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
+    onedrive_at("https://graph.microsoft.com", pass, file)
+}
+
+fn onedrive_at(server: &str, pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
+    let base = format!("{server}/v1.0/me/drive/special/approot");
     let id = if file.long <= 4 * 1024 * 1024 {
         let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&file.name));
-        let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", auth), file.long, file.all()?))?;
+        let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", pass.header()?), file.long, file.all()?))?;
         field(&ok(st, &text, "uploading")?, &["id"])
     } else {
         // Bigger files go in pieces (multiples of 320 KiB).
         let url = format!("{base}:/{}:/createUploadSession", enc(&file.name));
         let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
-        let (st, text) = answer(post(&url).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+        let (st, text) = answer(post(&url).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
         let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
         let last = in_pieces(file, &to, 32 * 320 * 1024, WAITS, onedrive_has)?;
         field(&last, &["id"])
     }
     .ok_or("OneDrive didn't say where the file went")?;
     let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
-    let (st, text) = answer(post(&format!("https://graph.microsoft.com/v1.0/me/drive/items/{id}/createLink")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    let (st, text) = answer(post(&format!("{server}/v1.0/me/drive/items/{id}/createLink")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
     let link = field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave no link")?;
     Ok((link, id))
 }
 
-pub fn google_drive(auth: &str, file: &Outgoing) -> Result<(String, String), String> {
+pub fn google_drive(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
+    google_drive_at("https://www.googleapis.com", pass, file)
+}
+
+fn google_drive_at(server: &str, pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
     let meta = serde_json::json!({ "name": file.name }).to_string();
     let (st, text, place) = {
-        let mut r = post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
-            .header("Authorization", auth)
+        let mut r = post(&format!("{server}/upload/drive/v3/files?uploadType=resumable"))
+            .header("Authorization", pass.header()?)
             .header("Content-Type", "application/json; charset=UTF-8")
             .send(meta)
             .map_err(|e| e.to_string())?;
@@ -541,7 +587,7 @@ pub fn google_drive(auth: &str, file: &Outgoing) -> Result<(String, String), Str
     let place = place.ok_or("Google Drive gave no upload address")?;
     let id = field(&in_pieces(file, &place, file.long, WAITS, google_has)?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
     let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
-    let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", auth).header("Content-Type", "application/json").send(body))?;
+    let (st, text) = answer(post(&format!("{server}/drive/v3/files/{id}/permissions")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
     ok(st, &text, "sharing the file")?;
     Ok((format!("https://drive.google.com/file/d/{id}/view"), id))
 }
@@ -779,6 +825,33 @@ pub mod tests {
         let (sent, asked) = pieces_to(250, &[0, 0], google_has, &[busy.clone(), says(308, "", ""), done[..done.len() - 5].to_string(), done.clone()]);
         assert_eq!(sent.unwrap()["id"], "x1");
         assert_eq!(asked, ["put all 250", "put */250 0", "put all 250", "put */250 0"]);
+    }
+
+    /// The sign-in runs out while a file goes up: the link is made with a new one. One that lasts is used again.
+    #[test]
+    fn a_long_upload_signs_in_again() {
+        let file = vec![b'a'; 4 * 1024 * 1024 + 1];
+        crate::outgoing::tests::with_file(&file, |path| {
+            for (lasts, second) in [(1, "two"), (3600, "one")] {
+                for google in [false, true] {
+                    let token = |name: &str| says(200, "", &format!(r#"{{"access_token":"{name}","expires_in":{lasts}}}"#));
+                    let (upload, sent) = answers(vec![says(201, "", r#"{"id":"x1"}"#)]);
+                    let start = if google { says(200, &format!("Location: {upload}\r\n"), "") } else { says(200, "", &format!(r#"{{"uploadUrl":"{upload}"}}"#)) };
+                    let mut list = vec![token("one"), start, token("two"), says(200, "", r#"{"link":{"webUrl":"https://example.test/x1"}}"#)];
+                    if second == "one" {
+                        list.remove(2);
+                    }
+                    let (at, asked) = answers(list);
+                    let pass = Pass::new(|| granted(&ok(200, &answer(post(&at).send("token please"))?.1, "signing in")?));
+                    let file = Outgoing::open(path, &Way::new()).unwrap();
+                    let done = if google { google_drive_at(&at, &pass, &file) } else { onedrive_at(&at, &pass, &file) };
+                    assert_eq!(done.unwrap().1, "x1");
+                    let used: Vec<_> = asked.join().unwrap().iter().filter_map(|r| Some(r.split_once("authorization: bearer ")?.1.lines().next()?.to_string())).collect();
+                    assert_eq!(used, ["one", second], "google: {google}");
+                    assert!(!sent.join().unwrap()[0].contains("bearer"));
+                }
+            }
+        });
     }
 
     #[test]
