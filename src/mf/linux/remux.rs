@@ -239,7 +239,7 @@ mod tests {
             assert_eq!(vidtools::part_ext(&from), ext, "{sounds}");
             let to = file.with_extension(format!("part.{ext}"));
             vidtools::trim(&from, &to, 1., 2.).unwrap();
-            let (long, heard, _) = super::super::mf::facts(&to).unwrap();
+            let (long, heard, _) = super::super::facts(&to).unwrap();
             assert!((long - 1.).abs() < 0.05 && heard == sounds, "{ext}: {long} {heard}");
             [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
         }

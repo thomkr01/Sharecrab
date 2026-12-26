@@ -19,7 +19,7 @@ fn why_not_offered(needs: Needs) -> Option<&'static str> {
     }
 }
 
-/// How often each file outside `src/sys` and `src/os` has code for one system only (without its tests), and what that
+/// How often each file outside `src/sys`, `src/os` and `src/mf` has code for one system only (without its tests), and what that
 /// is. A new place needs a reason here: can the system's folder answer the question instead?
 const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("applog.rs", 1, "how a full path begins"),
@@ -38,12 +38,13 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("imgtools.rs", 3, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
     ("logreport.rs", 1, "what a line of the report says about the computer"),
     ("main.rs", 28, "which modules there are, how each system installs, which part of it shows the shutter, and the program that runs a model on the graphics card"),
+    ("mf.rs", 4, "each system reads and writes videos its own way, in src/mf"),
     ("mkvcues.rs", 1, "a value that only one of the readers needs"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),
     ("mp4meta.rs", 11, "Windows reads MP4 files that are written in parts itself"),
     ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
     ("oddvideos.rs", 15, "files that only the encoders of Windows can make for a test"),
-    ("rec_native.rs", 55, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
+    ("rec_native.rs", 52, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
     ("record.rs", 7, "light of HDR screens, and what is known about a window and a game"),
     ("replay.rs", 6, "light of HDR screens, and how each encoder keeps its parts"),
     ("settings.rs", 3, "which keys GNOME leaves free"),
@@ -81,9 +82,9 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 
-/// The shared code's files, which `sys` and `os` are not part of.
+/// The shared code's files. `sys`, `os` and `mf` have a part of their own for each system.
 fn sources() -> Vec<(String, String)> {
-    every_source().into_iter().filter(|(name, _)| !name.starts_with("sys/") && !name.starts_with("os/")).collect()
+    every_source().into_iter().filter(|(name, _)| !["sys/", "os/", "mf/"].iter().any(|of| name.starts_with(of))).collect()
 }
 
 /// Every .rs file under src (its name from there) without its tests and comment lines.

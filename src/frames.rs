@@ -2,7 +2,7 @@
 //! `Follower` does it on a thread of its own, for a wanted time that keeps changing.
 
 use crate::icons::Room;
-use crate::rec_native::mf;
+use crate::mf;
 use std::path::PathBuf;
 use std::sync::mpsc;
 

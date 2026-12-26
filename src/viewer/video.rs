@@ -805,10 +805,10 @@ mod tests {
     #[test]
     fn a_hidden_video_lets_go_of_the_graphics_card() {
         use windows::core::Interface;
-        let _s = crate::rec_native::mf::Session::start().unwrap();
+        let _s = crate::mf::Session::start().unwrap();
         let file = std::env::temp_dir().join(format!("sharecrab-rest-{}.mp4", crate::naming::random_u64()));
         crate::rec_native::encode_still(&image::RgbaImage::from_pixel(1920, 1080, image::Rgba([30, 200, 20, 255])), &file, 3.0, 30, 4000).unwrap();
-        let card = crate::rec_native::mf::shared_device().unwrap();
+        let card = crate::mf::shared_device().unwrap();
         let users = || unsafe {
             let raw = card.as_raw();
             (card.vtable().base__.AddRef)(raw);

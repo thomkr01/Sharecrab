@@ -82,11 +82,12 @@ A code that has been in a release keeps its text. A person can send it a long ti
 
 ## A question to the system
 
-What Windows and Linux answer in their own way is in two folders:
+What Windows and Linux answer in their own way is in three folders:
 
 - `src/os` has the low parts: files, the clock, fonts, the clipboard. They use no other module of
   Sharecrab, and each module can use them.
 - `src/sys` has the parts that know more: capture, hotkeys, the tray, the setup.
+- `src/mf` reads and writes videos.
 
 Put a new function in `src/os` if it can be there.
 

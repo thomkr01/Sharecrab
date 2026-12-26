@@ -187,8 +187,8 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let wanted = !gif && s.video_codec == crate::settings::H265 && crate::settings::RECORDS.contains(&crate::settings::H265);
     let native = match start(wanted) {
         // H.264 is there on every PC, up to its largest size.
-        Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => {
-            crate::rec_native::mf::H265.forget();
+        Err(_) if wanted && !crate::mf::too_big_for_h264(w as u32, h as u32) => {
+            crate::mf::H265.forget();
             start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into())))
         }
         started => started,

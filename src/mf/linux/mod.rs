@@ -1,11 +1,17 @@
-//! Reading and writing videos, with the names that `rec_native::mf` has on Windows.
+//! Reading and writing videos on Linux, with the names that windows.rs has.
+
+pub mod coder;
+pub mod reader;
+mod remux;
+mod transcode;
+mod turns;
+pub mod webm;
 
 pub use crate::movie::*;
-use super::coder::{self, Coded, Coder};
-use super::remux;
-use super::webm::WebM;
-pub use super::transcode::transcode;
-use super::reader::{self, Next, Picture, Reader};
+use coder::{Coded, Coder};
+use webm::WebM;
+pub use transcode::transcode;
+use reader::{Next, Picture, Reader};
 use crate::sound::{Chunk, Mixer, RATE};
 use crate::icons::Room;
 use crate::mp4file::{video_time, Holds, Mp4};
@@ -477,7 +483,7 @@ fn mixed(mix: &mut Mixer, now: Option<u64>) -> Option<(f64, Audio)> {
 
 /// (There is no graphics card that pictures stay on, so every way to play is the same one.)
 #[cfg(test)]
-pub fn shared_device() -> Option<crate::sys::card::Card> {
+pub fn shared_device() -> Option<crate::os::card::Card> {
     None
 }
 

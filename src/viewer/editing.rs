@@ -14,7 +14,7 @@ impl Viewer {
         let path = self.path.clone();
         let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            move || crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)
+            move || crate::mf::facts(&path).filter(|f| f.0 > SHORTEST)
         });
         cx.spawn_in(window, async move |this, cx| {
             let facts = job.await.flatten();
@@ -125,7 +125,7 @@ impl Viewer {
             video.play_pause();
         }
         let units = |t: f64| (t * 1e7) as i64;
-        let how = crate::rec_native::mf::Edit {
+        let how = crate::mf::Edit {
             crop: edit.list.crop(),
             parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
             volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),

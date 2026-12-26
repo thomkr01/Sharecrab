@@ -2,7 +2,7 @@
 //! a sheet of pictures from a video, and trim a GIF. Everything through Windows' own video
 //! system and Sharecrab's own GIF writer; no ffmpeg.
 
-use crate::rec_native::mf;
+use crate::mf::{self, has_room};
 use crate::convert::Format;
 use image::{AnimationDecoder, RgbaImage};
 use std::path::Path;
@@ -26,17 +26,6 @@ pub fn part_ext(path: &Path) -> &'static str {
     }
     let webm = first(path, &[], |id, _| id == HEADER, 4096).is_some_and(|h| inside(&h, 0x4282).is_some_and(|kind| kind.starts_with(b"webm")));
     if webm { "webm" } else { "mkv" }
-}
-
-/// Says it before the work begins when a video made of `from` has no room: where it's made (`to`), or
-/// beside `from`, where it goes then. `part` is how much of `from` it's made of (1 = all), and `most` how many
-/// bytes it can take when that's known.
-pub fn has_room(from: &Path, to: &Path, part: f64, most: Option<u64>) -> Result<(), String> {
-    // (An encoder needs its whole rate only where a lot moves, and then `from` is large as well. One that
-    // needs more after all still says it when the drive is full: better than to refuse what would fit.)
-    let own = (std::fs::metadata(from).map_or(0, |m| m.len()) as f64 * part.clamp(0., 1.)) as u64;
-    let bytes = most.map_or(own, |most| most.min(own));
-    [to, from].iter().filter_map(|f| f.parent()).try_for_each(|folder| crate::savefile::has_room(folder, bytes))
 }
 
 /// Keep `start`..`end` seconds of a video (0 = to the end).
@@ -849,7 +838,7 @@ pub(crate) mod playback {
             // (At the end of the video it ended by itself. The driver can take a third of a second.)
             #[cfg(windows)]
             if let Some(card) = self.card.clone() {
-                std::thread::spawn(move || drop(crate::rec_native::mf::Trim(card)));
+                std::thread::spawn(move || drop(crate::mf::Trim(card)));
             }
         }
 
@@ -1229,7 +1218,7 @@ pub(crate) mod playback {
             emit(t, out)
         };
         if view.levels.is_some() {
-            let windows = crate::rec_native::mf::play_for(view, path, start, &mut emit);
+            let windows = crate::mf::play_for(view, path, start, &mut emit);
             if windows.is_ok() || shown.get() {
                 return windows;
             }
@@ -1239,7 +1228,7 @@ pub(crate) mod playback {
         if here.is_ok() || shown.get() {
             return here;
         }
-        let windows = crate::rec_native::mf::play_for(view, path, start, &mut emit);
+        let windows = crate::mf::play_for(view, path, start, &mut emit);
         if windows.is_err() && left && !shown.get() {
             // (Unless nobody waits for it any more.)
             return if emit(start, Output::Progress) { play_here(path, start, u32::MAX, emit) } else { Ok(()) };
@@ -1480,7 +1469,7 @@ pub(crate) mod playback {
                     }
                     true
                 };
-                let done = if windows { crate::rec_native::mf::play_for(&View::default(), &file, 2.9, emit) } else { play_here(&file, 2.9, u32::MAX, emit) };
+                let done = if windows { crate::mf::play_for(&View::default(), &file, 2.9, emit) } else { play_here(&file, 2.9, u32::MAX, emit) };
                 assert_eq!((done, times), (Ok(()), vec![2.9]), "with Windows' decoder: {windows}");
             }
             let _ = std::fs::remove_file(&file);
@@ -1490,7 +1479,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn large_video_looks_the_same() {
-            use crate::rec_native::mf;
+            use crate::mf;
             let file = std::env::temp_dir().join(format!("sharecrab-large-{}.mp4", crate::naming::random_u64()));
             let (w, h) = (1920u32, 1080u32);
             {
@@ -1560,7 +1549,7 @@ pub(crate) mod playback {
         /// each colour standard, limited and full range.
         #[test]
         fn colours_the_file_means() {
-            use crate::rec_native::mf;
+            use crate::mf;
             let _s = mf::Session::start().unwrap();
             let colours = [[255u8, 0, 0], [0, 255, 0], [0, 120, 212], [200, 80, 60], [128, 128, 128], [255, 255, 255], [0, 0, 0], [240, 220, 30]];
             let (hd, sd) = ((0.2126, 0.0722), (0.299, 0.114));
@@ -1631,7 +1620,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn turned_videos_are_upright() {
-            use crate::{convert, icons::Room, rec_native::mf, vidtools};
+            use crate::{convert, icons::Room, mf, vidtools};
             let _s = mf::Session::start().unwrap();
             let colours = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
             // Played here, and by Windows.
@@ -1746,7 +1735,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn hidden_columns_and_rows_are_left_out() {
-            use crate::{convert, rec_native::mf};
+            use crate::{convert, mf};
             let _s = mf::Session::start().unwrap();
             let colours = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
             let file = temp("shifted");
@@ -1793,7 +1782,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg(windows)]
         fn a_card_that_cannot_decode_is_left_out() {
-            use crate::rec_native::mf;
+            use crate::mf;
             use windows::Win32::{Foundation::HMODULE, Graphics::Direct3D::D3D_DRIVER_TYPE_WARP, Graphics::Direct3D11::*};
             let _s = mf::Session::start().unwrap();
             let file = temp("warp");
@@ -1814,7 +1803,7 @@ pub(crate) mod playback {
         /// only known at its first picture, and no sound is given before it: it would play twice.
         #[test]
         fn an_interlaced_video_starts_once() {
-            use crate::rec_native::mf;
+            use crate::mf;
             let _s = mf::Session::start().unwrap();
             let file = temp("fields");
             exact_pictures(&file, 1280, 736, Kind { fields: true, sound: true, ..PLAIN }, &[HD; 12]);
@@ -1869,7 +1858,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg(windows)]
         fn pictures_come_as_large_as_the_window() {
-            use crate::{icons::Room, rec_native::mf};
+            use crate::{icons::Room, mf};
             let _s = mf::Session::start().unwrap();
             let file = temp("room");
             for hidden in [0, 4] {
@@ -1919,7 +1908,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg(windows)]
         fn a_kept_picture_keeps_its_size() {
-            use crate::{icons::Room, rec_native::mf};
+            use crate::{icons::Room, mf};
             let _s = mf::Session::start().unwrap();
             let file = temp("kept");
             exact_pictures(&file, 1280, 736, PLAIN, &[HD; 60]);
@@ -2014,7 +2003,7 @@ pub(crate) mod playback {
         /// Of pictures that are late three in four are left out, but never the last one.
         #[test]
         fn late_pictures_are_skipped() {
-            use crate::rec_native::mf;
+            use crate::mf;
             let _s = mf::Session::start().unwrap();
             let file = temp("late");
             exact_pictures(&file, 320, 240, PLAIN, &[HD; 11]);
@@ -2108,7 +2097,7 @@ pub(crate) mod playback {
         /// Sound goes on after the last picture, and while one stays for long, also from the middle on.
         #[test]
         fn sound_goes_on_without_new_pictures() {
-            let _s = crate::rec_native::mf::Session::start().unwrap();
+            let _s = crate::mf::Session::start().unwrap();
             let file = temp("alone");
             let mkv = file.with_extension("mkv");
             // (Which pictures come later, and how much: ms.)
@@ -2119,7 +2108,7 @@ pub(crate) mod playback {
                 tracks[0].packets.iter_mut().skip(late).for_each(|p| p.0 += after.unwrap_or(0));
                 tracks[0].keys = 60;
                 mkv_with(&mkv, &tracks, 20_000., true);
-                crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
+                crate::mf::remux(&mkv, &file, 0, 0).unwrap();
                 for (path, here, start) in [&mkv, &file].into_iter().flat_map(|f| [(f, true, 0.), (f, true, 3.), (f, false, 0.), (f, false, 3.)]) {
                     // (Windows' decoder keeps the last pictures of an MKV until the file ends, and in a copy made there
                     // the first picture is shown from the beginning.)
@@ -2144,7 +2133,7 @@ pub(crate) mod playback {
                         }
                         true
                     };
-                    if here { play_here(path, start, LARGE, each) } else { crate::rec_native::mf::play_for(&View::default(), path, start, each) }.unwrap();
+                    if here { play_here(path, start, LARGE, each) } else { crate::mf::play_for(&View::default(), path, start, each) }.unwrap();
                     assert!((end.unwrap() - 20.).abs() < 0.1, "{what}: {end:?}");
                     let first = if start > 0. { late.min(1) } else { late };
                     assert_eq!(pictures.len(), first + if late == 0 { 60 } else if after.is_some() { 30 } else { 0 }, "{what}: {pictures:?}");
@@ -2170,7 +2159,7 @@ pub(crate) mod playback {
                 tracks[0].keys = 30;
                 tracks[later].packets.iter_mut().for_each(|p| p.0 += by);
                 mkv_with(&mkv, &tracks, 24_000., true);
-                crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
+                crate::mf::remux(&mkv, &file, 0, 0).unwrap();
                 for start in starts {
                     // (When the first and the last picture come, and where the sound begins and ends.)
                     let [here, other] = [true, false].map(|here| {
@@ -2187,7 +2176,7 @@ pub(crate) mod playback {
                             }
                             true
                         };
-                        if here { play_here(&file, start, u32::MAX, each) } else { crate::rec_native::mf::play_for(&View::default(), &file, start, each) }.unwrap();
+                        if here { play_here(&file, start, u32::MAX, each) } else { crate::mf::play_for(&View::default(), &file, start, each) }.unwrap();
                         [pictures.first(), pictures.last(), heard.first(), heard.last()].map(|t| t.copied().unwrap_or(-1.))
                     });
                     assert!(here.iter().zip(other).all(|(a, b)| (a - b).abs() < 0.06), "{later} {start}: {here:?} {other:?}");
@@ -2230,7 +2219,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
         fn a_track_that_ends_early_stops_nothing() {
-            let _s = crate::rec_native::mf::Session::start().unwrap();
+            let _s = crate::mf::Session::start().unwrap();
             let file = temp("behind");
             exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
             // (How many pictures, how much later the ones after the first second are, and how long the sound is: ms.
@@ -2275,7 +2264,7 @@ pub(crate) mod playback {
         #[test]
         #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
         fn what_is_made_begins_with_the_first_sound() {
-            let _s = crate::rec_native::mf::Session::start().unwrap();
+            let _s = crate::mf::Session::start().unwrap();
             let file = temp("begins");
             exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
             for later in [0, 14_000] {

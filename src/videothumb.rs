@@ -48,7 +48,7 @@ fn black(img: &RgbaImage) -> bool {
 
 /// The picture to show for a video, with the video's facts.
 pub fn read(path: &Path) -> Option<(RgbaImage, Facts)> {
-    use crate::rec_native::mf;
+    use crate::mf;
     let _s = mf::Session::start().ok()?;
     let seconds = mf::duration(path).map(|t| t as f64 / S).unwrap_or(0.0).max(0.0);
     let mut frames = crate::frames::Frames::plain(path).ok()?;
@@ -103,8 +103,8 @@ mod tests {
         let video = dir.join("a.mp4");
         {
             // Four seconds, black for the first half second, then green.
-            let _s = crate::rec_native::mf::Session::start().unwrap();
-            let writer = crate::rec_native::mf::Writer::new(&video, 64, 64, 30, 500, 0).unwrap();
+            let _s = crate::mf::Session::start().unwrap();
+            let writer = crate::mf::Writer::new(&video, 64, 64, 30, 500, 0).unwrap();
             for i in 0..120i64 {
                 let bgra: [u8; 4] = if i < 15 { [0, 0, 0, 255] } else { [60, 200, 30, 255] };
                 writer.write(&bgra.repeat(64 * 64), i * 333_333, 333_333).unwrap();

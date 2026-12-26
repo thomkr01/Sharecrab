@@ -5,7 +5,7 @@ use crate::icons::Room;
 #[cfg(windows)]
 use crate::playback::tests::from_card;
 use crate::playback::{Output, View};
-use crate::rec_native::mf;
+use crate::mf;
 use crate::testvideos::*;
 use crate::vidtools;
 use std::path::{Path, PathBuf};

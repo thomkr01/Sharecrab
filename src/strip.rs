@@ -137,9 +137,9 @@ mod tests {
 
     #[test]
     fn only_what_is_wanted_is_kept() {
-        let _s = crate::rec_native::mf::Session::start().unwrap();
+        let _s = crate::mf::Session::start().unwrap();
         let file = std::env::temp_dir().join(format!("sharecrab-strip-{}.mp4", crate::naming::random_u64()));
-        let writer = crate::rec_native::mf::Writer::new(&file, 320, 180, 30, 1000, 0).unwrap();
+        let writer = crate::mf::Writer::new(&file, 320, 180, 30, 1000, 0).unwrap();
         for n in 0..90i64 {
             writer.write(&[40, 90, 200, 255].repeat(320 * 180), n * 333_333, 333_333).unwrap();
         }

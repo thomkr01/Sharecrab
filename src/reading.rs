@@ -59,7 +59,7 @@ unsafe fn bytes(sample: &IMFSample) -> Result<Vec<u8>> {
 /// all have something, without the sound that has ended. (Sound that is only left out for the jump can miss
 /// some of what comes.) Gives the time it asked Windows for.
 pub unsafe fn go(reader: &IMFSourceReader, path: &Path, parts: Option<&crate::mp4meta::Parts>, time: i64) -> Result<i64> {
-    let to = |time| reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time)).map(|_| time);
+    let to = |time| reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::mf::position(time)).map(|_| time);
     let Some(parts) = parts else { return to(time) };
     let sounds = crate::soundtracks::in_file_order(reader, path, MFMediaType_Audio);
     let heard: Vec<bool> = sounds.iter().map(|i| reader.GetStreamSelection(*i).is_ok_and(|s| s.as_bool())).collect();
@@ -210,7 +210,7 @@ impl Reader {
             }
         }
         if let Err(why) = self.go(&self.reader, from) {
-            return if !self.begun && crate::rec_native::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
+            return if !self.begun && crate::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
         }
         let Some(old) = self.own.take() else { return Ok(from) };
         let size = old.size;
@@ -232,7 +232,7 @@ impl Reader {
             let Some(own) = self.own.as_mut().filter(|o| o.stream == idx) else {
                 if let Some((_, last)) = self.vp9.iter_mut().find(|v| v.0 == idx) {
                     // (It's also said with the first picture of any video.)
-                    if flags & RESIZED != 0 && (last.is_some() || crate::rec_native::mf::other_size(&self.reader, idx).unwrap_or(false)) {
+                    if flags & RESIZED != 0 && (last.is_some() || crate::mf::other_size(&self.reader, idx).unwrap_or(false)) {
                         // (One or two can be lost before this one. Times are rounded.)
                         self.outgrown = Some(last.map_or(time, |t| t + 20_000));
                         return Err(MF_E_TRANSFORM_STREAM_CHANGE.into());

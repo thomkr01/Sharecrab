@@ -183,7 +183,7 @@ pub(super) fn video_trim(job: &Job, out: &mut Outcome) -> Result<(), String> {
 pub(super) fn video_gif(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let Choices { from, to: end, fps, w, .. } = job.with;
     let secs = if end > from { end - from } else { 0.0 };
-    let edit = crate::rec_native::mf::Edit { look: job.look.clone(), ..Default::default() };
+    let edit = crate::mf::Edit { look: job.look.clone(), ..Default::default() };
     job.make_one(out, &job.look, |first, to| crate::vidtools::to_gif(first, to, from, secs, fps, w, &edit))
 }
 

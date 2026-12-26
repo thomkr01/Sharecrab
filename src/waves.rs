@@ -3,7 +3,7 @@
 
 use crate::sound::RATE;
 use crate::locks::Mutex;
-use crate::rec_native::mf;
+use crate::mf;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

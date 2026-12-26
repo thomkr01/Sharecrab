@@ -2,7 +2,7 @@
 //! for what the computer plays and one for the microphone: playing and saving take both.
 
 use crate::sound::{Converter, Follows, RATE};
-use crate::rec_native::mf;
+use crate::mf;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::HSTRING;

@@ -3,10 +3,10 @@
 //! file is replay's own helper thread, as the one for actions can be waiting for the person.
 
 use super::capture::Plane;
-use super::coder::{self, Coded, Coder};
-use super::mf::{self, Voice};
+use crate::mf::coder::{self, Coded, Coder};
+use crate::mf::{self, Voice};
 use super::recording;
-use super::webm::WebM;
+use crate::mf::webm::WebM;
 use crate::sound::{Chunk, RATE};
 use crate::capture::Rect;
 use crate::clock::RecClock;

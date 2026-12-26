@@ -1,10 +1,10 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
-use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
+use super::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
 use super::reader::{Next, Picture, Reader};
 use crate::sound::{Chunk, Mixer, RATE};
 use crate::movie::begins;
-use crate::vidtools::has_room;
+use crate::mf::has_room;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::rc::Rc;
@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     use crate::convert::Format;
     use crate::movie::Codec;
-    use crate::sys::linux::mf::{decode, every_sound, facts};
+    use crate::mf::{decode, every_sound, facts};
     use crate::vidtools::{export, trim};
 
     const S: f64 = 1e7;
@@ -387,7 +387,7 @@ mod tests {
                     true
                 };
                 let view = View::default();
-                if other { crate::sys::linux::mf::play_for(&view, file, 0., emit) } else { play_for(&view, file, 0., emit) }.unwrap();
+                if other { crate::mf::play_for(&view, file, 0., emit) } else { play_for(&view, file, 0., emit) }.unwrap();
                 let line = format!("{name} played by {way}: first picture {first:?}, sound {heard:.2?}");
                 eprintln!("{line}");
                 if first.is_none_or(|t: f64| (t - late).abs() > 0.1) || heard.len() != 1 || heard[0].0 > 0.05 || heard[0].1 < long - 0.1 {

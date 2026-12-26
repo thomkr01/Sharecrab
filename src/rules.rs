@@ -12,8 +12,9 @@ const LONGER: &[(&str, usize)] = &[
     ("compare.rs", 1750),
     ("editor.rs", 1950),
     ("icons.rs", 3550),
+    ("mf/windows.rs", 2115),
     ("oddvideos.rs", 1100),
-    ("rec_native.rs", 3750),
+    ("rec_native.rs", 1650),
     ("settings.rs", 950),
     ("sharex_import.rs", 1150),
     ("stats.rs", 1100),
@@ -26,7 +27,7 @@ const LONGER: &[(&str, usize)] = &[
 
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
 /// Let a module ask for what it needs as a value, or move what two of them share into a third.
-const IN_THE_RING: usize = 39;
+const IN_THE_RING: usize = 31;
 
 /// Numbers and colours typed where style.rs has a name, or should get one.
 const TYPED_SPACES: usize = 115;

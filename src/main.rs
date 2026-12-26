@@ -113,6 +113,7 @@ mod keptthumbs;
 mod letters;
 mod kinds;
 mod logreport;
+mod mf;
 mod monitortest;
 mod movefiles;
 mod naming;

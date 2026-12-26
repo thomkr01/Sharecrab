@@ -32,7 +32,7 @@ pub(super) fn recording_part(s: &Settings, here: &Here, wake: &crate::icons::Wak
     };
     let wake = wake.clone();
     let mut codec_sub = "H.264 plays everywhere. H.265 looks better at the same size, but some browsers and apps can't play it.".to_string();
-    if crate::rec_native::mf::H265.ask(move || wake.wake()).is_some_and(|by| by.is_none_or(|name| name.contains("software"))) {
+    if crate::mf::H265.ask(move || wake.wake()).is_some_and(|by| by.is_none_or(|name| name.contains("software"))) {
         codec_sub += " Without a graphics card that makes H.265, as on this PC, H.264 gives the better picture.";
     }
     let codec = row().children(settings::RECORDS.iter().map(|&c| pick(cx, settings::codec_label(c), s.video_codec == c, move |s| s.video_codec = c.into())));

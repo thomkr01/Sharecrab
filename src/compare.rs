@@ -1516,10 +1516,10 @@ fn converter_probe() {
 /// Average closeness (dB, capped at 99) of a video's pictures to the reference pictures.
 #[cfg(windows)]
 fn video_psnr(path: &Path, reference: &[image::RgbaImage]) -> Option<f64> {
-    let _s = crate::rec_native::mf::Session::start().ok()?;
+    let _s = crate::mf::Session::start().ok()?;
     let mut sum = 0.0;
     let mut n = 0usize;
-    crate::rec_native::mf::decode(path, |rgba, w, h, _| {
+    crate::mf::decode(path, |rgba, w, h, _| {
         if let (Some(r), Some(img)) = (reference.get(n), image::RgbaImage::from_raw(w, h, rgba)) {
             if let Some(c) = crate::testimage::closeness(r, &img) {
                 sum += c.psnr.min(99.0);
@@ -1534,7 +1534,7 @@ fn video_psnr(path: &Path, reference: &[image::RgbaImage]) -> Option<f64> {
 /// The converter test: Sharecrab's MP4, and ShareX's ffmpeg way when there is an ffmpeg.
 #[cfg(windows)]
 fn convert_test(ffmpeg: Option<&Path>, dir: &Path) -> Option<(ConvTest, Option<ConvTest>)> {
-    use crate::rec_native::mf;
+    use crate::mf;
     let (w, h, n) = (960u32, 540u32, 60u32);
     let src = dir.join("converter source.mp4");
     {

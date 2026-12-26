@@ -1,5 +1,5 @@
 //! What is asked of the part that writes a video, and what it answers. The same on every system; the
-//! writing itself is in `rec_native::mf`.
+//! writing itself is in `mf`.
 
 /// Which kind of video is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

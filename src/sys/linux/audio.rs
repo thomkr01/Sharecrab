@@ -1,14 +1,13 @@
 //! Sound from the desktop's sound server for recordings, and to it for videos.
 
 use crate::audio::{Hearing, Source, Track};
+use crate::mf::webm::LATEST;
 use crate::sound::{Limiter, Resampler};
 pub use crate::sound::RATE;
 use sharecrab_linux::{sound, Listen, Sensed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Sound comes at most so many samples after it was heard.
-pub const LATEST: u64 = RATE as u64 * 3 / 2;
 /// How long to wait for another device.
 const NEXT_ONE: Duration = Duration::from_secs(5);
 

@@ -1,11 +1,13 @@
 //! A recording as a WebM file: VP9 pictures and one Opus track. For builds without the H.264 encoder.
 
-use super::audio::LATEST;
 use super::coder::Coded;
-use crate::sound::{Chunk, Mixer};
+use crate::sound::{Chunk, Mixer, RATE};
 use rusty_webm::CodedMovie;
 use std::fs::File;
 use std::io::{self, BufWriter};
+
+/// Sound comes at most so many samples after it was heard.
+pub const LATEST: u64 = RATE as u64 * 3 / 2;
 
 type Answer<T> = Result<T, String>;
 
@@ -81,7 +83,7 @@ impl WebM {
 mod tests {
     use super::*;
     use crate::movie::Codec;
-    use crate::sys::linux::mf::{decode, Setup, Writer};
+    use crate::mf::{decode, Setup, Writer};
 
     /// Pictures at 30 a second; the first one comes a little after the beginning.
     fn film(file: &std::path::Path, seconds: i64) -> Answer<()> {

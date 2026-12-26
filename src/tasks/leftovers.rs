@@ -15,7 +15,7 @@ pub fn clean_working_files(temp: &Path) {
         let history = std::fs::read(history::path()).unwrap_or_default();
         clean_unsaved(&temp.join("Sharecrab"), &history::parse(&String::from_utf8_lossy(&history)));
     }
-    use crate::rec_native::mf::TRIED;
+    use crate::mf::TRIED;
     let week = Duration::from_secs(7 * 24 * 3600);
     let names: [(PathBuf, &[(&str, &str)]); 2] =
         [(temp.to_path_buf(), &[("sharecrab-gif-", ".tmp"), ("Sharecrab-uninstall-", ".exe")]), (temp.join("Sharecrab"), &[("text_", ".txt")])];

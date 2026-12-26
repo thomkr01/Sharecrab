@@ -17,7 +17,7 @@ PARTS = ["sharecrab-swap", *(["sharecrab-setup"] if SYSTEM == "windows" else ["s
 # The folders in crates/ and where their tests run. A new folder has to be added here.
 FOLDERS = {"libdeflater", "picker", "setup", "swap", "system"}
 # On Windows these use shared things (the video system, the clipboard) or measure time: one at a time.
-ALONE = ["rec_native::", "replay::", "tasks::tests::clip", "sys::windows::"] if SYSTEM == "windows" else []
+ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows::"] if SYSTEM == "windows" else []
 FEATURES = ["--no-default-features"] if KIND == "webm" else []
 os.environ["CARGO_BUILD_WARNINGS"] = "deny"
 # Without debug data and increments the build is faster and the folder smaller.

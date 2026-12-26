@@ -1,6 +1,6 @@
 //! How large and how good a video becomes, by encoding given pictures and reading them back.
 
-use crate::rec_native::mf;
+use crate::mf;
 
 /// Encode given RGBA frames and look at the result: bytes, and the average brightness PSNR
 /// (brightness only, so no colour-standard guess is involved). `sharex`: ShareX's encoder set-up.
