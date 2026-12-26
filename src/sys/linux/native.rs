@@ -855,7 +855,7 @@ pub fn place_of(_: isize) -> Option<Vec<f32>> {
     window::main_place()
 }
 pub fn as_card(hwnd: isize, size: (f32, f32), _: Option<&[f32]>) {
-    window::resize(hwnd, size);
+    window::become_card(hwnd, gpui::size(gpui::px(size.0), gpui::px(size.1)));
 }
 
 pub fn drag_card(hwnd: isize, _: (f32, f32), _: &gpui::App) {

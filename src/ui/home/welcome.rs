@@ -32,16 +32,15 @@ pub(super) fn mark_and_waves(room: f32, window: &mut Window, cx: &mut Cx) -> Div
     } else {
         // (Not before its first picture is made. The shutter of an installation opens on waves that already run.)
         let began = began.update(cx, |(drawn, b), _| {
-            if b.is_none() && std::mem::replace(drawn, true) && !crate::sys::shutter::covers() {
-                *b = Some((Instant::now(), if crate::sys::shutter::behind() { AHEAD } else { 0.0 }));
+            if b.is_none() && std::mem::replace(drawn, true) && !crate::sys::under::covers() {
+                *b = Some((Instant::now(), if crate::sys::under::behind() { AHEAD } else { 0.0 }));
             }
             *b
         });
         began.map_or(0.0, |(at, ahead)| ahead + at.elapsed().as_secs_f32())
     };
-    if crate::sys::shutter::covers() {
-        crate::sys::shutter::wait(window);
-    } else if t < WELCOME {
+    // (It's drawn again until the shutter opens, too.)
+    if t < WELCOME || crate::sys::under::covers() {
         window.request_animation_frame();
     }
     let (turn, waves, light) = pose(t);

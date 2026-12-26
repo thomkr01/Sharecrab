@@ -9,7 +9,7 @@ use crate::capture::Rect;
 use crate::locks::Mutex;
 use gpui::layer_shell::KeyboardInteractivity;
 use gpui::{point, px, App, AsyncApp, Bounds, DisplayId, Pixels, Point, Render, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions};
-use sharecrab_linux::{screens, windows, Above, Can, Screen};
+use sharecrab_linux::{screens, windows, Above, Can, Place, Screen};
 use sharecrab_picker::Pointed;
 use std::sync::PoisonError;
 use std::time::Duration;
@@ -160,31 +160,13 @@ pub fn last_pointed() -> Option<(i32, i32)> {
 /// there is something to show: until then the window is small and see-through. `size` gets how many
 /// pixels of the screen one of the window's is.
 pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: TakesKeys, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
-    let known = cx.update(|cx| match spot {
-        Spot::At(at) => screens(cx).into_iter().find(|on| holds(&on.screen, at)),
-        Spot::Down(_) => None,
-    });
-    let options = WindowOptions {
-        titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
-        kind: WindowKind::PopUp,
-        window_background: WindowBackgroundAppearance::Transparent,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id: known.as_ref().and_then(|on| on.display),
-        ..Default::default()
-    };
-    let mut options = for_desktop(options);
-    if let (WindowKind::LayerShell(layer), TakesKeys::Never) = (&mut options.kind, keys) {
-        layer.keyboard_interactivity = KeyboardInteractivity::None;
-    }
-    let window = cx.open_window(options, made).await?;
-    let known = known.map(|on| on.screen);
     let near = match spot {
         Spot::At(at) => Some(at),
         Spot::Down(_) => None,
     };
+    let (window, known) = make(title, near, keys, cx, made).await?;
     put(window.into(), near, size, cx, move |screen, size, k| match spot {
-        Spot::At((x, y)) if known.is_some() => (x as f32, y as f32),
+        Spot::At((x, y)) if known => (x as f32, y as f32),
         Spot::At(_) => (screen.place.x as f32, screen.place.y as f32),
         Spot::Down(down) => (screen.place.x as f32 + (screen.place.width as f32 - f32::from(size.width) * k) / 2.0, screen.place.y as f32 + down(screen, k)),
     })
@@ -192,21 +174,62 @@ pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: TakesKeys, s
     Ok(window)
 }
 
+/// Opens one that covers the area that `area` finds, in the desktop's units, on the screen with `near` or the one
+/// the person works on. It takes the keys with a click.
+pub async fn open_over<V: Render>(title: &'static str, near: Option<(i32, i32)>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static, area: impl FnOnce(&Screen, &mut Window, &mut App) -> Rect) -> gpui::Result<WindowHandle<V>> {
+    let (window, _) = make(title, near, TakesKeys::WithAClick, cx, made).await?;
+    lay(window.into(), near, cx, |screen, window, cx| {
+        let (area, k) = (area(screen, window, cx), units(window));
+        ((area.x as f32, area.y as f32), gpui::size(px(area.w as f32 / k), px(area.h as f32 / k)))
+    })
+    .await?;
+    Ok(window)
+}
+
+/// With whether there is a screen with the place `near`.
+async fn make<V: Render>(title: &'static str, near: Option<(i32, i32)>, keys: TakesKeys, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<(WindowHandle<V>, bool)> {
+    let known = near.and_then(|at| cx.update(|cx| screens(cx).into_iter().find(|on| holds(&on.screen, at))));
+    let options = WindowOptions {
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: known.as_ref().and_then(|on| on.display),
+        // (It never becomes the active window, and one that isn't gets at most 30 pictures a second otherwise.)
+        inactive_frame_interval: None,
+        ..Default::default()
+    };
+    let mut options = for_desktop(options);
+    if let (WindowKind::LayerShell(layer), TakesKeys::Never) = (&mut options.kind, keys) {
+        layer.keyboard_interactivity = KeyboardInteractivity::None;
+    }
+    Ok((cx.open_window(options, made).await?, known.is_some()))
+}
+
 /// Gives a window that was just opened its size and its place. X11 can choose the screen: the one with
 /// `near`, else the one with the pointer. `at` gets the screen, the size and how
 /// many units one of the window's is. Without a screen for it, the window goes.
 pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, at: impl FnOnce(&Screen, Size<Pixels>, f32) -> (f32, f32)) -> gpui::Result<()> {
-    let mut wanted = Some((size, at));
+    lay(window, near, cx, |screen, window, _| {
+        let finer = FINER.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|f| f.0 == *screen).map_or(1.0, |f| f.1);
+        let size = size(window.scale_factor() / finer);
+        (at(screen, size, units(window)), size)
+    })
+    .await
+}
+
+/// The same. `find` gives the place in the desktop's units, and the size.
+async fn lay(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, cx: &mut AsyncApp, find: impl FnOnce(&Screen, &mut Window, &mut App) -> ((f32, f32), Size<Pixels>)) -> gpui::Result<()> {
+    let mut wanted = Some(find);
     crate::faults::background(cx.background_executor(), crate::faults::Code::Background, look_up_screens).await;
     // (A second at most.)
     for _ in 0..100 {
         let done = window.update(cx, |_, window, cx| {
             let Some(screen) = screen_of(window, near, cx) else { return false };
-            if let Some((size, at)) = wanted.take() {
-                let finer = FINER.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|f| f.0 == screen).map_or(1.0, |f| f.1);
-                let size = size(window.scale_factor() / finer);
-                let origin = inside(&screen, at(&screen, size, units(window)), window);
-                window.set_bounds(Bounds { origin, size }, None);
+            if let Some(find) = wanted.take() {
+                let (at, size) = find(&screen, window, cx);
+                window.set_bounds(Bounds { origin: inside(&screen, at, window), size }, None);
                 sharecrab_picker::feel_pointer(window);
                 let measured = super::window::x11_number(window).map_or(Ok(()), windows::measure_again);
                 measured.unwrap_or_else(|e| crate::applog::line(&format!("Error: the window may not take clicks: {e:#}")));
@@ -221,6 +244,21 @@ pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: 
     }
     window.update(cx, |_, window, _| window.remove_window())?;
     Err(sharecrab_linux::Error::msg("the desktop doesn't tell a screen for the window"))
+}
+
+/// A place as the desktop tells it, in the units of these windows. (An X server on Wayland counts in units of its own.)
+pub fn in_our_units(place: Place) -> Place {
+    if !on_x11() || knows_pointer() {
+        return place;
+    }
+    let (real, ours) = (screens::list().unwrap_or_default(), windows::screens().unwrap_or_default());
+    let middle = (place.x + place.width as i32 / 2, place.y + place.height as i32 / 2);
+    let Some(on) = real.iter().find(|s| holds(s, middle)) else { return place };
+    let Some(as_ours) = ours.iter().find(|s| s.name == on.name) else { return place };
+    let k = as_ours.place.width as f32 / on.place.width.max(1) as f32;
+    let at = |v: i32, from: i32, to: i32| to + ((v - from) as f32 * k).round() as i32;
+    let long = |v: u32| (v as f32 * k).round() as u32;
+    Place { x: at(place.x, on.place.x, as_ours.place.x), y: at(place.y, on.place.y, as_ours.place.y), width: long(place.width), height: long(place.height) }
 }
 
 /// Where a window over all others begins: see `open`. Smaller than a point of a screen with a large

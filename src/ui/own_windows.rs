@@ -9,6 +9,8 @@ use super::*;
 pub(super) enum Comes {
     /// Straight in front of every other window, as when Windows opens something.
     InFront,
+    /// The same as the card of an update, where a window can open as one.
+    AsCard,
     /// Shown, but whatever is in use stays so (a game has the screen to itself).
     Behind,
     /// Off the screen, for pictures of the app.
@@ -37,6 +39,7 @@ pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32)
         window_min_size: least.map(|(w, h)| gpui::size(px(w), px(h))),
         ..Default::default()
     };
+    let options = if comes == Comes::AsCard { window::opens_as_card(options) } else { options };
     let made = cx.open_window(window::for_desktop(options), |window, cx| {
         style_title_bar(hwnd_of(window), pal().dark);
         make(window, cx)
@@ -55,7 +58,7 @@ pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32)
         // Placed here, where nothing of the app is in use: the window tells it of its new size.
         window::center_sized(hwnd, (w, h));
         match comes {
-            Comes::InFront => raise_window(hwnd),
+            Comes::InFront | Comes::AsCard => raise_window(hwnd),
             Comes::Behind => window::show_behind(hwnd),
             Comes::Aside => show_aside(hwnd),
         }

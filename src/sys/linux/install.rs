@@ -3,8 +3,9 @@
 pub use sharecrab_linux::install::{is_installed_copy, is_packed};
 use crate::icons::{ask_buttons, ask_head, check, col, row, set_colours, set_gradients, set_theme};
 use crate::sys::window;
-use gpui::{prelude::*, px, size, App, Bounds, Context, Entity, TitlebarOptions, Window, WindowBounds, WindowOptions};
-use crate::takeover::{self, Updated};
+use gpui::{prelude::*, px, size, App, Context, Entity, TitlebarOptions, Window, WindowBounds, WindowOptions};
+use crate::sys::shutter::{play, ToCard, What};
+use crate::takeover::{self, Shows, Updated};
 use sharecrab_linux::install as system;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,36 +17,88 @@ pub fn install(folder: &Path) -> Result<(), String> {
     let new = !system::is_installed();
     system::install(folder).map_err(|e| format!("Sharecrab couldn't be installed: {e:#}"))?;
     if !crate::native::installed_runs() {
-        note(new);
+        note(new, true);
         println!("Sharecrab is installed. Start it from the menu of your programs.");
         return Ok(());
     }
     println!("Sharecrab is installed.");
     // (The files are right already, so one that can't be closed doesn't stop the installation. Without a
     // desktop, as in a remote shell, the new one couldn't start.)
-    let desktop = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
-    if desktop {
-        println!("The one that runs is closing\u{2026}");
+    if !has_desktop() {
+        note(new, true);
+        println!("{AGAIN}");
+        return Ok(());
     }
-    let ended = desktop && crate::native::end_running();
-    // (It saves its settings when it ends.)
-    note(new);
-    if ended && system::start().is_ok() {
-        println!("The new Sharecrab runs.");
+    println!("The one that runs is closing\u{2026}");
+    let goes_on = move |card: Option<ToCard>| {
+        if let Some(card) = &card {
+            card.wait_until_shown();
+        }
+        let ended = crate::native::end_running();
+        // (It saves its settings when it ends.)
+        note(new, card.is_none());
+        let started = ended && card.map_or_else(|| system::start().is_ok(), start_under);
+        println!("{}", if started { "The new Sharecrab runs." } else { AGAIN });
+    };
+    if crate::sys::over::can() {
+        play(What::Install(crate::VERSION.into()), None, move |card| {
+            goes_on(Some(card));
+            None
+        });
     } else {
-        println!("Exit Sharecrab and start it again to use the new one. If it doesn't close, sign out and in again.");
+        goes_on(None);
     }
     Ok(())
 }
 
-/// What the installed Sharecrab does at its first start, told through the settings that are there.
-fn note(new: bool) {
+const AGAIN: &str = "Exit Sharecrab and start it again to use the new one. If it doesn't close, sign out and in again.";
+
+fn has_desktop() -> bool {
+    let named = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    named && sharecrab_linux::screens::list().is_ok_and(|all| !all.is_empty())
+}
+
+/// The installed Sharecrab starts under the shutter of this card, where the one before was.
+fn start_under(mut card: ToCard) -> bool {
+    card.closed();
+    let started = system::start_with(&card.starts()).map(|mut new| {
+        card.started(new.id());
+        let (since, mut up) = (Instant::now(), None);
+        while since.elapsed() < TURN {
+            if up.is_none() && crate::native::installed_runs() {
+                card.up();
+                up = Some(Instant::now());
+            }
+            if up.is_some_and(|up| up.elapsed() >= STAYS) {
+                return true;
+            }
+            if !matches!(new.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // (It can have ended because another one runs.)
+        crate::native::installed_runs()
+    });
+    let runs = started.unwrap_or(false);
+    if !runs {
+        card.failed();
+    }
+    runs
+}
+
+/// How long the new one has to run before that is said.
+const STAYS: Duration = Duration::from_secs(2);
+
+/// What the installed Sharecrab does at its first start, told through the settings that are there. `shutter`: it
+/// shows it itself.
+fn note(new: bool, shutter: bool) {
     // (Without any, it finds out itself that it's new.)
     if !crate::settings::data_dir().exists() {
         return;
     }
     let mut s = crate::settings::Settings::load();
-    s.shutter_next = true;
+    s.shutter_next = shutter;
     // Kept settings can say that Sharecrab was listed to start with the desktop. Removing it took that
     // away, so the first start of a new installation lists it again.
     s.autostart_listed &= !new;
@@ -80,7 +133,7 @@ pub fn uninstall(yes: bool) -> Result<(), String> {
         set_gradients(s.gradients);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.0), px(280.0)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(window::middle(size(px(460.0), px(280.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some(LEAVE.into()), ..Default::default() }),
             is_resizable: false,
             ..Default::default()
@@ -204,25 +257,29 @@ fn the_window_stays_during_the_removal() {
 
 /// What each running copy of this program file was started with, but this one.
 pub fn arguments_of(exe: &Path) -> Vec<Vec<std::ffi::OsString>> {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::ffi::OsStringExt;
+    let of = |id: u32| {
+        // Each one ends with a zero byte, the program's name is the first.
+        let line = std::fs::read(format!("/proc/{id}/cmdline")).ok()?;
+        Some(line.strip_suffix(&[0]).unwrap_or(&line).split(|b| *b == 0).skip(1).map(|a| std::ffi::OsString::from_vec(a.to_vec())).collect())
+    };
+    copies_of(exe).into_iter().filter_map(of).collect()
+}
+
+/// The processes that run this program file, but this one.
+pub fn copies_of(exe: &Path) -> Vec<u32> {
+    use std::os::unix::ffi::OsStrExt;
     let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let me = std::process::id();
     // (Only the numbers are programs: "self" and "thread-self" there are this one again.)
-    let is_other = |p: &std::fs::DirEntry| p.file_name().to_str().and_then(|n| n.parse().ok()).is_some_and(|id: u32| id != me);
-    let programs = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(is_other);
-    programs
-        .filter_map(|p| {
-            let runs = std::fs::read_link(p.path().join("exe")).ok()?;
-            // (Said behind the path of a program whose file was replaced.)
-            let runs = runs.as_os_str().as_bytes();
-            if runs.strip_suffix(b" (deleted)").unwrap_or(runs) != exe.as_os_str().as_bytes() {
-                return None;
-            }
-            // Each one ends with a zero byte, the program's name is the first.
-            let line = std::fs::read(p.path().join("cmdline")).ok()?;
-            Some(line.strip_suffix(&[0]).unwrap_or(&line).split(|b| *b == 0).skip(1).map(|a| std::ffi::OsString::from_vec(a.to_vec())).collect())
-        })
-        .collect()
+    let programs = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|p| p.file_name().to_str()?.parse().ok());
+    let is_copy = |id: &u32| {
+        let Ok(runs) = std::fs::read_link(format!("/proc/{id}/exe")) else { return false };
+        // (Said behind the path of a program whose file was replaced.)
+        let runs = runs.as_os_str().as_bytes();
+        *id != me && runs.strip_suffix(b" (deleted)").unwrap_or(runs) == exe.as_os_str().as_bytes()
+    };
+    programs.filter(is_copy).collect()
 }
 
 #[cfg(test)]
@@ -269,13 +326,29 @@ pub fn starts(package: &Path) -> Result<std::process::Command, String> {
     // (The fingerprint was saved with it: `updates::download`.)
     let sum = std::fs::read_to_string(format!("{}.sha256", package.display())).map_err(|e| e.to_string())?;
     let folder = system::unpack(package, &sum).map_err(|e| format!("{e:#}"))?;
-    Ok(std::process::Command::new(folder.join("sharecrab")))
+    let mut program = std::process::Command::new(folder.join("sharecrab"));
+    if let Some(began) = crate::sys::cardpicture::since() {
+        program.env(CARD_BEGAN, began.to_string());
+    }
+    Ok(program)
+}
+
+/// When the C and the waves of the card began to move that the Sharecrab before shows, in milliseconds since 1970: its update
+/// goes on from there. (Version 0.5.0 doesn't tell it.)
+const CARD_BEGAN: &str = "SHARECRAB_CARD_BEGAN";
+
+pub fn card_began() -> Option<[Instant; 2]> {
+    let began = std::env::var(CARD_BEGAN).ok()?.parse().ok()?;
+    let ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH + Duration::from_millis(began)).ok()?;
+    Some([Instant::now().checked_sub(ago)?; 2])
 }
 
 /// The installed Sharecrab, and the unpacked package that takes its place.
 struct Taking {
     exe: PathBuf,
     folder: PathBuf,
+    /// What shows it, if anything does.
+    card: Option<ToCard>,
 }
 
 impl takeover::Place for Taking {
@@ -286,7 +359,16 @@ impl takeover::Place for Taking {
         system::prepare(&self.folder).map_err(|e| format!("Couldn't copy Sharecrab into its folder: {e:#}"))
     }
     fn close(&self) -> Result<(), String> {
-        if crate::native::end_running() { Ok(()) } else { Err("Sharecrab is still busy.".into()) }
+        if let Some(card) = &self.card {
+            card.wait_until_shown();
+        }
+        if !crate::native::end_running() {
+            return Err("Sharecrab is still busy.".into());
+        }
+        if let Some(card) = &self.card {
+            card.closed();
+        }
+        Ok(())
     }
     fn put_in(&self) -> Result<(), String> {
         system::put_in(&self.folder).map_err(|e| format!("Couldn't put the new Sharecrab in its place: {e:#}"))
@@ -310,25 +392,48 @@ pub fn prepare() -> Result<(), String> {
     system::prepare(&package().ok_or("The package is gone.")?).map_err(|e| format!("{e:#}"))
 }
 
-/// The program of a downloaded package takes the installed one's place (see `takeover::update`).
-pub fn update(args: &[&str]) -> Result<(), String> {
+/// The program of a downloaded package takes the installed one's place (see `takeover::update`). Asked for with
+/// "Install now", without arguments: on a card, from which the new one's window comes.
+pub fn update(args: &'static [&'static str]) -> Result<(), String> {
     let folder = package().ok_or("The package is gone.")?;
     let exe = system::program().map_err(|e| format!("{e:#}"))?;
     // (Its name without the version is the folder's in the package.)
     let from = PathBuf::from(format!("{}.tar.gz", folder.display()));
-    let done = takeover::update(&Taking { exe, folder }, &from, args, ());
-    takeover::log(&from, &done);
-    let _ = system::remove_unpacked();
-    match done {
-        Updated::Runs => Ok(()),
-        Updated::PutBack(e) | Updated::Not(e) => Err(e),
+    let version = crate::updates::release_of_setup(&from).unwrap_or_else(|| crate::VERSION.into());
+    let work = move |card: Option<ToCard>| {
+        let taking = Taking { exe, folder, card: card.clone() };
+        let done = match card {
+            Some(card) => takeover::update(&taking, &from, args, card),
+            None => takeover::update(&taking, &from, args, ()),
+        };
+        takeover::log(&from, &done);
+        let _ = system::remove_unpacked();
+        done
+    };
+    if !args.is_empty() || !crate::sys::over::can() {
+        return match work(None) {
+            Updated::Runs => Ok(()),
+            Updated::PutBack(e) | Updated::Not(e) => Err(e),
+        };
     }
+    let (tell, told) = std::sync::mpsc::channel();
+    let was = crate::settings::Settings::load().after_update_window;
+    play(What::Update(version), was, move |card| {
+        let (said, shown) = match work(Some(card)) {
+            Updated::Runs => (Ok(()), None),
+            Updated::PutBack(e) => (Err(e), None),
+            Updated::Not(e) => (Err(e.clone()), Some(e)),
+        };
+        let _ = tell.send(said);
+        shown
+    });
+    told.recv().unwrap_or_else(|_| Err("The update stopped.".into()))
 }
 
 /// An update that was stopped after its swap is brought to its end.
 pub fn finish_update() {
     if let Ok(exe) = system::program() {
-        takeover::finish(&Taking { exe, folder: PathBuf::new() });
+        takeover::finish(&Taking { exe, folder: PathBuf::new(), card: None });
     }
 }
 

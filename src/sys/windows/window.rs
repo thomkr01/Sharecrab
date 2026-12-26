@@ -107,6 +107,16 @@ pub fn hide(hwnd: isize) {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE) };
 }
 
+/// The main window goes, and the update's card comes in its middle.
+pub fn gives_way_to_card(hwnd: isize) {
+    hide(hwnd);
+}
+
+/// The options of a window that comes as the update's card. (Here it's made one while it's hidden: `native::as_card`.)
+pub fn opens_as_card(options: gpui::WindowOptions) -> gpui::WindowOptions {
+    options
+}
+
 /// Send the window a pointer message as Windows would; the real pointer stays where it is.
 pub fn point_at(hwnd: isize, what: u32, with: usize, at: Pos2, scale: f32) {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;

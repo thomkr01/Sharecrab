@@ -715,7 +715,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
     let view = wordmark_view().0;
     let mark_w = width * MARK_WIDE;
     let mark_h = mark_w * view[3] / view[2];
-    let mark_top = mark_top.unwrap_or(if title.is_some() { titled_top(height) } else { (height * 0.78 - mark_h) / 2.0 });
+    let mark_top = mark_top.unwrap_or(if title.is_some() { titled_top(height) } else { untitled_top((width, height)) });
     let mark_px = ((mark_w * scale).round().max(1.0) as u32, (mark_h * scale).round().max(1.0) as u32);
     let theme = theme();
     let state = window.use_keyed_state(key, cx, |_, cx| {
@@ -844,6 +844,12 @@ pub fn titled_top(height: f32) -> f32 {
     height * 0.11
 }
 
+/// And in one that says nothing: it stands in the middle, above the waves.
+pub fn untitled_top((width, height): (f32, f32)) -> f32 {
+    let view = wordmark_view().0;
+    (height * 0.78 - width * MARK_WIDE * view[3] / view[2]) / 2.0
+}
+
 /// The room the wordmark's picture leaves around its letters, as a part of the letters' height.
 const WORDMARK_ROOM: f32 = 0.06;
 
@@ -939,7 +945,6 @@ pub const LOADING_FRAMES: usize = 180;
 
 /// How far the loading animation was (in its pictures), and when.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(windows), allow(dead_code))] // (Only the setup asks.)
 pub struct Turn {
     pub at: f32,
     pub then: Instant,

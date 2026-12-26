@@ -4,6 +4,7 @@
 
 use crate::capture::Rect;
 use crate::icons::pal;
+use crate::sys::under::Under;
 use crate::titlebar::{button, title_bar, Bar, Button};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, Point, ResizeEdge, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
@@ -16,6 +17,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 /// The main window, whether it's open or not.
 pub const MAIN: isize = 1;
@@ -42,6 +44,8 @@ thread_local! {
     static MAIN_HANDLE: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
     /// Where the main window is, or was when it closed.
     static MAIN_PLACE: Cell<Option<WindowBounds>> = const { Cell::new(None) };
+    /// The shutter that it opens under, until that is gone.
+    static UNDER_NOW: Cell<Option<Under>> = const { Cell::new(None) };
     /// What each window does about its close button, for the title bar that Sharecrab draws.
     static CLOSING: RefCell<HashMap<isize, Closing>> = RefCell::new(HashMap::new());
 }
@@ -69,45 +73,42 @@ pub fn start(cx: &mut App) {
 
 /// Keep how the main window is opened. `opened` makes its contents, each time again.
 pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'static, opened: impl Fn(&mut Window, &mut App) -> gpui::Entity<V> + Clone + 'static) {
+    let options = Rc::new(options);
     let open = move |bounds: Option<WindowBounds>, cx: &mut AsyncApp| {
-        let opened = opened.clone();
-        let made = cx.update(|cx| {
-            let mut options = for_desktop(options(cx));
-            match bounds {
-                Some(WindowBounds::Maximized(b)) => options.window_bounds = Some(WindowBounds::Maximized(middle(b.size, cx))),
-                Some(b) => options.window_bounds = Some(WindowBounds::Windowed(middle(b.get_bounds().size, cx))),
-                None => {}
-            }
-            cx.open_window(options, move |window, cx| {
-                MAIN_HANDLE.set(Some(window.window_handle()));
-                MAIN_OPEN.store(true, Ordering::SeqCst);
-                MAIN_AWAY.store(false, Ordering::SeqCst);
-                MAIN_PLACE.set(Some(window.window_bounds()));
-                let view = opened(window, cx);
-                // (The desktop's questions come after the shutter.)
-                super::shutter::start(window, cx, ask_the_desktop);
-                view.update(cx, |_, cx| {
-                    cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach();
-                    cx.observe_window_activation(window, |_, window, _| MAIN_AWAY.store(!window.is_window_active(), Ordering::SeqCst)).detach();
-                });
-                view
-            })
-        });
+        let (opened, options) = (opened.clone(), options.clone());
         cx.spawn(async move |cx| {
+            let mut options = cx.update(|cx| {
+                let mut options = for_desktop(options(cx));
+                let bounds = bounds.or(options.window_bounds);
+                options.window_bounds = bounds.map(|b| match b {
+                    WindowBounds::Maximized(b) => WindowBounds::Maximized(placed(b, cx)),
+                    b => WindowBounds::Windowed(placed(b.get_bounds(), cx)),
+                });
+                options
+            });
+            under_shutter(&mut options, cx).await;
+            let made = cx.update(|cx| {
+                cx.open_window(options, move |window, cx| {
+                    MAIN_HANDLE.set(Some(window.window_handle()));
+                    MAIN_OPEN.store(true, Ordering::SeqCst);
+                    MAIN_AWAY.store(false, Ordering::SeqCst);
+                    MAIN_PLACE.set(Some(window.window_bounds()));
+                    let view = opened(window, cx);
+                    view.update(cx, |_, cx| {
+                        cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach();
+                        cx.observe_window_activation(window, |_, window, _| MAIN_AWAY.store(!window.is_window_active(), Ordering::SeqCst)).detach();
+                    });
+                    view
+                })
+            });
             let made = made.await;
             OPENING.store(false, Ordering::SeqCst);
             match made {
                 Ok(window) => {
+                    // (The second call comes only when its first picture is drawn.)
                     let _ = window.update(cx, |_, window, _| {
                         window.activate_window();
-                        // (An X11 desktop chooses the place of a new window itself. A Wayland one never lets a
-                        // window choose.)
-                        let back = bounds.filter(|_| super::over::knows_pointer());
-                        window.on_next_frame(move |window, cx| {
-                            if let Some(WindowBounds::Windowed(place)) = back {
-                                set_place(window, Bounds { size: most(place.size, Some(place.center()), cx), ..place }, cx);
-                            }
-                        });
+                        window.on_next_frame(|window, _| window.on_next_frame(|_, cx| is_drawn(cx)));
                     });
                 }
                 Err(e) => {
@@ -120,6 +121,60 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
     };
     MAIN_WINDOW.set(Some(Box::new(open)));
 }
+
+/// Where a window that was there opens again: on X11 at its place, if that is still on a screen. A Wayland
+/// desktop never lets a window choose.
+fn placed(was: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
+    if super::over::knows_pointer() && cx.displays().iter().any(|screen| screen.bounds().contains(&was.center())) {
+        return Bounds { size: most(was.size, Some(was.center()), cx), ..was };
+    }
+    middle(was.size, cx)
+}
+
+/// The shutter that the main window is under.
+pub fn under() -> Option<Under> {
+    UNDER_NOW.get()
+}
+
+/// The main window opens under this shutter, in the place that it says.
+pub fn open_under(under: Under) {
+    let [x, y, w, h] = under.at.map(|v| v as f32);
+    open_at(&[x, y, w, h, f32::from(under.full)]);
+    UNDER_NOW.set(Some(under));
+}
+
+/// The main window stays back until the shutter covers its place, if it comes through one.
+async fn under_shutter(options: &mut WindowOptions, cx: &mut AsyncApp) {
+    let Some(place) = options.window_bounds.as_ref().map(told) else { return };
+    if UNDER_NOW.get().is_none() {
+        let started = crate::faults::background(cx.background_executor(), crate::faults::Code::Background, move || super::shutter::beside(place)).await;
+        UNDER_NOW.set(started.flatten());
+    }
+    let Some(under) = UNDER_NOW.get() else { return };
+    let since = std::time::Instant::now();
+    while !under.may_show(since) {
+        cx.background_executor().timer(Duration::from_millis(5)).await;
+    }
+}
+
+/// The main window has its first picture: the shutter may open. The desktop's questions come after it.
+fn is_drawn(cx: &mut App) {
+    let Some(under) = UNDER_NOW.get() else { return ask_the_desktop() };
+    crate::updates::only_setup(&under.name());
+    cx.spawn(async move |cx| {
+        let since = std::time::Instant::now();
+        while under.goes_on() && since.elapsed() < SHUTTER_TAKES {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+        }
+        UNDER_NOW.set(None);
+        ask_the_desktop();
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
+}
+
+/// Longer than any shutter plays.
+const SHUTTER_TAKES: Duration = Duration::from_secs(15);
 
 fn not_opened(why: &impl std::fmt::Display) {
     crate::faults::log(crate::faults::Code::Program, format!("the window couldn't be opened: {why}"));
@@ -147,12 +202,23 @@ pub async fn try_one(cx: &mut AsyncApp) {
     }
 }
 
-/// Where the main window is: x, y, width, height, and 1 when maximised.
+/// Where the main window is: x, y, width, height, and 1 when maximised. Where it can't choose its
+/// place, also the four numbers of its place on the screen, if the desktop tells them.
 pub fn main_place() -> Option<Vec<f32>> {
-    let place = MAIN_PLACE.get()?;
+    let mut place = told(&MAIN_PLACE.get()?).to_vec();
+    if !super::over::knows_pointer() {
+        // (The update's card grows to there.)
+        let own = |w: &sharecrab_linux::Seen| w.process == Some(std::process::id()) && w.title == crate::APP_NAME;
+        let seen = sharecrab_linux::around::windows().ok().and_then(|all| all.into_iter().find(own));
+        place.extend(seen.map(|w| super::over::in_our_units(w.place)).into_iter().flat_map(|p| [p.x as f32, p.y as f32, p.width as f32, p.height as f32]));
+    }
+    Some(place)
+}
+
+fn told(place: &WindowBounds) -> [f32; 5] {
     let at = place.get_bounds();
     let full = matches!(place, WindowBounds::Maximized(_));
-    Some(vec![at.origin.x.into(), at.origin.y.into(), at.size.width.into(), at.size.height.into(), f32::from(full)])
+    [at.origin.x.into(), at.origin.y.into(), at.size.width.into(), at.size.height.into(), f32::from(full)]
 }
 
 /// The main window opens in the size that `main_place` found, and on X11 in its place.
@@ -201,24 +267,44 @@ fn layer() -> WindowKind {
 
 /// Where a new window of this size opens: in the middle, and no larger than its screen has room for.
 pub fn middle(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
-    Bounds::centered(None, most(size, None, cx), cx)
+    let size = most(size, None, cx);
+    let Some((free, k)) = free_at(None, cx).filter(|_| super::over::knows_pointer()) else { return Bounds::centered(None, size, cx) };
+    // (GPUI has all screens of an X server as one, whose middle can be between two.)
+    let [left, _, top, _] = windows::frame().unwrap_or_default().map(|v| v as f32);
+    let place = |from: i32, room: u32, long: Pixels, frame: f32| px((from as f32 + ((room as f32 - f32::from(long) * k) / 2.0).max(frame)).round() / k);
+    Bounds::new(point(place(free.x, free.width, size.width, left), place(free.y, free.height, size.height, top)), size)
+}
+
+/// This size, or what is left of `free` with so many title bars and the sides of a frame.
+pub fn within(wanted: Size<Pixels>, free: (f32, f32), bars: f32) -> Size<Pixels> {
+    wanted.min(&size(px(free.0 - 2.0 * EDGE), px(free.1 - bars * crate::titlebar::HEIGHT)))
+}
+
+/// Whether Sharecrab draws the main window's title bar, for which there is room in its size.
+pub fn own_bar(settings: &crate::settings::Settings) -> bool {
+    crate::glass::missing().is_none() && settings.glass
 }
 
 /// This size, or what the screen with `at` (else the one with the pointer) leaves free under a title bar and
 /// between the sides of a frame.
 fn most(wanted: Size<Pixels>, at: Option<Point<Pixels>>, cx: &App) -> Size<Pixels> {
-    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k - 2.0 * EDGE), px(free.height as f32 / k - bars * crate::titlebar::HEIGHT)));
+    let within = |free: Place, k: f32, bars: f32| within(wanted, (free.width as f32 / k, free.height as f32 / k), bars);
     if !super::over::knows_pointer() {
         // (Sway puts the window in the middle without its bar, which then goes on top.)
         return sharecrab_linux::around::free().map_or(wanted, |free| within(free, 1.0, 2.0));
     }
+    free_at(at, cx).map_or(wanted, |(free, k)| within(free, k, 1.0))
+}
+
+/// What that screen of an X server leaves free, and how many of its points one of a window's units is.
+fn free_at(at: Option<Point<Pixels>>, cx: &App) -> Option<(Place, f32)> {
     let (screens, all) = (windows::screens().unwrap_or_default(), cx.primary_display().map(|all| f32::from(all.bounds().size.width)));
     let right = screens.iter().map(|s| s.place.x + s.place.width as i32).max();
     // (X11 has one scale. GPUI has all screens as one, in units of it.)
     let k = right.zip(all).map_or(1.0, |(right, all)| right as f32 / all);
     let at = at.map(|at| ((f32::from(at.x) * k) as i32, (f32::from(at.y) * k) as i32)).or_else(|| windows::pointer().ok());
     let on = screens.iter().find(|s| at.is_some_and(|at| super::over::holds(s, at))).or(screens.first());
-    on.map_or(wanted, |on| within(windows::free(&on.place), k, 1.0))
+    on.map(|on| (windows::free(&on.place), k))
 }
 
 /// These options with what a Linux desktop wants to know. The person sees the name of a window that is
@@ -232,7 +318,7 @@ pub fn for_desktop(options: WindowOptions) -> WindowOptions {
         window_bounds: options.window_bounds.or_else(|| over.then(super::over::first_bounds)),
         ..options
     };
-    WindowOptions { focus: true, show: true, app_id: Some(sharecrab_linux::APP_ID.into()), window_decorations: Some(WindowDecorations::Server), icon: icon_for_x11(), ..options }
+    WindowOptions { focus: true, show: true, app_id: Some(sharecrab_linux::APP_ID.into()), window_decorations: options.window_decorations.or(Some(WindowDecorations::Server)), icon: icon_for_x11(), ..options }
 }
 
 /// X11 has the icon from the window; Wayland takes it from the installed program.
@@ -270,6 +356,42 @@ pub fn hide(hwnd: isize) {
     });
 }
 
+/// The main window goes once the update's card is drawn over it (`native::as_card`).
+pub fn gives_way_to_card(_: isize) {}
+
+/// The options of a window that is the update's card from its first picture on: in the middle of the main one,
+/// without a title bar.
+pub fn opens_as_card(options: WindowOptions) -> WindowOptions {
+    let main = MAIN_PLACE.get().filter(|_| visible(MAIN));
+    let card = main.or(options.window_bounds).map(|over| WindowBounds::Windowed(card_over(over.get_bounds())));
+    WindowOptions { window_bounds: card, window_decorations: Some(WindowDecorations::Client), ..options }
+}
+
+/// Where the card is in the middle of a window that was there. (A Wayland desktop puts it in the middle of the screen.)
+fn card_over(window: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (w, h) = crate::sys::cardpicture::UPDATE_CARD;
+    Bounds::centered_at(window.center(), size(px(w), px(h)))
+}
+
+/// The update's window becomes the card, if it isn't one yet, and the main window goes once that is drawn.
+pub fn become_card(hwnd: isize, wanted: Size<Pixels>) {
+    later(move |cx| {
+        with(hwnd, cx, |window, cx| {
+            if window.window_decorations() == Decorations::Server || window.viewport_size() != wanted {
+                own_title_bar(window, true);
+                if super::over::knows_pointer() {
+                    set_place(window, card_over(window.bounds()), cx);
+                } else {
+                    window.resize(wanted);
+                }
+            }
+            // (The second call comes only when it's drawn.)
+            window.on_next_frame(|window, _| window.on_next_frame(|_, _| hide(MAIN)));
+            window.refresh();
+        });
+    });
+}
+
 /// The window comes to the front; the main one is opened when it isn't there.
 pub fn raise_window(hwnd: isize) {
     later(move |cx| {
@@ -283,10 +405,6 @@ pub fn raise_window(hwnd: isize) {
         }
         with(hwnd, cx, |window, _| window.activate_window());
     });
-}
-
-pub fn resize(hwnd: isize, (w, h): (f32, f32)) {
-    later(move |cx| with(hwnd, cx, |window, _| window.resize(size(px(w), px(h)))));
 }
 
 /// Give a window this size, and on X11 this place.

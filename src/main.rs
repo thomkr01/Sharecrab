@@ -426,16 +426,15 @@ fn main() -> Ended {
         }
     }
 
-    #[cfg(windows)]
-    if let Some(under) = sys::shutter::Under::from_arguments(&args).filter(|_| !matches!(opens, ui::Opens::Hidden)) {
+    if let Some(under) = sys::under::Under::from_arguments(&args).filter(|_| !matches!(opens, ui::Opens::Hidden)) {
         opens = ui::Opens::Under(under, if let ui::Opens::At(_, page) = opens { page } else { None });
     }
 
     let _ = STARTED.set(std::time::Instant::now());
-    // (On Windows the setup shows the shutter.)
+    // (On Windows the setup shows the shutter of a first start.)
     #[cfg(target_os = "linux")]
     if shot.is_none() && !bench {
-        sys::shutter::first_start(!matches!(opens, ui::Opens::Hidden), args.iter().any(|a| a == "--after-update"));
+        sys::shutter::first_start(!matches!(opens, ui::Opens::Hidden), matches!(opens, ui::Opens::Under(..)));
     }
     #[cfg(target_os = "linux")]
     sys::files::keep_private();
@@ -537,6 +536,10 @@ fn main() -> Ended {
 #[cfg(target_os = "linux")]
 fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let has = |a: &str| args.iter().any(|x| x == a);
+    // The card and the shutter beside a first start.
+    if sys::shutter::is_beside(args).is_some() {
+        return Some(Ok(()));
+    }
     if has("--quit") {
         return Some(if native::end_running() { Ok(()) } else { Err("Sharecrab is still running.".into()) });
     }

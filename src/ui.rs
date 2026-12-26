@@ -264,8 +264,7 @@ pub enum Opens {
     /// Where it was before an update (x, y, width, height, maximised), and its page.
     At(Vec<f32>, Option<String>),
     /// Behind the shutter of the setup that installed or updated it, with the page from before an update.
-    #[cfg(windows)]
-    Under(crate::sys::shutter::Under, Option<String>),
+    Under(crate::sys::under::Under, Option<String>),
 }
 
 /// Do this once nothing of the app is in use: a window moved or sized from here tells the app,
@@ -379,8 +378,10 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     // Sharecrab goes on without a window.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
-    if let Opens::At(p, _) = &opens {
-        window::open_at(p);
+    match &opens {
+        Opens::At(p, _) => window::open_at(p),
+        Opens::Under(under, _) => window::open_under(*under),
+        _ => {}
     }
     let settings = shared.clone();
     let app = cx.new(|cx| App::new(window::MAIN, cx, shared, rx, shot));
@@ -389,9 +390,9 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
         kept.update(cx, |app, cx| app.hook(window, cx));
         kept.clone()
     };
-    let own_bar = move || crate::glass::missing().is_none() && settings.settings().glass;
+    let own_bar = move || window::own_bar(&settings.settings());
     window::keep_main(move |cx| main_window(titlebar::with_bar(size, own_bar()), own_bar(), cx), opened);
-    if let Opens::At(_, Some(page)) = &opens {
+    if let Opens::At(_, Some(page)) | Opens::Under(_, Some(page)) = &opens {
         app.update(cx, |app, _| app.open_named(page));
     }
     let hidden = matches!(opens, Opens::Hidden);

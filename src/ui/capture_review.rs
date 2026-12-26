@@ -177,7 +177,9 @@ pub fn run() {
             }
         })
         .detach();
+        let (w, h) = (980., 660.);
         let options = WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(crate::sys::window::middle(size(px(w), px(h)), cx))),
             show: false,
             focus: false,
             window_min_size: Some(size(px(740.), px(430.))),
@@ -191,7 +193,7 @@ pub fn run() {
         cx.spawn(async move |cx| {
             let Ok(made) = made.await else { std::process::exit(2) };
             if let Ok(hwnd) = made.update(cx, |_, window, _| hwnd_of(window)) {
-                crate::sys::window::show_sized(hwnd, (980., 660.));
+                crate::sys::window::show_sized(hwnd, (w, h));
             }
         })
         .detach();

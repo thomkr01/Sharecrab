@@ -1239,11 +1239,11 @@ pub(crate) mod setup {
     };
     use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme, Turn};
     use crate::native::as_card;
-    use crate::sys::updatecard::{go, look, main_place, to_window, UPDATE_CARD};
-    use crate::sys::shutter::{Running, Shutter, Told, Turned, Under};
-    use gpui::{
-        div, prelude::*, px, App, Context, Window, WindowOptions,
-    };
+    use crate::sys::cardpicture::UPDATE_CARD;
+    use crate::sys::under::Under;
+    use crate::sys::updatecard::{go, look, main_place, to_window};
+    use crate::sys::shutter::{Running, Shutter, Told, Turned};
+    use gpui::{div, prelude::*, px, App, Context, Window, WindowOptions};
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;

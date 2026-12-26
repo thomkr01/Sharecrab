@@ -6,7 +6,7 @@ use crate::sys::shutter::picture;
 
 /// The C of the setup's card at 100 %, at one of its pictures.
 fn card(frame: usize) -> Start {
-    Start { at: (45.0, -28.0), half: 27.0, frame: frame as f32, card: [-260.0, -125.0, 260.0, 125.0], alone: false }
+    Start { at: (45.0, -28.0), half: 27.0, frame: frame as f32, card: [-260.0, -125.0, 260.0, 125.0] }
 }
 
 /// One picture of a screen.
@@ -77,7 +77,7 @@ fn it_begins_only_out_of_the_turning_c_and_never_stands_still() {
 fn its_first_picture_is_the_one_on_the_card() {
     let mut turning = Turning::new();
     for frame in [0, 40, 66, 120] {
-        let start = Start { alone: true, ..card(frame) };
+        let start = card(frame);
         let (size, side) = ((520, 250), start.pixels());
         let c = turning.picture(start.picture(0.0), side);
         let is = &picture(&[pose(size, 0.0, &start, 0.0, None)], &c).unwrap()[0];
@@ -89,8 +89,10 @@ fn its_first_picture_is_the_one_on_the_card() {
                 to[v] = c[v] + (u32::from(to[v]) * u32::from(255 - c[3]) / 255) as u8;
             }
         }
-        // (Its corners belong to the outermost shadow, which is as good as clear.)
-        let most = is.pixels().zip(was.pixels()).map(|(a, b)| (0..3).map(|v| a[v].abs_diff(b[v])).max().unwrap()).max().unwrap();
+        // (Where it's clear, the card is seen through it.)
+        let over = |a: u8, clear: u8, b: u8| a.saturating_add((u32::from(b) * u32::from(255 - clear) / 255) as u8);
+        let most = is.pixels().zip(was.pixels()).map(|(a, b)| (0..3).map(|v| over(a[v], a[3], b[v]).abs_diff(b[v])).max().unwrap()).max().unwrap();
+        assert!(is.pixels().filter(|p| p[3] == 255).count() as f32 > start.half * start.half, "the C is on it");
         assert!(most <= 5, "{frame}: {most}");
     }
 }
@@ -100,7 +102,7 @@ fn its_blades_are_where_the_cards_are() {
     let mut turning = Turning::new();
     let side = 200;
     for frame in (0..LOADING_FRAMES).step_by(5) {
-        let start = Start { at: (0.0, 0.0), half: side as f32 / 2.0, frame: frame as f32, card: [-100.0, -100.0, 100.0, 100.0], alone: false };
+        let start = Start { at: (0.0, 0.0), half: side as f32 / 2.0, frame: frame as f32, card: [-100.0, -100.0, 100.0, 100.0] };
         let mut pose = pose((side, side), 0.0, &start, 0.0, None);
         pose.loading = [0.0; 4];
         let was = turning.picture(frame, side);

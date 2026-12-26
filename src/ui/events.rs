@@ -368,11 +368,10 @@ impl App {
                     self.toast(if on { format!("Auto capture on: every {secs} s. Same hotkey or menu to stop.") } else { "Auto capture off.".to_string() }, false);
                 }
                 // (The first thing to be seen behind the shutter is Sharecrab itself: it asks afterwards.)
-                #[cfg(windows)]
-                Event::HotkeyProblems(p) if crate::sys::shutter::behind() => {
+                Event::HotkeyProblems(p) if crate::sys::under::behind() => {
                     self.hotkey_problems = p;
                     cx.spawn(async move |this, cx| {
-                        while crate::sys::shutter::behind() {
+                        while crate::sys::under::behind() {
                             cx.background_executor().timer(Duration::from_millis(50)).await;
                         }
                         // (The newest ones by then, and once. One that still waits as an event comes after these.)

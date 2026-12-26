@@ -1,6 +1,7 @@
 //! The update window and what was installed.
 
 use super::*;
+use crate::sys::cardpicture::UPDATE_CARD;
 
 pub(super) const UPDATE_SIZE: (f32, f32) = (460.0, 270.0);
 
@@ -9,15 +10,12 @@ pub(super) const UPDATE_SIZE: (f32, f32) = (460.0, 270.0);
 pub(super) struct UpdateWindow {
     pub(super) app: Entity<App>,
     pub(super) _seen: gpui::Subscription,
-    /// Made a bare card for the download.
-    pub(super) card: bool,
+    /// Made a bare card for the download, since then.
+    pub(super) card: Option<std::time::Instant>,
 }
 
 /// The version being installed, once its download is done.
 pub(in crate::ui) static UPDATE_INSTALLING: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
-
-/// The update window while it downloads: only the banner card, this big.
-pub(super) const UPDATE_CARD: (f32, f32) = (520.0, 250.0);
 
 impl Render for UpdateWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -47,15 +45,15 @@ impl Render for UpdateWindow {
             // (Once it's shown: its first placing gives it the size of a window with a title bar.)
             // (Made a card after this frame: a new size given while it's drawn doesn't reach the window's
             // layout, and the card would keep the question's size.)
-            if !self.card && visible(hwnd) {
-                self.card = true;
+            if self.card.is_none() && visible(hwnd) {
+                self.card = Some(crate::sys::cardpicture::begins());
                 // (Over Sharecrab's window, where the setup's card and the new window come too.)
                 let over = self.app.read(cx).shared.settings().after_update_window;
                 outside(cx, move || crate::native::as_card(hwnd, UPDATE_CARD, over.as_deref()));
             }
             let room = window.viewport_size();
             let banner = crate::icons::banner(
-                crate::icons::Banner { key: "update-banner", width: f32::from(room.width), height: f32::from(room.height), title: Some("Update in progress"), line: Some(line), progress, ..Default::default() },
+                crate::icons::Banner { key: "update-banner", width: f32::from(room.width), height: f32::from(room.height), title: Some("Update in progress"), line: Some(line), progress, began: self.card.map(|began| [began; 2]), ..Default::default() },
                 window,
                 cx,
             );
@@ -96,10 +94,14 @@ impl App {
     /// The update question as a window of its own, for when Sharecrab is in the tray.
     pub(in crate::ui) fn open_update_window(&mut self, cx: &mut Context<Self>) {
         let app = cx.entity();
-        let comes = if self.shot.is_some() { Comes::Aside } else { Comes::InFront };
+        let comes = match self.shot {
+            Some(_) => Comes::Aside,
+            None if self.update_downloading => Comes::AsCard,
+            None => Comes::InFront,
+        };
         cx.defer(move |cx| {
             if let Some(w) = app.read(cx).update_window {
-                if comes == Comes::InFront {
+                if comes != Comes::Aside {
                     let _ = w.update(cx, |_, window, _| raise_window(hwnd_of(window)));
                 }
                 return;
@@ -122,7 +124,7 @@ impl App {
                         })
                     })
                     .detach();
-                    UpdateWindow { _seen: cx.observe(&app, |_, _, cx| cx.notify()), app, card: false }
+                    UpdateWindow { _seen: cx.observe(&app, |_, _, cx| cx.notify()), app, card: None }
                 })
             });
         });

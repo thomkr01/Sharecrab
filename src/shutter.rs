@@ -3,8 +3,8 @@
 //! an update with "Install now".
 //!
 //! - here: how it moves, and what the shaders are told (shutter.hlsl and shutter.wgsl draw all of it).
-//! - `sys::shutter`: on Windows a window of the setup over the card and the app, which covers both while
-//!   the app starts; on Linux, where there is no card, a layer in the app's own window.
+//! - `sys::under`: how Sharecrab opens under it.
+//! - `sys::shutter`: a see-through window over the card and the app, which covers both while the app starts.
 //!
 //! The logo is a true iris with one blade missing: each blade turns around its place at the rim, and one
 //! angle moves them all. The loading animation (icons.rs) is the same iris, so the shutter can begin at any
@@ -116,8 +116,6 @@ pub struct Start {
     pub frame: f32,
     /// Left, top, right and bottom.
     pub card: [f32; 4],
-    /// The card isn't on the screen yet: the shutter draws all of it.
-    pub alone: bool,
 }
 
 impl Start {
@@ -287,9 +285,9 @@ pub fn pose(size: (u32, u32), corner: f32, start: &Start, t: f32, opens: Option<
     let lean = 1.0 - ease(t, FADES, UPRIGHT);
     let [side, back] = [side, back].map(|v| (v * lean).to_radians());
     let covers = opens.is_none_or(|at| t < at);
-    let solid = if !covers { 0.0 } else if start.alone { 1.0 } else { ease(t, 0.0, 0.35) };
+    let solid = if !covers { 0.0 } else { ease(t, 0.0, 0.35) };
     let half = start.half * first / far;
-    let letters = if !covers { 0.0 } else if start.alone { w + h } else { half * RIM + 1.5 };
+    let letters = if !covers { 0.0 } else { half * RIM + 1.5 };
     let five = blades();
     let (lit, shade) = colours(&five);
     Pose {

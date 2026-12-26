@@ -249,7 +249,7 @@ impl App {
         // shows the install on a card in the same place, closes this copy and starts the new one.
         self.update_downloading = true;
         self.update_hidden = false;
-        hide(self.hwnd);
+        window::gives_way_to_card(self.hwnd);
         self.open_update_window(cx);
         faults::spawn(Code::Update, move || {
             match crate::updates::still_offered(&shared, &version) {

@@ -1,337 +1,173 @@
-//! The shutter in the app's own window, when it opens first after an installation or an update: the C turns
-//! on the setup's card, closes over it and opens on the app. (There is no setup here, and no desktop lets a
-//! program place one window over another.)
+//! The shutter from a card to the app: a see-through window over all others, which holds the card, grows it to the
+//! size of Sharecrab's window and opens the shutter on that. One program draws all of it, so nothing has to fit
+//! together on the screen: the new version's setup after an update and an installation over another Sharecrab,
+//! and a program of its own beside a Sharecrab that starts for the first time (`beside`).
+//!
+//! Where a desktop can't show it (`Way::Card`), there is only the card until Sharecrab's window is there.
 
-use crate::icons::Turning;
-use crate::shutter::{bytes, is_over, pose, Pose, Start};
-use gpui::{div, prelude::*, AnyElement, AnyWindowHandle, App, Window};
-use gpui_platform_linux::gpui_renderer_wgpu::{wgpu, Overlay, UnderlayFrame, WgpuRenderer};
-use std::cell::{Cell, RefCell};
-use std::num::NonZeroU64;
-use std::rc::Rc;
+mod blades;
+mod cover;
+mod place;
+
+#[cfg(test)]
+pub use blades::{device, picture};
+pub use cover::{play, What};
+
+use crate::sys::under::Under;
+use crate::takeover::Shows;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 /// The next main window opens with it.
 static WANTED: AtomicBool = AtomicBool::new(false);
 
-thread_local! {
-    static PLAYS: RefCell<Option<(AnyWindowHandle, Rc<Clock>)>> = const { RefCell::new(None) };
-}
-
-#[derive(Default)]
-struct Clock {
-    /// When the window showed it first.
-    began: Cell<Option<Instant>>,
-    skipped: Cell<bool>,
-    /// The window was drawn anew when it opened.
-    opened: Cell<bool>,
-    /// The window's scale. (Wayland tells it only after the window was made.)
-    scale: Cell<f32>,
-}
-
-impl Clock {
-    /// Seconds as `pose` counts them.
-    fn now(&self) -> f32 {
-        -TURNS + self.began.get().map_or(0.0, |began| began.elapsed().as_secs_f32())
-    }
-
-    /// It's closed by then, and opens.
-    fn opens(&self) -> bool {
-        self.now() >= first((0, 0), 1.0).closes()
-    }
-
-    fn is_over(&self) -> bool {
-        self.skipped.get() || is_over(self.now(), Some(first((0, 0), 1.0).closes()))
-    }
-}
-
-/// How long the C only turns, and at which of its pictures the shutter takes over: it begins where the C
-/// swings back before its turn, and ends where it is fastest.
-const TURNS: f32 = 0.7;
-const TAKEN: f32 = 66.0;
-/// Half the width of the turning C's picture, at 100 %.
-const HALF: f32 = 60.0;
-
-/// Sharecrab starts: its next window opens through the shutter when Sharecrab is new here, was installed
-/// over another, or was updated. `opens`: with a window (an update in the tray never shows the shutter).
-pub fn first_start(opens: bool, after_update: bool) {
+/// Sharecrab starts: its next window opens through the shutter when Sharecrab is new here, or was installed
+/// over another while that didn't run. `opens`: with a window. (After an update, the setup shows it.)
+pub fn first_start(opens: bool, under: bool) {
     let new = !crate::settings::data_dir().exists();
     let mut s = crate::settings::Settings::load();
-    // (Not when the version from before is back.)
-    let updated = after_update && s.update_installed.is_some();
     let installed = std::mem::take(&mut s.shutter_next);
     if installed {
         s.save();
     }
-    if comes(opens, new || updated, installed) {
+    if !under && comes(opens, new, installed) {
         WANTED.store(crate::sys::pc::moves(), Ordering::Relaxed);
     }
 }
 
 /// (Installed while it didn't run, it may start in the tray: the shutter then waits for its first window.)
-fn comes(opens: bool, new_or_updated: bool, installed: bool) -> bool {
-    installed || opens && new_or_updated
+fn comes(opens: bool, new: bool, installed: bool) -> bool {
+    installed || opens && new
 }
 
 #[test]
-fn an_update_in_the_tray_never_shows_the_shutter() {
-    assert!(comes(true, true, false), "new, or updated by hand");
+fn a_start_in_the_tray_keeps_the_shutter_for_the_first_window() {
+    assert!(comes(true, true, false), "new");
     assert!(comes(true, false, true) && comes(false, false, true), "installed over another");
-    assert!(!comes(false, true, false), "updated in the tray");
+    assert!(!comes(false, true, false), "new, in the tray");
     assert!(!comes(true, false, false), "any other start");
 }
 
-/// The main window was made: the shutter is over it from its first picture on, if it's wanted.
-/// `after`: called when it's gone, or at the first picture without it. It can be called twice.
-pub fn start(window: &mut Window, cx: &App, after: fn()) {
-    // (The window before can have been closed while it played.)
-    PLAYS.take();
-    // (Without a graphics card, the processor would take too long for each picture.)
-    let quick = || window.gpu_specs().is_some_and(|card| !card.is_software_emulated);
-    let clock = Rc::new(Clock::default());
-    let blades = Blades { clock: clock.clone(), turning: Turning::new(), drawn: None };
-    if !WANTED.swap(false, Ordering::Relaxed) || !quick() || set(window, Some(Box::new(blades))).is_none() {
-        return window.on_next_frame(move |_, _| after());
+/// The argument of the program that shows the card and the shutter beside a first start. After it comes where
+/// the window will be, as `window::main_place` tells it.
+const BESIDE: &str = "--shutter";
+/// How long a first start waits for that program at most.
+const COMES: Duration = Duration::from_secs(3);
+
+/// The main window opens now, at this place. If it's to come through the shutter: under which one.
+/// It can take a while: not for a thread that draws.
+pub fn beside(at: [f32; 5]) -> Option<Under> {
+    if !WANTED.swap(false, Ordering::Relaxed) {
+        return None;
     }
-    clock.scale.set(window.scale_factor());
-    PLAYS.set(Some((window.window_handle(), clock.clone())));
-    // (A window that is closed or out of sight gets no more pictures.)
-    let late = cx.background_executor().timer(Duration::from_secs(10));
-    cx.spawn(async move |_| {
-        late.await;
-        after();
-    })
-    .detach();
-    next(clock, window, after);
-}
-
-fn set(window: &Window, overlay: Option<Box<dyn Overlay>>) -> Option<()> {
-    window.with_renderer(|r| r.downcast_mut::<WgpuRenderer>().map(|r| r.set_overlay(overlay))).flatten()
-}
-
-/// Draws the window again and again, until the shutter is gone. The app's own part of it stays as it is.
-fn next(clock: Rc<Clock>, window: &mut Window, after: fn()) {
-    window.on_next_frame(move |window, _| {
-        if clock.is_over() {
-            PLAYS.take();
-            set(window, None);
-            window.refresh();
-            return after();
+    let numbers = at.map(|v| v.to_string()).join(",");
+    let mut shows = Command::new(std::env::current_exe().ok()?).args([BESIDE, &numbers]).spawn().ok()?;
+    let under = Under { setup: shows.id(), at: [at[0], at[1], at[2], at[3]].map(|v| v.round() as i32), full: at[4] == 1.0 };
+    let since = Instant::now();
+    let comes = loop {
+        if under.goes_on() {
+            break true;
         }
-        if clock.opens() && !clock.opened.replace(true) {
-            window.refresh();
+        if since.elapsed() > COMES || shows.try_wait().is_ok_and(|ended| ended.is_some()) {
+            break false;
         }
-        clock.scale.set(window.scale_factor());
-        window.request_presentation();
-        next(clock, window, after);
-    });
-}
-
-/// What a window shows, with the shutter over it while it plays: a click or a key ends it.
-pub fn over(content: AnyElement, window: &Window) -> AnyElement {
-    let clock = PLAYS.with_borrow(|p| p.as_ref().filter(|(of, _)| *of == window.window_handle()).map(|(_, clock)| clock.clone()));
-    let Some(clock) = clock else { return content };
-    let key = clock.clone();
-    let skip = move |clock: &Clock, cx: &mut App| {
-        clock.skipped.set(true);
-        cx.stop_propagation();
+        std::thread::sleep(Duration::from_millis(10));
     };
-    div()
-        .size_full()
-        .relative()
-        .capture_key_down(move |_, _, cx| skip(&key, cx))
-        .child(content)
-        .child(div().absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| skip(&clock, cx)))
-        .into_any_element()
+    if !comes {
+        let _ = shows.kill();
+    }
+    crate::faults::spawn(crate::faults::Code::Background, move || drop(shows.wait()));
+    comes.then_some(under)
 }
 
-/// Whether the shutter is still over the main window.
-pub fn behind() -> bool {
-    PLAYS.with_borrow(Option::is_some)
-}
-
-/// Whether it still closes: nothing of the window is seen yet.
-pub fn covers() -> bool {
-    PLAYS.with_borrow(|p| p.as_ref().is_some_and(|(_, clock)| !clock.opens()))
-}
-
-/// For something that begins when the shutter opens: the window is drawn anew then, as it is.
-pub fn wait(_: &Window) {}
-
-struct Blades {
-    clock: Rc<Clock>,
-    turning: Turning,
-    drawn: Option<Gpu>,
-}
-
-/// What draws it, for one graphics device.
-struct Gpu {
-    device: wgpu::Device,
-    format: wgpu::TextureFormat,
-    pipeline: wgpu::RenderPipeline,
-    told: wgpu::Buffer,
-    layout: wgpu::BindGroupLayout,
-    smooth: wgpu::Sampler,
-    /// The loading animation's picture.
-    turning: wgpu::Texture,
-    group: wgpu::BindGroup,
-}
-
-impl Gpu {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Gpu {
-        let size = NonZeroU64::new(size_of::<Pose>() as u64);
-        let part = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shutter"),
-            entries: &[
-                part(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: size }),
-                part(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                part(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            ],
+/// The program that `beside` starts. None: it isn't this one.
+pub fn is_beside(args: &[String]) -> Option<()> {
+    let at = args.iter().skip_while(|a| *a != BESIDE).nth(1)?;
+    let at: Vec<f32> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+    if at.len() == 5 {
+        play(What::Start, Some(at), |tell| {
+            let mut tell = tell;
+            tell.started(std::os::unix::process::parent_id());
+            None
         });
-        let told = device.create_buffer(&wgpu::BufferDescriptor { label: Some("shutter"), size: size_of::<Pose>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let smooth = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let turning = Gpu::texture(device, 1);
-        let group = Gpu::group(device, &layout, &told, &turning, &smooth);
-        let code = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shutter"), source: wgpu::ShaderSource::Wgsl(include_str!("../../shutter/shutter.wgsl").into()) });
-        let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shutter"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let colours = wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shutter"),
-            layout: Some(&whole),
-            vertex: wgpu::VertexState { module: &code, entry_point: Some("whole"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &code, entry_point: Some("shutter"), compilation_options: Default::default(), targets: &[Some(colours)] }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Gpu { device: device.clone(), format, pipeline, told, layout, smooth, turning, group }
     }
+    Some(())
+}
 
-    fn texture(device: &wgpu::Device, side: u32) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shutter"),
-            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-    }
+/// What the card is told about the work that goes on behind it.
+enum Told {
+    /// The Sharecrab from before is gone.
+    Closed,
+    /// The new one starts now: the card answers with what else to start it with.
+    Starts(SyncSender<Vec<String>>),
+    Started(u32),
+    Up,
+    Failed,
+    /// All is done. With why not, if the person has to know.
+    Done(Option<String>),
+}
 
-    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, told: &wgpu::Buffer, turning: &wgpu::Texture, smooth: &wgpu::Sampler) -> wgpu::BindGroup {
-        let view = turning.create_view(&Default::default());
-        let parts = [told.as_entire_binding(), wgpu::BindingResource::TextureView(&view), wgpu::BindingResource::Sampler(smooth)];
-        let entries: Vec<_> = (0..).zip(parts).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
-        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("shutter"), layout, entries: &entries })
-    }
+/// From the work, on its own thread, to its card.
+#[derive(Clone)]
+pub struct ToCard {
+    tell: async_channel::Sender<Told>,
+    shown: std::sync::Arc<crate::locks::Mutex<Option<Receiver<()>>>>,
+}
 
-    /// The loading animation's picture from now on.
-    fn turn(&mut self, queue: &wgpu::Queue, picture: &image::RgbaImage) {
-        let side = picture.width();
-        if self.turning.width() != side {
-            self.turning = Gpu::texture(&self.device, side);
-            self.group = Gpu::group(&self.device, &self.layout, &self.told, &self.turning, &self.smooth);
+/// How long the work waits at most until the card is on the screen, and for its answer.
+const SHOWN: Duration = Duration::from_millis(1500);
+const ASKED: Duration = Duration::from_secs(1);
+
+impl ToCard {
+    /// The card lies over what is there: that may go now.
+    pub fn wait_until_shown(&self) {
+        let shown = self.shown.lock().ok().and_then(|mut shown| shown.take());
+        if let Some(shown) = shown {
+            let _ = shown.recv_timeout(SHOWN);
         }
-        queue.write_texture(self.turning.as_image_copy(), picture.as_raw(), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None }, self.turning.size());
     }
 
-    /// `load`: what is under it.
-    fn draw(&self, queue: &wgpu::Queue, work: &mut wgpu::CommandEncoder, to: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, pose: &Pose) {
-        queue.write_buffer(&self.told, 0, bytes(pose));
-        let mut pass = work.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shutter"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(0..3, 0..1);
+    pub fn closed(&self) {
+        let _ = self.tell.try_send(Told::Closed);
     }
 }
 
-/// The C in the middle of a card as large as the window. (On whole pixels, as each of its pictures is.)
-fn first((w, h): (u32, u32), scale: f32) -> Start {
-    let half = (HALF * scale).round();
-    let [x, y] = [w, h].map(|v| (v % 2) as f32 / 2.0);
-    Start { at: (x, y), half, frame: TAKEN, card: [-(w as f32) / 2.0, -(h as f32) / 2.0, w as f32 / 2.0, h as f32 / 2.0], alone: true }
+impl Shows for ToCard {
+    fn starts(&mut self) -> Vec<String> {
+        let (answer, answered) = sync_channel(0);
+        let _ = self.tell.try_send(Told::Starts(answer));
+        answered.recv_timeout(ASKED).unwrap_or_default()
+    }
+
+    fn started(&mut self, process: u32) {
+        let _ = self.tell.try_send(Told::Started(process));
+    }
+
+    fn up(&mut self) {
+        let _ = self.tell.try_send(Told::Up);
+    }
+
+    fn failed(&mut self) {
+        let _ = self.tell.try_send(Told::Failed);
+    }
 }
 
-impl Overlay for Blades {
-    fn draw(&mut self, frame: UnderlayFrame<'_>) {
-        if self.drawn.as_ref().is_some_and(|d| d.device != *frame.device || d.format != frame.format) {
-            self.drawn = None;
-        }
-        let gpu = self.drawn.get_or_insert_with(|| Gpu::new(frame.device, frame.format));
-        if self.clock.began.get().is_none() {
-            self.clock.began.set(Some(Instant::now()));
-        }
-        if self.clock.is_over() {
+/// The shutter that the main window is under.
+pub use super::window::under;
+
+/// What the main window shows, while it is under the shutter: a key ends that too. (A click goes to the
+/// window with the shutter.)
+pub fn over(content: gpui::AnyElement, window: &gpui::Window) -> gpui::AnyElement {
+    use gpui::{div, prelude::*};
+    let Some(under) = under().filter(|_| super::window::hwnd_of(window) == super::window::MAIN) else { return content };
+    let skip = move |key: &gpui::KeyDownEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+        if key.is_held {
             return;
         }
-        let size = (frame.size.width.0 as u32, frame.size.height.0 as u32);
-        let t = self.clock.now();
-        let start = first(size, self.clock.scale.get());
-        if start.loads(t) {
-            gpu.turn(frame.queue, &self.turning.picture(start.picture(t), start.pixels()));
-        }
-        gpu.draw(frame.queue, frame.encoder, frame.target, wgpu::LoadOp::Load, &pose(size, 0.0, &start, t, Some(start.closes())));
-    }
-}
-
-/// A graphics device without a window. The tests share it: the graphics library can crash when one test
-/// makes or ends its own while another one uses its.
-#[cfg(test)]
-pub fn device() -> Result<(wgpu::Device, wgpu::Queue), String> {
-    use gpui::block_on;
-    static ONE: std::sync::LazyLock<Result<(wgpu::Device, wgpu::Queue), String>> = std::sync::LazyLock::new(|| {
-        let adapter = block_on(wgpu::Instance::default().request_adapter(&Default::default())).map_err(|e| e.to_string())?;
-        block_on(adapter.request_device(&Default::default())).map_err(|e| e.to_string())
-    });
-    ONE.clone()
-}
-
-/// The shutter alone, without a window, on a graphics device that a program can also be. It comes
-/// premultiplied, as red, green, blue and how much it covers. `turning`: the loading animation's picture.
-#[cfg(test)]
-pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::RgbaImage>, String> {
-    let (device, queue) = device()?;
-    let mut gpu = Gpu::new(&device, wgpu::TextureFormat::Rgba8Unorm);
-    gpu.turn(&queue, turning);
-    poses.iter().map(|pose| one(&gpu, &queue, pose)).collect()
-}
-
-#[cfg(test)]
-fn one(gpu: &Gpu, queue: &wgpu::Queue, pose: &Pose) -> Result<image::RgbaImage, String> {
-    let (width, height) = (pose.frame[0] as u32, pose.frame[1] as u32);
-    let to = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("shutter"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: gpu.format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let copy = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("shutter"), size: u64::from(row) * u64::from(height), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-    let mut work = gpu.device.create_command_encoder(&Default::default());
-    gpu.draw(queue, &mut work, &to.create_view(&Default::default()), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), pose);
-    work.copy_texture_to_buffer(to.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &copy, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, to.size());
-    queue.submit([work.finish()]);
-    let (tell, told) = std::sync::mpsc::channel();
-    copy.slice(..).map_async(wgpu::MapMode::Read, move |done| _ = tell.send(done));
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
-    told.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let all = copy.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
-    let rows = all.chunks_exact(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect();
-    image::RgbaImage::from_raw(width, height, rows).ok_or_else(|| "a picture of another size".into())
+        crate::updates::only_setup(&under.skipped());
+        cx.stop_propagation();
+    };
+    div().size_full().capture_key_down(skip).child(content).into_any_element()
 }

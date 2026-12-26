@@ -7,6 +7,7 @@ use crate::install;
 use crate::locks::Mutex;
 use crate::os::once::Held;
 use crate::shutter::{bytes, is_over, pose, Pose, Start};
+use crate::sys::under::Under;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
@@ -30,66 +31,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// How long the closed shutter waits for Sharecrab. Then it opens on the card.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// How long Sharecrab keeps its window back at most: a graphics driver can hang.
-const KEPT_BACK: Duration = Duration::from_secs(5);
 /// How round Windows 11 makes a window's corners, at 100 %.
 const CORNER: f32 = 8.0;
 
-/// The argument that has Sharecrab open in this place, mostly under the setup's shutter.
-const UNDER: &str = "--under-setup";
-
-/// Where the window opens under the shutter of this setup (its process, or 0: no shutter): left, top, width,
-/// height, and whether it fills its screen (the place is then the one it goes back to).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Under {
-    setup: u32,
-    at: [i32; 4],
-    full: bool,
-}
-
 impl Under {
-    pub fn from_arguments(args: &[String]) -> Option<Under> {
-        let given = args.iter().skip_while(|a| *a != UNDER).nth(1)?;
-        let mut numbers = given.split(',').map(str::parse::<i64>);
-        let mut next = || numbers.next()?.ok();
-        Some(Under { setup: next()?.try_into().ok()?, at: [next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?, next()?.try_into().ok()?], full: next()? == 1 })
-    }
-
     /// The window that had the place `was` (`native::place_of`) comes back there, with no shutter over it.
     pub fn no_shutter(was: &[f32]) -> Option<Under> {
         let (at, full) = crate::native::placed(was)?;
         let (w, h) = size(&at);
         Some(Under { setup: 0, at: [at.left, at.top, w, h], full })
-    }
-
-    /// What Sharecrab is started with.
-    pub fn arguments(&self) -> [String; 2] {
-        let [x, y, w, h] = self.at;
-        [UNDER.into(), format!("{},{x},{y},{w},{h},{}", self.setup, i32::from(self.full))]
-    }
-
-    /// Held by Sharecrab once its window is drawn.
-    fn name(&self) -> String {
-        format!("SharecrabUnder{}", self.setup)
-    }
-
-    /// Held by the setup until the shutter is gone; and from when it's closed.
-    fn plays(&self) -> String {
-        format!("SharecrabShutter{}", self.setup)
-    }
-
-    fn closed(&self) -> String {
-        format!("SharecrabShut{}", self.setup)
-    }
-
-    /// The window is larger than the card, so it would be seen before the shutter is closed.
-    /// (A shutter that is gone hides nothing any more.) `since`: when it was asked first.
-    pub fn may_show(&self, since: Instant) -> bool {
-        crate::updates::held(&self.closed()) || !self.goes_on() || since.elapsed() > KEPT_BACK
-    }
-
-    fn goes_on(&self) -> bool {
-        crate::updates::held(&self.plays())
     }
 
     /// The window comes up behind the shutter, at once and without the keyboard: the setup hands that over.
@@ -130,23 +80,8 @@ impl Under {
 }
 
 /// The shutter of the setup that started this Sharecrab.
-fn started_under() -> Option<Under> {
+pub fn under() -> Option<Under> {
     Under::from_arguments(&std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
-}
-
-/// Whether this Sharecrab is still behind the shutter of the setup.
-pub fn behind() -> bool {
-    started_under().is_some_and(|under| under.goes_on())
-}
-
-/// Whether it still closes: nothing of the window is seen yet.
-pub fn covers() -> bool {
-    started_under().is_some_and(|under| under.goes_on() && !crate::updates::held(&under.closed()))
-}
-
-/// For something that begins when the shutter opens: the window is drawn again until then.
-pub fn wait(window: &gpui::Window) {
-    window.request_animation_frame();
 }
 
 /// Whether Windows leaves out how it opens, minimises and closes this window.
@@ -336,7 +271,6 @@ impl Scene {
             at: (place(on.left, c.at.0, middle.0), place(on.top, c.at.1, middle.1)),
             half: side / 2.0,
             frame: c.turn.at,
-            alone: false,
             card: [on.left as f32 - middle.0, on.top as f32 - middle.1, on.right as f32 - middle.0, on.bottom as f32 - middle.1],
         };
         let corner = if full || crate::sys::pc::windows_build() < 22000 { 0.0 } else { CORNER * k };
@@ -559,7 +493,7 @@ impl Brush {
         let mut to = None;
         unsafe { self.device.CreateTexture2D(&drawn_on(small), None, Some(&mut to))? };
         self.turn(&Turning::new().picture(0, small.0))?;
-        let start = Start { at: (0.0, 0.0), half: 32.0, frame: 0.0, card: [-32.0, -32.0, 32.0, 32.0], alone: false };
+        let start = Start { at: (0.0, 0.0), half: 32.0, frame: 0.0, card: [-32.0, -32.0, 32.0, 32.0] };
         self.draw(&to.ok_or_else(none)?, small, &pose(small, 0.0, &start, 0.0, None))?;
         unsafe { self.ctx.Flush() };
         Ok(())
@@ -721,30 +655,6 @@ pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::
         Ok(picture)
     };
     poses.iter().map(one).collect()
-}
-
-#[test]
-fn where_it_opens_comes_through_the_arguments() {
-    let under = Under { setup: 4_000_000_000, at: [-1200, 30, 1196, 799], full: true };
-    let args = |last: &str| ["sharecrab", UNDER, last].map(String::from);
-    assert_eq!(Under::from_arguments(&under.arguments()), Some(under));
-    assert_eq!(Under::from_arguments(&args("7,1,2,3,4")), None);
-    assert_eq!(Under::from_arguments(&args("")[..2]), None);
-}
-
-#[test]
-fn sharecrab_shows_its_window_once_the_shutter_is_closed_or_gone() {
-    let under = Under { setup: std::process::id(), at: [0; 4], full: false };
-    let now = Instant::now();
-    assert!(under.may_show(now) && !under.goes_on(), "no setup hides it");
-    let plays = Held::new(&under.plays());
-    assert!(!under.may_show(now), "it would be seen around the card");
-    assert!(now.checked_sub(KEPT_BACK * 2).is_none_or(|long_ago| under.may_show(long_ago)), "the shutter hangs");
-    drop(plays);
-    assert!(under.may_show(now), "the shutter was given up");
-    let _plays = Held::new(&under.plays());
-    crate::updates::only_setup(&under.closed());
-    assert!(under.may_show(now) && under.goes_on(), "it opens now");
 }
 
 #[test]

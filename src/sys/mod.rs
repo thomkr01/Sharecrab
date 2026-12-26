@@ -15,8 +15,10 @@ pub use self::linux::*;
 /// The low parts, which use no other module of Sharecrab.
 pub use crate::os::{card, clipboard, files, fonts, once, pc, photos, words};
 
+pub mod cardpicture;
 mod depends;
 pub use depends::{shows, Depends};
+pub mod under;
 
 /// GPUI, for every process that shows its windows.
 pub fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
