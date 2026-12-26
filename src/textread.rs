@@ -258,7 +258,8 @@ pub fn serve() {
 }
 
 /// Both models see a picture in parts of at most this many pixels, so a large one needs little more
-/// memory than a small one. Parts lie over each other: a letter on an edge is whole in one of them.
+/// memory than a small one. Parts lie over each other: a letter on an edge is whole in one of them,
+/// up to the size of the overlap. Larger text is found where the picture is smaller (`lines`).
 const PART: usize = 640;
 const OVERLAP: usize = 64;
 /// The first model needs no more than this of a picture's shorter side; a larger one (4K) is shrunk
@@ -275,6 +276,9 @@ const HEIGHT: usize = 48;
 const LONGEST: usize = 960;
 /// How sure the second model has to be of a line, on average.
 const SURE: f32 = 0.5;
+/// The same for a line that can be several that ran together. In tests those came to 0.91 at the
+/// most, and a whole one to 0.97 or more.
+const WELL: f32 = 0.95;
 
 /// Two take two thirds of the time of one, and no more memory. With more it grows.
 const THREADS: usize = 2;
@@ -310,7 +314,12 @@ impl Picture {
     fn part(&self, at: [f32; 2], right: [f32; 2], down: [f32; 2], w: usize, h: usize, scale: [f32; 3], add: [f32; 3]) -> NdTensor<f32, 4> {
         let mut out = vec![0f32; 3 * w * h];
         // When shrinking, every pixel of the picture counts, not only the nearest ones.
-        let (n, m) = (right[0].hypot(right[1]).ceil().max(1.0), down[0].hypot(down[1]).ceil().max(1.0));
+        // (One look between four pixels has them all in it, so half as many looks are enough from there on.)
+        let looks = |step: [f32; 2]| match step[0].hypot(step[1]) {
+            step if step < 2.0 => step.ceil().max(1.0),
+            step => (step / 2.0).ceil(),
+        };
+        let (n, m) = (looks(right), looks(down));
         let (blue, rest) = out.split_at_mut(w * h);
         let (green, red) = rest.split_at_mut(w * h);
         for y in 0..h {
@@ -367,6 +376,32 @@ struct Line {
     half: [f32; 2],
 }
 
+impl Line {
+    /// How far the middle of another line is from this one's: along this one, and across.
+    fn apart(&self, other: &Line) -> [f32; 2] {
+        let [x, y] = [other.middle[0] - self.middle[0], other.middle[1] - self.middle[1]];
+        let [ax, ay] = self.along;
+        [(x * ax + y * ay).abs(), (y * ax - x * ay).abs()]
+    }
+
+    /// Is the middle of the other line in this one?
+    fn holds(&self, other: &Line) -> bool {
+        let [along, across] = self.apart(other);
+        along < self.half[0] && across < self.half[1]
+    }
+
+    /// Does the other line run into this one?
+    fn meets(&self, other: &Line) -> bool {
+        let [along, across] = self.apart(other);
+        along < self.half[0] + other.half[0] && across < self.half[1]
+    }
+
+    /// Is it higher than what two parts have in common, with the picture this much smaller?
+    fn large(&self, shrink: f32) -> bool {
+        self.half[1] * 2.0 > OVERLAP as f32 * shrink
+    }
+}
+
 struct Reader {
     find: Model,
     read: Model,
@@ -421,14 +456,7 @@ impl Reader {
             by_row(&mut lines);
         }
         for line in lines {
-            let read = if line.along[1].abs() > 0.7 {
-                // Text on its side: it can run up or down.
-                let up = Line { along: line.along.map(|v| -v), ..line };
-                let (a, b) = (self.line(picture, &line, to_see)?, self.line(picture, &up, to_see)?);
-                if a.1 >= b.1 { a } else { b }
-            } else {
-                self.line(picture, &line, to_see)?
-            };
+            let read = self.either_way(picture, &line, to_see)?;
             if read.1 >= SURE && !read.0.trim().is_empty() {
                 text += read.0.trim();
                 text.push('\n');
@@ -437,9 +465,37 @@ impl Reader {
         Ok(text)
     }
 
-    /// Where the lines of text are.
+    /// Where the lines of text are. A letter that is larger than the overlap of two parts can be whole in
+    /// none of them, and its line would be split there. So a picture with large text is looked at again
+    /// at half the size, and again, until it is one part and nothing in it is large.
     fn lines(&self, picture: &Picture) -> Result<Vec<Line>, String> {
-        let shrink = (picture.w.min(picture.h) as f32 / SHORT).max(1.0);
+        let first = (picture.w.min(picture.h) as f32 / SHORT).max(1.0);
+        let mut lines = self.lines_at(picture, first)?;
+        let mut one_part = first;
+        while picture.w.max(picture.h) as f32 / one_part > PART as f32 {
+            one_part *= 2.0;
+        }
+        // Very large text can be missed altogether at first. One look at the whole picture finds it.
+        let mut whole = if one_part > first { Some(self.lines_at(picture, one_part)?) } else { None };
+        if lines.iter().chain(whole.iter().flatten()).any(|l| l.large(first)) {
+            let mut shrink = first;
+            while shrink < one_part || lines.iter().any(|l| l.large(shrink)) {
+                let half = shrink * 2.0;
+                let again = match whole.take_if(|_| half == one_part) {
+                    Some(found) => found,
+                    None => self.lines_at(picture, half)?,
+                };
+                let large = again.into_iter().filter(|l| l.large(shrink)).collect();
+                take(&mut lines, large, |line| Ok(self.either_way(picture, line, false)?.1 >= WELL))?;
+                shrink = half;
+            }
+        }
+        lines.sort_by(|a, b| (a.middle[1] - a.half[1]).total_cmp(&(b.middle[1] - b.half[1])));
+        Ok(lines)
+    }
+
+    /// The lines of text that are found with the picture `shrink` times smaller.
+    fn lines_at(&self, picture: &Picture, shrink: f32) -> Result<Vec<Line>, String> {
         let (w, h) = ((picture.w as f32 / shrink).ceil() as usize, (picture.h as f32 / shrink).ceil() as usize);
         // How sure the model is of each pixel, for the whole picture: a line that runs through
         // several parts is one line.
@@ -466,11 +522,20 @@ impl Reader {
             l.middle = l.middle.map(|v| v * shrink);
             l.half = l.half.map(|v| v * shrink);
         }
-        lines.sort_by(|a, b| (a.middle[1] - a.half[1]).total_cmp(&(b.middle[1] - b.half[1])));
         Ok(lines)
     }
 
-    /// The text of one line, and how sure the model is of it.
+    /// The text of one line, and how sure the model is of it. Text on its side can run up or down.
+    fn either_way(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<(String, f32), String> {
+        let down = self.line(picture, line, to_see)?;
+        if line.along[1].abs() <= 0.7 {
+            return Ok(down);
+        }
+        let up = self.line(picture, &Line { along: line.along.map(|v| -v), ..*line }, to_see)?;
+        Ok(if down.1 >= up.1 { down } else { up })
+    }
+
+    /// The text of a line that runs the way it says, and how sure the model is of it.
     fn line(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<(String, f32), String> {
         let ([ax, ay], [length, height]) = (line.along, line.half.map(|v| v * 2.0));
         let size = height / HEIGHT as f32;
@@ -509,6 +574,30 @@ impl Reader {
         }
         Ok((text, sure / count.max(1) as f32))
     }
+}
+
+/// Puts large lines, found with the picture smaller, in the place of their pieces. Not one that is
+/// itself a piece of a line that was found before. `sure`: can it be read well? That is asked when
+/// something much lower is in it: small text that ran together there, or bits of its own letters.
+/// The box around a line is higher than its letters: what is much lower and near the box's top or
+/// bottom is small text close above or below, and stays.
+fn take(lines: &mut Vec<Line>, mut found: Vec<Line>, sure: impl Fn(&Line) -> Result<bool, String>) -> Result<(), String> {
+    const MUCH_LOWER: f32 = 0.6;
+    /// (From the middle. In tests small text started at 0.82, and bits further out than this had
+    /// nothing to read in them.)
+    const NEAR_EDGE: f32 = 0.75;
+    let piece = |lines: &[Line], large: &Line| lines.iter().any(|l| l.holds(large) && !large.holds(l));
+    // (The pieces last: the line that one is a piece of may be gone by then, and the rest of it with it.)
+    found.sort_by_key(|large| piece(lines, large));
+    for large in found {
+        let much_lower = |l: &Line| l.half[1] < large.half[1] * MUCH_LOWER;
+        if piece(lines, &large) || lines.iter().any(|l| large.meets(l) && much_lower(l)) && !sure(&large)? {
+            continue;
+        }
+        lines.retain(|l| !large.holds(l) || much_lower(l) && large.apart(l)[1] > large.half[1] * NEAR_EDGE);
+        lines.push(large);
+    }
+    Ok(())
 }
 
 /// Where to cut a line that is too long: in its second half, where the least changes from top to
@@ -657,6 +746,51 @@ mod tests {
         let read = Reader::new().unwrap().read_to_see(&file, 2.0).unwrap();
         std::fs::remove_file(file).unwrap();
         assert!(["Blåbær og rødgrøt til søndag", "final_version.docx", "Invoice 2026-1187"].iter().all(|t| read.contains(t)), "{read}");
+    }
+
+    /// Letters larger than the overlap of two parts, with small text and columns below them: as on a
+    /// screen at 100 to 300 %, light and dark, and enlarged first as for the person.
+    #[test]
+    fn reads_large_text() {
+        let whole = "Night sky\nEarth from above\nThe Bahamas\nKnowledge of the edge\nHarbour\nMountains\nTwo boats left at 17:45\nSnow until 12 June\n";
+        let reader = Reader::new().unwrap();
+        let light = image::open("assets/textreader/large.png").unwrap().into_rgba8();
+        let mut dark = light.clone();
+        image::imageops::invert(&mut dark);
+        for (picture, screen) in [(&light, 100), (&light, 150), (&light, 200), (&light, 250), (&light, 300), (&dark, 150), (&dark, 300)] {
+            let [w, h] = [picture.width(), picture.height()].map(|side| side * screen / 300);
+            let seen = image::imageops::resize(picture, w, h, image::imageops::FilterType::Triangle);
+            let enlarged = crate::ocr::prepare(&seen, 2.0, 10_000);
+            assert_eq!(reader.text(&Picture::from(enlarged.into()), true).unwrap(), whole, "{screen} %, dark: {}", std::ptr::eq(picture, &dark));
+        }
+    }
+
+    /// A large line takes the place of its pieces only.
+    #[test]
+    fn large_lines_replace_their_pieces() {
+        let line = |x: f32, y: f32, long: f32, high: f32| Line { middle: [x, y], along: [1.0, 0.0], half: [long / 2.0, high / 2.0] };
+        let large = line(200.0, 50.0, 300.0, 100.0);
+        // `sure`: None where nobody should ask.
+        let after = |mut lines: Vec<Line>, sure: Option<bool>| {
+            take(&mut lines, vec![large], |_| Ok(sure.expect("read without a reason"))).unwrap();
+            lines.iter().map(|l| l.middle[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(after(vec![line(120.0, 50.0, 140.0, 90.0), line(280.0, 55.0, 160.0, 80.0), line(210.0, 130.0, 300.0, 20.0)], None), [210.0, 200.0]);
+        assert_eq!(after(vec![], None), [200.0]);
+        // A piece of a line that is there already.
+        assert_eq!(after(vec![line(400.0, 50.0, 800.0, 90.0)], None), [400.0]);
+        // A price with two small lines beside it that ran together, and bits of large letters.
+        let price = vec![line(90.0, 50.0, 80.0, 90.0), line(260.0, 30.0, 170.0, 30.0), line(261.0, 70.0, 170.0, 30.0)];
+        assert_eq!(after(price.clone(), Some(false)), [90.0, 260.0, 261.0]);
+        assert_eq!(after(price, Some(true)), [200.0]);
+        // A small line close below it stays, also when the large one reads well.
+        assert_eq!(after(vec![line(190.0, 50.0, 280.0, 90.0), line(180.0, 92.0, 200.0, 14.0)], Some(true)), [180.0, 200.0]);
+        // Three numbers side by side, first joined as "1 2" and "3", then found as "1" and "2 3".
+        let mut numbers = vec![line(150.0, 50.0, 300.0, 90.0), line(450.0, 50.0, 80.0, 90.0)];
+        take(&mut numbers, vec![line(50.0, 50.0, 80.0, 90.0), line(310.0, 50.0, 370.0, 90.0)], |_| Ok(true)).unwrap();
+        assert_eq!(numbers.iter().map(|l| l.middle[0]).collect::<Vec<_>>(), [310.0, 50.0]);
+        // One small line that goes on far beyond it.
+        assert_eq!(after(vec![line(600.0, 50.0, 1100.0, 24.0)], Some(false)), [600.0]);
     }
 
     #[test]
