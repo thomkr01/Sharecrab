@@ -6,7 +6,7 @@ use crate::icons::{Turn, Turning};
 use crate::install;
 use crate::locks::Mutex;
 use crate::os::once::Held;
-use crate::shutter::{bytes, is_over, loads, pose, Pose, Start, CLOSES};
+use crate::shutter::{bytes, is_over, pose, Pose, Start};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
@@ -363,13 +363,14 @@ impl Scene {
     /// it's drawn.
     fn show(&self, began: Instant, cover: &mut Cover, turning: &mut Turning, under: &Under, app: &mut Starting, there: &mut Option<isize>) -> Result<()> {
         let start = &self.start;
+        let closes = start.closes();
         let mut told = false;
         let mut opens = None;
         loop {
             cover.hear();
             app.hear();
             let t = began.elapsed().as_secs_f32();
-            if !told && (t >= CLOSES || SKIPPED.load(Ordering::Relaxed)) {
+            if !told && (t >= closes || SKIPPED.load(Ordering::Relaxed)) {
                 told = true;
                 crate::updates::only_setup(&under.closed());
             }
@@ -377,7 +378,7 @@ impl Scene {
                 *there = app.pid().and_then(install::main_window_of);
             }
             let skipped = there.is_some() && SKIPPED.load(Ordering::Relaxed);
-            if opens.is_none() && (t >= CLOSES || skipped) {
+            if opens.is_none() && (t >= closes || skipped) {
                 if app.ended() {
                     *there = None;
                 }
@@ -401,7 +402,7 @@ impl Scene {
             if (skipped && there.is_some()) || is_over(t, opens) || self.left(cover, app) {
                 return Ok(());
             }
-            if loads(t) {
+            if start.loads(t) {
                 cover.brush.turn(&turning.picture(start.picture(t), start.pixels()))?;
             }
             cover.draw(&pose(cover.size, self.corner, start, t, opens))?;

@@ -50,7 +50,6 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("replay.rs", 6, "light of HDR screens, and how each encoder keeps its parts"),
     ("settings.rs", 2, "which keys GNOME leaves free"),
     ("sharex_import.rs", 3, "ShareX is a program for Windows"),
-    ("shutter.rs", 1, "how long it rests, which only Linux asks: on Windows it waits for the app"),
     ("sound.rs", 1, "only the encoder on Linux waits longer for a late track"),
     ("tasks.rs", 7, "how a picture gets on the clipboard"),
     ("tasks/leftovers.rs", 1, "a working folder that nobody else empties"),

@@ -16,12 +16,19 @@ use crate::icons::{blades, LOADING_FRAMES};
 #[cfg(test)]
 mod tests;
 
-/// Seconds: from the C on the card to the closed shutter, and from there to the clear window.
-pub const CLOSES: f32 = 1.27;
+/// Seconds: from the turning C on the card to the closed shutter, and from there to the clear window. In the same
+/// picture in which the shutter is closed, the card has the window's size (`grown`).
+const CLOSES: f32 = 1.12;
 pub const OPENS: f32 = 0.98;
-/// How long it stays closed where nothing has to be waited for.
-#[cfg(target_os = "linux")]
-pub const RESTS: f32 = 0.12;
+/// When the card begins to grow, and when that would end. (What is left of it at `CLOSES` is less than a pixel.)
+const GROWS: [f32; 2] = [0.3, 1.15];
+/// The shutter begins only while the C turns: from the first to the last of these pictures of the loading animation.
+const SPINS: [f32; 2] = [44.0, 88.0];
+/// Between two turns the C nearly stands still, and swings back a little before the next one. From this picture on, the
+/// next turn comes soon enough. From any other the blades drawn here, still as small as on the card, speed up for this
+/// many seconds until they turn as fast and stand as they do at the first of `SPINS`.
+const SWUNG: f32 = 20.0;
+const HURRIES: f32 = 0.4;
 
 /// How far from the blades they are looked at: closed, and when they are out of sight.
 const NEAR: f32 = 150.0;
@@ -32,8 +39,12 @@ const VIEW: f32 = 1800.0;
 /// From the middle to a corner of a window that the blades cover and clear at these distances.
 const REACH: f32 = 702.0;
 /// The angle of the blades: closed, a little past the middle so that no hole is left there, and from there
-/// to where they are out of sight.
-const SHUT: f32 = -0.15;
+/// to where they are out of sight. They come from `COMES`, and don't stop as they close: they go on past the middle by
+/// this part of the way and turn over there, until `TURNS_OVER`.
+const SHUT: f32 = -0.05;
+const COMES: f32 = 6.0;
+const PAST: f32 = 0.15;
+const TURNS_OVER: f32 = 1.468;
 const CLEAR: f32 = 59.7;
 /// The loading animation's C, in the size of its picture.
 const RIM: f32 = 0.8;
@@ -41,7 +52,9 @@ const RIM: f32 = 0.8;
 const RATE: f32 = 60.0;
 /// Seconds: the animation's own pictures are gone, and from when to when its speed becomes the shutter's.
 const FADES: f32 = 0.2;
-const TAKES: [f32; 2] = [0.1, 0.8];
+const TAKES: [f32; 2] = [0.08, 0.35];
+/// When it stands upright.
+const UPRIGHT: f32 = 0.8;
 /// What the blades do in the loading animation, at every tenth picture: how far they are turned, their
 /// angle, and how far the C leans to the side and to the back (all in degrees; measured from its pictures).
 const LOADING: [[f32; 4]; LOADING_FRAMES / 10] = [
@@ -66,7 +79,7 @@ const LOADING: [[f32; 4]; LOADING_FRAMES / 10] = [
 ];
 /// Degrees in a second: while it closes at its end, and while it waits. And the seconds from one to the other.
 const TURNS: f32 = 63.0;
-const WAITS: f32 = 12.0;
+const WAITS: f32 = 40.0;
 const SLOWS: f32 = 0.4;
 
 /// What the shaders are told, in pixels where nothing else is said.
@@ -108,20 +121,76 @@ pub struct Start {
 }
 
 impl Start {
-    /// The loading animation's picture `t` seconds after the shutter took over (or before).
+    /// Its picture in a turn.
+    fn first(&self) -> f32 {
+        self.frame.rem_euclid(LOADING_FRAMES as f32)
+    }
+
+    /// Whether the C rests, so that its next turn has to be made here.
+    fn rests(&self) -> bool {
+        !(SWUNG..=SPINS[1]).contains(&self.first())
+    }
+
+    /// How many seconds go by until the C turns.
+    fn waits(&self) -> f32 {
+        if self.rests() { HURRIES } else { (SPINS[0] - self.first()).max(0.0) / RATE }
+    }
+
+    /// The loading animation's picture `t` seconds after the shutter came (or before).
     pub fn picture(&self, t: f32) -> usize {
         (self.frame + t * RATE).round().max(0.0) as usize % LOADING_FRAMES
+    }
+
+    /// How much of the loading animation's own pictures is left by then. They don't show a turn that is made here.
+    fn left(&self, t: f32) -> f32 {
+        let (from, fades) = if self.rests() { (0.0, FADES * 0.6) } else { (self.waits(), FADES) };
+        1.0 - ease(t, from, from + fades)
+    }
+
+    pub fn loads(&self, t: f32) -> bool {
+        self.left(t) > 0.0
+    }
+
+    /// What the blades do until the C turns, as in `LOADING`.
+    fn before(&self, t: f32) -> [f32; 4] {
+        let now = loading(self.frame + t * RATE);
+        if t <= 0.0 || !self.rests() {
+            return now;
+        }
+        let speed = |frame: f32| (loading(frame + 0.5)[0] - loading(frame - 0.5)[0]) * RATE;
+        // (A swing that has begun ends smoothly. Otherwise it only goes forward.)
+        let had = if self.first() < SWUNG { speed(self.frame) } else { speed(self.frame).max(0.0) };
+        let then = loading(SPINS[0] + (t - HURRIES) * RATE);
+        let [_, angle, side, back] = std::array::from_fn(|v| mix(now[v], then[v], ease(t, 0.0, HURRIES)));
+        [loading(self.frame)[0] + goes_over(had, speed(SPINS[0]), HURRIES, t), angle, side, back]
+    }
+
+    /// Out of which picture the blades begin to move, and how far they have turned besides.
+    fn taken(&self) -> (f32, f32) {
+        if self.rests() { (SPINS[0], self.before(HURRIES)[0] - loading(SPINS[0])[0]) } else { (self.frame + self.waits() * RATE, 0.0) }
+    }
+
+    /// How long the blades have moved by then.
+    fn moves(&self, t: f32) -> f32 {
+        t - self.waits()
+    }
+
+    /// When the shutter is closed.
+    pub fn closes(&self) -> f32 {
+        self.waits() + CLOSES
+    }
+
+    /// How far the card has grown to the size of the window. (Only once it's solid: what is behind it would show
+    /// around it.)
+    pub fn grown(&self, t: f32) -> f32 {
+        let t = self.moves(t);
+        if t >= CLOSES { 1.0 } else { ease(t, GROWS[0], GROWS[1]) }
     }
 
     /// How many pixels wide it is on the card.
     pub fn pixels(&self) -> u32 {
         (self.half * 2.0).round().max(1.0) as u32
     }
-}
-
-/// Whether anything of the loading animation's own pictures is left by then.
-pub fn loads(t: f32) -> bool {
-    t < FADES
 }
 
 /// What the blades do at this picture of the loading animation, as in `LOADING`.
@@ -147,15 +216,20 @@ fn mix(a: f32, b: f32, part: f32) -> f32 {
     a + (b - a) * part
 }
 
+/// How far something goes in `t` seconds while its speed goes smoothly over to another one in `takes`.
+fn goes_over(from: f32, to: f32, takes: f32, t: f32) -> f32 {
+    let k = t / takes;
+    from * t + (to - from) * takes * k * k * k * k * (k * (k - 3.0) + 2.5)
+}
+
 /// How far a turn at this speed goes on while it slows down.
 fn slows(speed: f32, t: f32) -> f32 {
     speed * SLOWS * (1.0 - (-t / SLOWS).exp())
 }
 
-/// How far the shutter turns on its own, from standing still.
-fn turns(t: f32, opens: Option<f32>) -> f32 {
-    let moving = t.min(CLOSES);
-    let closing = 50.0 * ease(moving, 0.0, CLOSES) + TURNS * moving * moving * (1.0 / CLOSES - moving / (3.0 * CLOSES * CLOSES));
+/// How far the shutter turns on its own. Its speed goes smoothly over from the C's to its own.
+fn turns(speed: f32, t: f32, opens: Option<f32>) -> f32 {
+    let closing = goes_over(speed, TURNS, CLOSES, t.min(CLOSES));
     let waited = (opens.unwrap_or(t).min(t) - CLOSES).max(0.0);
     let waiting = WAITS * waited + slows(TURNS - WAITS, waited);
     let opening = opens.map_or(0.0, |at| {
@@ -166,10 +240,11 @@ fn turns(t: f32, opens: Option<f32>) -> f32 {
 }
 
 /// How far the blades are turned (in degrees), without a jump in their speed: it goes over from the loading
-/// animation's to the shutter's.
+/// animation's to the shutter's. `frame`: the picture of the loading animation at which they began to move.
 fn turned(frame: f32, t: f32, opens: Option<f32>) -> f32 {
     const STEPS: usize = 64;
     let of_loading = |t: f32| loading(frame + t * RATE)[0];
+    let speed = (of_loading(TAKES[1]) - of_loading(0.0)) / TAKES[1];
     let taken = t.min(TAKES[1]);
     if taken <= 0.0 {
         return of_loading(t);
@@ -177,28 +252,39 @@ fn turned(frame: f32, t: f32, opens: Option<f32>) -> f32 {
     let at = |i: usize| taken * i as f32 / STEPS as f32;
     let steps = (0..STEPS).map(|i| {
         let (a, b) = (at(i), at(i + 1));
-        mix(of_loading(b) - of_loading(a), turns(b, opens) - turns(a, opens), ease((a + b) / 2.0, TAKES[0], TAKES[1]))
+        mix(of_loading(b) - of_loading(a), turns(speed, b, opens) - turns(speed, a, opens), ease((a + b) / 2.0, TAKES[0], TAKES[1]))
     });
-    of_loading(0.0) + steps.sum::<f32>() + turns(t, opens) - turns(taken, opens)
+    of_loading(0.0) + steps.sum::<f32>() + turns(speed, t, opens) - turns(speed, taken, opens)
 }
 
-/// The shutter over a window of this size, `t` seconds after it took over the C (before, it only turns).
-/// `opens`: when it opened or will, not before `CLOSES`.
+/// Their angle until the shutter opens. `from`: the loading animation's.
+fn closing(from: f32, t: f32) -> f32 {
+    let from = mix(from, COMES, ease(t, FADES, UPRIGHT));
+    from * (1.0 - (1.0 + PAST) * ease(t, FADES, TURNS_OVER)) + SHUT * ease(t, FADES, CLOSES)
+}
+
+/// The shutter over a window of this size, `t` seconds after it came over the C (before, that only turns).
+/// `opens`: when it opened or will, not before `Start::closes`.
 pub fn pose(size: (u32, u32), corner: f32, start: &Start, t: f32, opens: Option<f32>) -> Pose {
     let (w, h) = (size.0 as f32, size.1 as f32);
+    let grown = start.grown(t);
+    // From here on, the time counts from where the blades begin to move, out of the turning C.
+    let (waits, left) = (start.waits(), start.left(t));
+    let (taken, ahead) = start.taken();
+    let before = start.before(t.min(waits));
+    let (t, opens) = (t - waits, opens.map(|at| at - waits));
     let unit = w.hypot(h) / 2.0 / REACH;
     let open = opens.map_or(0.0, |at| (t - at).max(0.0));
     let whole = [-w / 2.0, -h / 2.0, w / 2.0, h / 2.0];
     let first = BLADE * VIEW * unit / (start.half * RIM).max(1.0);
     let far = (mix(first.ln(), NEAR.ln(), ease(t, 0.0, CLOSES)) + (NEAREST / NEAR).ln() * ease(open, 0.0, OPENS)).exp();
     let there = 1.0 - ease(t, 0.05, 1.1);
-    // (The card only grows once it's solid: what is behind it would show around it.)
-    let grown = ease(t, 0.3, 1.15);
     // The angle and the lean go on a little as in the loading animation, while the shutter takes them over.
     let on = t.min(FADES) + slows(1.0, (t - FADES).max(0.0)) / 2.0;
-    let [_, angle, side, back] = loading(start.frame + on * RATE);
-    let angle = mix(angle, SHUT, ease(t, FADES, CLOSES)) + CLEAR * ease(open, 0.0, 0.93);
-    let lean = 1.0 - ease(t, FADES, TAKES[1]);
+    let [turn, angle, side, back] = if t < 0.0 { before } else { loading(taken + on * RATE) };
+    let turn = if t < 0.0 { turn } else { ahead + turned(taken, t, opens) };
+    let angle = closing(angle, t) + CLEAR * ease(open, 0.0, 0.93);
+    let lean = 1.0 - ease(t, FADES, UPRIGHT);
     let [side, back] = [side, back].map(|v| (v * lean).to_radians());
     let covers = opens.is_none_or(|at| t < at);
     let solid = if !covers { 0.0 } else if start.alone { 1.0 } else { ease(t, 0.0, 0.35) };
@@ -208,11 +294,11 @@ pub fn pose(size: (u32, u32), corner: f32, start: &Start, t: f32, opens: Option<
     let (lit, shade) = colours(&five);
     Pose {
         frame: [w, h, unit, corner],
-        blades: [far, turned(start.frame, t, opens), angle, ease(t, 0.37, 0.95)],
+        blades: [far, turn, angle, ease(t, 0.37, 0.95)],
         place: [start.at.0 * there, start.at.1 * there, ease(open, 0.0, 0.4), solid],
         card: std::array::from_fn(|i| mix(start.card[i], whole[i], grown) + whole[i % 2 + 2]),
         lean: [side.sin(), side.cos(), back.sin(), back.cos()],
-        loading: [half, 1.0 - ease(t, 0.0, FADES), letters, 0.0],
+        loading: [half, left, letters, 0.0],
         // As on the card (icons.rs: `banner_back`).
         glow: [five[3].0, five[0].0].map(|[r, g, b]| [r, g, b, 1.0]),
         lit,

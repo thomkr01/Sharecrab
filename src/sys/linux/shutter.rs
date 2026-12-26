@@ -3,7 +3,7 @@
 //! program place one window over another.)
 
 use crate::icons::Turning;
-use crate::shutter::{bytes, is_over, loads, pose, Pose, Start, CLOSES, RESTS};
+use crate::shutter::{bytes, is_over, pose, Pose, Start};
 use gpui::{div, prelude::*, AnyElement, AnyWindowHandle, App, Window};
 use gpui_platform_linux::gpui_renderer_wgpu::{wgpu, Overlay, UnderlayFrame, WgpuRenderer};
 use std::cell::{Cell, RefCell};
@@ -35,7 +35,7 @@ impl Clock {
     }
 
     fn is_over(&self) -> bool {
-        self.skipped.get() || is_over(self.now(), Some(OPENED))
+        self.skipped.get() || is_over(self.now(), Some(first((0, 0), 1.0).closes()))
     }
 }
 
@@ -45,8 +45,6 @@ const TURNS: f32 = 0.7;
 const TAKEN: f32 = 66.0;
 /// Half the width of the turning C's picture, at 100 %.
 const HALF: f32 = 60.0;
-/// When it opens.
-const OPENED: f32 = CLOSES + RESTS;
 
 /// Sharecrab starts: its next window opens through the shutter when Sharecrab is new here, was installed
 /// over another, or was updated. `opens`: with a window (an update in the tray never shows the shutter).
@@ -255,10 +253,10 @@ impl Overlay for Blades {
         let size = (frame.size.width.0 as u32, frame.size.height.0 as u32);
         let t = self.clock.now();
         let start = first(size, self.clock.scale.get());
-        if loads(t) {
+        if start.loads(t) {
             gpu.turn(frame.queue, &self.turning.picture(start.picture(t), start.pixels()));
         }
-        gpu.draw(frame.queue, frame.encoder, frame.target, wgpu::LoadOp::Load, &pose(size, 0.0, &start, t, Some(OPENED)));
+        gpu.draw(frame.queue, frame.encoder, frame.target, wgpu::LoadOp::Load, &pose(size, 0.0, &start, t, Some(start.closes())));
     }
 }
 
