@@ -351,7 +351,9 @@ fn hear_esc() {
 
 pub fn stop_timer(timer: Timer) {
     if timer == Timer::Delay {
-        if let Some(presses) = lock(&ESC).take() {
+        // (Taken out first: the lock is free while it ends.)
+        let presses = lock(&ESC).take();
+        if let Some(presses) = presses {
             presses.end();
         }
     }
