@@ -84,8 +84,8 @@ pub fn step_back() {
     }
 }
 
-/// The same for the whole program, before it starts other threads: Linux counts each by itself, and a
-/// new one begins like the one that starts it.
+/// The same for the thread that does a program's work, before it starts others: Linux counts each by itself, and
+/// a new one begins like the one that starts it.
 pub fn step_back_whole() {
     step_back();
 }

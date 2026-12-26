@@ -26,7 +26,7 @@ pub fn write(img: &RgbaImage, level: u32, to: &mut Vec<u8>) -> Result<(), String
     let row = wide * kind + 1;
     let (each, before) = ((BLOCK / row).max(1), LOOKS_BACK.div_ceil(row));
     let count = high.div_ceil(each);
-    let blocks = crate::cores::jobs(count, || Packer::new(img, kind, level), |packer, n| {
+    let blocks = crate::cores::jobs(crate::cores::usable(crate::cores::MOST), count, || Packer::new(img, kind, level), |packer, n| {
         let first = n * each;
         packer.block(first.saturating_sub(before), first, (first + each).min(high), n + 1 == count)
     });

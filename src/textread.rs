@@ -98,7 +98,7 @@ pub fn once(img: &image::RgbaImage, larger: f32) -> Answer {
 /// The same in this process, and as the search reads it too.
 #[cfg(test)]
 pub fn read_here(img: &image::RgbaImage) -> String {
-    let reader = Reader::new().unwrap();
+    let reader = Reader::new(1).unwrap();
     let larger = crate::ocr::prepare(img, 2.0, 10_000);
     [(img, false), (&larger, true)].map(|(img, to_see)| reader.text(&Picture::from(img.clone().into()), to_see).unwrap()).join("\n")
 }
@@ -219,7 +219,7 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
 /// For the check of a finished program: does it read its test picture?
 #[cfg(windows)]
 pub fn check() -> bool {
-    Reader::new().and_then(|r| r.read(Path::new("assets/textreader/test.png"))).is_ok_and(|t| t.contains("Invoice 2026-1187"))
+    Reader::new(1).and_then(|r| r.read(Path::new("assets/textreader/test.png"))).is_ok_and(|t| t.contains("Invoice 2026-1187"))
 }
 
 /// `--read-text`: a picture's path in each line of the input, an answer in each line of the output. Ends with
@@ -236,11 +236,18 @@ pub fn serve() {
         // (Without memory left it ends in a way that is reported all the same: without the text.)
         let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
     }
-    crate::os::pc::step_back_whole();
     let (send, asks) = std::sync::mpsc::channel::<Ask>();
     std::thread::spawn(move || {
-        let reader = Reader::new();
+        let mut reader = None;
         for ask in asks {
+            // The search takes what others leave of the processor. For a person who waits it works like any program. (One
+            // process reads only for the one or the other.)
+            let reader = reader.get_or_insert_with(|| {
+                if ask.to_see.is_none() {
+                    crate::os::pc::step_back_whole();
+                }
+                Reader::new(if ask.to_see.is_some() { crate::cores::usable(AT_ONCE) } else { 1 })
+            });
             let answer: Answer = reader.as_ref().map_err(String::clone).and_then(|r| match ask.to_see {
                 None => r.read(Path::new(&ask.path)),
                 Some(larger) => r.read_to_see(Path::new(&ask.path), larger),
@@ -284,6 +291,8 @@ const WELL: f32 = 0.95;
 
 /// Two take two thirds of the time of one, and no more memory. With more it grows.
 const THREADS: usize = 2;
+/// While a person waits, more cores work, on so many parts or lines at once. Each takes about 40 MB for that time.
+const AT_ONCE: usize = 4;
 
 struct Picture {
     pixels: Vec<u8>,
@@ -462,10 +471,12 @@ struct Reader {
     read: Model,
     letters: Vec<&'static str>,
     threads: std::sync::Arc<rten::ThreadPool>,
+    /// How many parts or lines are read side by side.
+    at_once: usize,
 }
 
 impl Reader {
-    fn new() -> Result<Reader, String> {
+    fn new(at_once: usize) -> Result<Reader, String> {
         // Only what the two models use goes into the program. Their weights are used where they lie in
         // it: a copy would take as much memory again.
         let load = |model: &'static [u8], name: &str, weights: &'static [u8]| {
@@ -479,7 +490,8 @@ impl Reader {
             find: load(include_bytes!("../assets/textreader/find-lines.onnx"), "find-lines.data", rten::include_external_data!("../assets/textreader/find-lines.data"))?,
             read: load(include_bytes!("../assets/textreader/read-line.onnx"), "read-line.data", rten::include_external_data!("../assets/textreader/read-line.data"))?,
             letters: include_str!("../assets/textreader/letters.txt").lines().collect(),
-            threads: std::sync::Arc::new(rten::ThreadPool::with_num_threads(THREADS)),
+            threads: std::sync::Arc::new(rten::ThreadPool::with_num_threads(if at_once > 1 { crate::cores::usable(crate::cores::MOST) } else { THREADS })),
+            at_once,
         })
     }
 
@@ -511,13 +523,8 @@ impl Reader {
             by_row(&mut lines);
         }
         let askew = askew(&lines);
-        let mut read = Vec::new();
-        for line in lines {
-            let this = self.either_way(picture, &line, to_see)?;
-            if this.sure >= SURE && !this.text.trim().is_empty() {
-                read.push((line, this));
-            }
-        }
+        let read = crate::cores::each(self.at_once, &lines, |line| self.either_way(picture, line, to_see));
+        let read: Vec<(Line, Read)> = lines.into_iter().zip(read.into_iter().collect::<Result<Vec<_>, _>>()?).filter(|(_, read)| read.sure >= SURE && !read.text.trim().is_empty()).collect();
         let text = if to_see { tables::rows(read.iter().map(|(line, read)| read.placed(line, askew)).collect()) } else { read.iter().map(|(_, read)| read.text.trim().into()).collect() };
         Ok(text.into_iter().map(|line: String| line + "\n").collect())
     }
@@ -557,14 +564,17 @@ impl Reader {
         // How sure the model is of each pixel, for the whole picture: a line that runs through
         // several parts is one line.
         let mut sure = vec![0u8; w * h];
-        for (top, high) in parts(h) {
-            for (left, wide) in parts(w) {
-                let at = [left as f32 * shrink, top as f32 * shrink];
-                if picture.empty(at, wide as f32 * shrink, high as f32 * shrink) {
-                    continue;
-                }
-                let input = picture.part(at, [shrink, 0.0], [0.0, shrink], wide, high, [1.0 / 255.0 / 0.229, 1.0 / 255.0 / 0.224, 1.0 / 255.0 / 0.225], [-0.485 / 0.229, -0.456 / 0.224, -0.406 / 0.225]);
-                let out: NdTensor<f32, 4> = self.run(&self.find, input)?.try_into().map_err(|_| "unexpected answer")?;
+        let at = |left: usize, top: usize| [left as f32 * shrink, top as f32 * shrink];
+        let parts = parts(h).into_iter().flat_map(|(top, high)| parts(w).into_iter().map(move |(left, wide)| (left, top, wide, high)));
+        let parts: Vec<_> = parts.filter(|&(left, top, wide, high)| !picture.empty(at(left, top), wide as f32 * shrink, high as f32 * shrink)).collect();
+        // (As many as are read side by side, and then the next: their answers are large.)
+        for some in parts.chunks(self.at_once) {
+            let answers = crate::cores::each(self.at_once, some, |&(left, top, wide, high)| {
+                let input = picture.part(at(left, top), [shrink, 0.0], [0.0, shrink], wide, high, [1.0 / 255.0 / 0.229, 1.0 / 255.0 / 0.224, 1.0 / 255.0 / 0.225], [-0.485 / 0.229, -0.456 / 0.224, -0.406 / 0.225]);
+                NdTensor::<f32, 4>::try_from(self.run(&self.find, input)?).map_err(|_| "unexpected answer".to_string())
+            });
+            for (&(left, top, wide, high), out) in some.iter().zip(answers) {
+                let out = out?;
                 let out = out.data().ok_or("unexpected answer")?;
                 let (x0, y0) = (if left == 0 { 0 } else { OVERLAP / 2 }, if top == 0 { 0 } else { OVERLAP / 2 });
                 for y in y0..high.min(h - top) {
@@ -780,7 +790,7 @@ mod tests {
     /// and a path without a space, which stays whole.
     #[test]
     fn reads_a_picture() {
-        let text = Reader::new().unwrap().read(Path::new("assets/textreader/test.png")).unwrap();
+        let text = Reader::new(1).unwrap().read(Path::new("assets/textreader/test.png")).unwrap();
         let whole = [
             "Blåbær og rødgrøt til søndag",
             "Turned to the side",
@@ -793,7 +803,7 @@ mod tests {
 
     #[test]
     fn nothing_to_read() {
-        let reader = Reader::new().unwrap();
+        let reader = Reader::new(1).unwrap();
         for (w, h) in [(1, 1), (3, 700), (900, 40)] {
             assert_eq!(reader.text(&Picture::from(image::RgbaImage::new(w, h).into()), false), Ok(String::new()));
         }
@@ -808,7 +818,7 @@ mod tests {
         image::imageops::replace(&mut page, &text, 0, 0);
         let file = std::env::temp_dir().join(format!("sharecrab-long-{:x}.png", crate::naming::random_u64()));
         page.save(&file).unwrap();
-        let read = Reader::new().unwrap().read_to_see(&file, 2.0).unwrap();
+        let read = Reader::new(1).unwrap().read_to_see(&file, 2.0).unwrap();
         std::fs::remove_file(file).unwrap();
         assert!(["Blåbær og rødgrøt til søndag", "final_version.docx", "Invoice 2026-1187"].iter().all(|t| read.contains(t)), "{read}");
     }
@@ -818,7 +828,7 @@ mod tests {
     #[test]
     fn reads_large_text() {
         let whole = "Night sky\nEarth from above\nThe Bahamas\nKnowledge of the edge\nHarbour\nMountains\nTwo boats left at 17:45\nSnow until 12 June\n";
-        let reader = Reader::new().unwrap();
+        let reader = Reader::new(1).unwrap();
         let light = image::open("assets/textreader/large.png").unwrap().into_rgba8();
         let mut dark = light.clone();
         image::imageops::invert(&mut dark);
@@ -837,7 +847,7 @@ mod tests {
         let whole = "In the storehouse\nItem\tKept\tAdded\tWhat it is for\nLamp oil\t12\t2026-11-18\tLight for the harbour, enough until the days are longer again\n\
                      Rope\t\t2026-07-02\tBoats\nPaper\t1,204\t2026-12-21\tLetters and maps that are drawn by hand in the winter\nNails\t88\t\tRepairs\n\
                      The count was made on the last day of the month, and the next one\nfollows when the boats are back in the harbour.\n";
-        let reader = Reader::new().unwrap();
+        let (reader, search) = (Reader::new(4).unwrap(), Reader::new(1).unwrap());
         let light = image::open("assets/textreader/table.png").unwrap().into_rgba8();
         let mut dark = light.clone();
         image::imageops::invert(&mut dark);
@@ -845,7 +855,7 @@ mod tests {
             let enlarged = crate::ocr::prepare(picture, 2.0, 10_000);
             assert_eq!(reader.text(&Picture::from(enlarged.into()), true).unwrap(), whole, "dark: {}", std::ptr::eq(picture, &dark));
         }
-        let found = reader.text(&Picture::from(light.into()), false).unwrap();
+        let found = search.text(&Picture::from(light.into()), false).unwrap();
         assert!(!found.contains('\t') && ["Lamp oil", "1,204", "Repairs"].iter().all(|t| found.contains(t)), "{found}");
     }
 
@@ -892,7 +902,7 @@ mod tests {
     /// For the person: a space where a line was cut between words, and what stands side by side in order.
     #[test]
     fn reads_to_see() {
-        let text = Reader::new().unwrap().read_to_see(Path::new("assets/textreader/test.png"), 2.0).unwrap();
+        let text = Reader::new(1).unwrap().read_to_see(Path::new("assets/textreader/test.png"), 2.0).unwrap();
         assert!(text.contains("Invoice 2026-1187 was paid on Thursday, the rest follows in January\n"), "{text}");
         let line = |x: f32, y: f32| Line { middle: [x, y], along: [1.0, 0.0], half: [20.0, 10.0] };
         let mut lines = [line(200.0, 28.0), line(100.0, 30.0), line(50.0, 60.0), line(20.0, 62.0)];

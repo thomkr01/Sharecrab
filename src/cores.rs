@@ -1,10 +1,17 @@
-//! Work on the rows of a picture or on a long list, spread over the cores of the processor.
+//! Work spread over the cores of the processor: on the rows of a picture, or on a list.
+
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The least for one more thread, in numbers of the result: starting it takes time too.
 const LEAST: usize = 1 << 16;
 
 /// More cores than this are never used at once.
 pub const MOST: usize = 8;
+
+/// How many cores there are, up to `most`.
+pub fn usable(most: usize) -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(most).max(1)
+}
 
 /// Makes the rows of `to`, each `row` numbers long. `make` gets some of them and the number of the first. The
 /// threads end with the work: nothing of them stays in memory.
@@ -14,7 +21,7 @@ pub fn rows<T: Send>(to: &mut [T], row: usize, make: impl Fn(usize, &mut [T]) + 
 
 /// The same on so many cores at most.
 pub fn rows_on<T: Send>(cores: usize, to: &mut [T], row: usize, make: impl Fn(usize, &mut [T]) + Sync) {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(cores).max(1);
+    let cores = usable(cores);
     let row = row.max(1);
     let each = (to.len() / row).div_ceil(cores).max(LEAST.div_ceil(row));
     let make = &make;
@@ -34,7 +41,7 @@ pub fn rows_on<T: Send>(cores: usize, to: &mut [T], row: usize, make: impl Fn(us
 /// A list made from a long one, in its order. `work` gets a part of it and the number of the first one there;
 /// fewer than `least` aren't worth one more thread.
 pub fn parts<T: Sync, R: Send>(all: &[T], least: usize, work: impl Fn(usize, &[T]) -> Vec<R> + Sync) -> Vec<R> {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MOST);
+    let cores = usable(MOST);
     let each = all.len().div_ceil(cores).max(least).max(1);
     if all.len() <= each {
         return work(0, all);
@@ -50,15 +57,14 @@ pub fn parts<T: Sync, R: Send>(all: &[T], least: usize, work: impl Fn(usize, &[T
     })
 }
 
-/// Does so many jobs, each on the next core that is free, and gives their results in order. `own` makes what a
-/// thread uses again for each of its jobs.
-pub fn jobs<K, T: Send>(count: usize, own: impl Fn() -> K + Sync, job: impl Fn(&mut K, usize) -> T + Sync) -> Vec<T> {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MOST).min(count);
-    let next = std::sync::atomic::AtomicUsize::new(0);
+/// Does so many jobs, `at_once` side by side: each thread takes the next one when it is done. The results come in
+/// order. `own` makes what a thread uses again for each of its jobs.
+pub fn jobs<K, T: Send>(at_once: usize, count: usize, own: impl Fn() -> K + Sync, job: impl Fn(&mut K, usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
     let some = || {
         let (mut own, mut done) = (own(), Vec::new());
         loop {
-            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let n = next.fetch_add(1, Relaxed);
             if n >= count {
                 return done;
             }
@@ -66,7 +72,7 @@ pub fn jobs<K, T: Send>(count: usize, own: impl Fn() -> K + Sync, job: impl Fn(&
         }
     };
     let mut done = std::thread::scope(|s| {
-        let others: Vec<_> = (1..cores).map(|_| s.spawn(some)).collect();
+        let others: Vec<_> = (1..at_once.min(count)).map(|_| s.spawn(some)).collect();
         let mut done = some();
         for other in others {
             done.extend(other.join().unwrap_or_else(|broke| std::panic::resume_unwind(broke)));
@@ -77,9 +83,15 @@ pub fn jobs<K, T: Send>(count: usize, own: impl Fn() -> K + Sync, job: impl Fn(&
     done.into_iter().map(|(_, made)| made).collect()
 }
 
+/// The same work for each of these, in the same way.
+pub fn each<T: Sync, A: Send>(at_once: usize, all: &[T], work: impl Fn(&T) -> A + Sync) -> Vec<A> {
+    jobs(at_once, all.len(), || (), |_, n| work(&all[n]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::Hash;
 
     /// Each row is made once, with its own number, whatever the size and the number of cores.
     #[test]
@@ -109,12 +121,30 @@ mod tests {
     #[test]
     fn every_job_is_done_once() {
         for count in [0, 1, 2, 7, 500] {
-            let done = jobs(count, || 0usize, |own, n| {
+            let done = jobs(4, count, || 0usize, |own, n| {
                 *own += 1;
                 (n, *own)
             });
             assert!(done.iter().map(|d| d.0).eq(0..count));
             assert_eq!(done.iter().filter(|d| d.1 == 1).count().min(1), count.min(1));
+        }
+    }
+
+    /// Each is done once, the answers are in order, and no more are done at the same time than asked for.
+    #[test]
+    fn each_is_done_once_and_in_order() {
+        for (count, at_once) in [(0, 4), (1, 4), (40, 0), (40, 1), (40, 3), (3, 8)] {
+            let all: Vec<usize> = (0..count).collect();
+            let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let answers = each(at_once, &all, |n| {
+                most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+                // (Some take longer than others.)
+                (0..n * 7 % 5 * 20_000).for_each(|n| std::hint::black_box(n).hash(&mut std::hash::DefaultHasher::new()));
+                now.fetch_sub(1, Relaxed);
+                n * 2
+            });
+            assert_eq!(answers, all.iter().map(|n| n * 2).collect::<Vec<_>>());
+            assert!(most.into_inner() <= at_once.max(1), "{count}, {at_once} at once");
         }
     }
 }
