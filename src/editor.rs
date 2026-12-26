@@ -1925,7 +1925,7 @@ impl Editor {
             .child(btn("Close").tip("Ctrl+W").click(Self::say(cx, |_| Outcome::Close)))
             .child(weak(format!("{} × {}", self.base.width(), self.base.height())))
             // (As wide with every number, so nothing moves.)
-            .child(weak(self.look.percent()).id("shown-size").min_w(px(44.0)).tip(zoom::TIP))
+            .child(weak(self.look.percent()).id("shown-size").min_w(px(44.0)).tip(zoom::tip("the middle button")))
             .children(sel)
     }
 

@@ -9,7 +9,6 @@ use crate::icons::{ask_buttons, ask_delete, ask_head, col, icon, lit, mouse_used
 use crate::style::{LIGHT_INK, ROUND, SPACE_M, SPACE_WIDE, SPACE_XL, SPACE_XS, SPACE_XXL};
 use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
-use std::sync::Arc;
 
 /// What the buttons at the bottom do (`Viewer::press`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,9 +153,10 @@ impl Render for Viewer {
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .map(|d| Self::looks(d, cx))
                     .child(stage)
                     .when(self.edit.is_none(), |d| {
-                        d.child(arrow("previous", "‹", false, cx).left(px(SPACE_XL))).child(arrow("next", "›", true, cx).right(px(SPACE_XL)))
+                        d.child(Self::looks(arrow("previous", "‹", false, cx), cx).left(px(SPACE_XL))).child(Self::looks(arrow("next", "›", true, cx), cx).right(px(SPACE_XL)))
                     })
                     .children(self.crop(cx)),
             )
@@ -177,6 +177,10 @@ impl Viewer {
             window.focus(&self.focus, cx);
         }
         crate::icons::begin_view(window);
+        // (Nothing draws the near part any more.)
+        if !self.look.zoomed() {
+            self.look.free(cx);
+        }
         self.hold_sign_out(window);
         for old in self.retired.drain(..) {
             let _ = window.drop_image(old);
@@ -249,11 +253,7 @@ impl Viewer {
                 let stopped = self.edit.is_none() && self.scrub.is_none() && (video.paused || video.ended && !is_gif(&video.path));
                 stage.child(picture).when(stopped, |d| d.child(large_play(cx)))
             }
-            Media::Picture(image) => {
-                // (An id of its own: an animation's place in its frames is kept under it.)
-                let photo = img(image.drawn().clone()).id(("photo", Arc::as_ptr(&image.full) as usize));
-                stage.child(photo.size_full().object_fit(ObjectFit::Contain))
-            }
+            Media::Picture(image) => self.picture(stage, image, cx),
             // (Narrow enough for the arrows at the sides.)
             Media::Note(text) => stage.child(div().p(px(SPACE_WIDE)).max_w(px(480.)).text_center().child(text.clone())),
         }
@@ -334,7 +334,7 @@ impl Viewer {
             .px(px(SPACE_XL))
             .py(px(SPACE_XS))
             .bg(pal().bg)
-            .child(div().flex().flex_1().items_center().child(self.group(left, cx)).child(div().min_w_0().truncate().text_color(pal().weak).child(self.says(played))))
+            .child(div().flex().flex_1().items_center().child(self.group(left, cx)).child(div().min_w_0().truncate().text_color(pal().weak).child(self.says(played))).children(self.shown_size()))
             .child(self.group(middle, cx))
             .child(div().flex().flex_1().justify_end().child(self.group(right, cx)))
     }

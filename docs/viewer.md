@@ -26,7 +26,13 @@ its folder.
 | Esc | Leave the full screen |
 | Space | Play and pause |
 | Ctrl + C | Copy the picture at full size |
+| Ctrl with + or - | Zoom in and out |
+| Ctrl + 1 | Show the picture at its real size |
+| Ctrl + 0 | Show all of the picture again |
 | Delete | Move the file to the Recycle Bin (on Linux, the Trash), after a question |
+
+To read a long capture or to see small details, zoom in with **Ctrl** and the mouse wheel. The wheel then moves the
+picture, and you can drag it with the mouse. GIFs and videos have no zoom.
 
 ## Edit a video
 

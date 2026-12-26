@@ -87,7 +87,8 @@ pub fn put(img: &mut RgbaImage, part: &RgbaImage, (x, y): (u32, u32)) {
 
 /// A part of the picture as it is `scale` times as large: from where to where in that one, across and down.
 /// Enlarged, the pixels stay squares with sharp edges, and only one that is on an edge is mixed of both.
-pub fn at_scale(img: &RgbaImage, scale: f64, [across, down]: &[Range<u32>; 2]) -> RgbaImage {
+/// `px` has four bytes for each pixel, the last is how solid it is.
+pub fn at_scale(px: &[u8], [wide, high]: [u32; 2], scale: f64, [across, down]: &[Range<u32>; 2]) -> RgbaImage {
     // For a pixel: the old one it begins on, and how much of it is on the next one.
     let place = |at: u32, side: u32| {
         let old = ((f64::from(at) / scale) as u32).min(side - 1);
@@ -95,13 +96,17 @@ pub fn at_scale(img: &RgbaImage, scale: f64, [across, down]: &[Range<u32>; 2]) -
         (old as usize, if over > 1e-3 && old + 1 < side { (over * 256.0).round() as u32 } else { 0 })
     };
     let mut out = RgbaImage::new(across.len() as u32, down.len() as u32);
-    if img.is_empty() || out.is_empty() {
+    if px.is_empty() || out.is_empty() {
         return out;
     }
+    let row = wide as usize;
     if scale < 1.0 {
         let part = |side: u32, part: &Range<u32>| weights_of(side, (1.0 / scale) as f32, part.clone(), FilterType::Triangle);
-        let (down, across) = (part(img.height(), down), part(img.width(), across));
-        crate::cores::rows(&mut out, across.len() * 4, |first, to| made(img.as_raw(), img.width() as usize * 4, &down[first..], &across, to));
+        let (down, across) = (part(high, down), part(wide, across));
+        crate::cores::rows(&mut out, across.len() * 4, |first, to| {
+            made(px, row * 4, &down[first..], &across, to);
+            keep_colours(px.as_chunks().0, row, &down[first..], &across, to);
+        });
         return out;
     }
     let mix = |a: [u8; 4], b: [u8; 4], share: u32| {
@@ -114,8 +119,8 @@ pub fn at_scale(img: &RgbaImage, scale: f64, [across, down]: &[Range<u32>; 2]) -
         let colour = |i: usize| ((u32::from(a[i]) * ka + u32::from(b[i]) * kb + all / 2) / all) as u8;
         [colour(0), colour(1), colour(2), ((ka + kb + 128) / 256) as u8]
     };
-    let columns: Vec<_> = across.clone().map(|x| place(x, img.width())).collect();
-    let (px, row) = (img.as_raw().as_chunks::<4>().0, img.width() as usize);
+    let columns: Vec<_> = across.clone().map(|x| place(x, wide)).collect();
+    let px = px.as_chunks::<4>().0;
     let line = |y: usize, to: &mut [[u8; 4]]| {
         let from = &px[y * row..][..row];
         for (to, &(x, share)) in to.iter_mut().zip(&columns) {
@@ -128,7 +133,7 @@ pub fn at_scale(img: &RgbaImage, scale: f64, [across, down]: &[Range<u32>; 2]) -
         // The row before, when it's the same.
         let mut last = None;
         for n in 0..part.len() / wide {
-            let (y, share) = place(down.start + (first + n) as u32, img.height());
+            let (y, share) = place(down.start + (first + n) as u32, high);
             let (done, to) = part.split_at_mut(n * wide);
             let to = &mut to[..wide];
             if last == Some(y) && share == 0 {
@@ -145,6 +150,23 @@ pub fn at_scale(img: &RgbaImage, scale: f64, [across, down]: &[Range<u32>; 2]) -
         }
     });
     out
+}
+
+/// A see-through pixel has no colour to give: where some count, only the others make the colour.
+fn keep_colours(px: &[[u8; 4]], row: usize, down: &[(usize, Vec<f32>)], across: &[(usize, Vec<f32>)], to: &mut [u8]) {
+    for (to, (top, rows)) in to.chunks_exact_mut(across.len() * 4).zip(down) {
+        for (to, (left, columns)) in to.as_chunks_mut::<4>().0.iter_mut().zip(across).filter(|(to, _)| !matches!(to[3], 0 | 255)) {
+            let (mut sum, mut all) = ([0f32; 3], 0f32);
+            for (y, down) in rows.iter().enumerate() {
+                for (from, across) in px[(top + y) * row + left..].iter().zip(columns) {
+                    let k = down * across * f32::from(from[3]);
+                    all += k;
+                    sum.iter_mut().zip(from).for_each(|(sum, v)| *sum += k * f32::from(*v));
+                }
+            }
+            to.iter_mut().zip(sum).for_each(|(to, sum)| *to = (sum / all).round() as u8);
+        }
+    }
 }
 
 /// For each pixel of a side that gets `to` of them: the first of the old ones that count for it, and how much
@@ -233,6 +255,10 @@ mod tests {
     use super::*;
     use image::Rgba;
 
+    fn at_scale(img: &RgbaImage, scale: f64, part: &[Range<u32>; 2]) -> RgbaImage {
+        super::at_scale(img, [img.width(), img.height()], scale, part)
+    }
+
     /// Every pixel of the large picture has the colours of what it lies on, by how much it lies on each.
     #[test]
     fn enlarged_keeps_the_pixels_sharp() {
@@ -276,6 +302,10 @@ mod tests {
         // Beside a see-through pixel a colour stays what it is.
         let edge = RgbaImage::from_fn(2, 1, |x, _| if x == 0 { Rgba([200, 100, 50, 255]) } else { Rgba([0, 0, 0, 0]) });
         assert_eq!(at_scale(&edge, 1.5, &[0..3, 0..1])[(1, 0)], Rgba([200, 100, 50, 128]));
+        let shape = RgbaImage::from_fn(60, 60, |x, y| if x + y < 60 { Rgba([200, 100, 50, 255]) } else { Rgba([0, 0, 0, 0]) });
+        let small = at_scale(&shape, 0.6, &[0..36, 0..36]);
+        assert!(small.pixels().any(|p| !matches!(p[3], 0 | 255)));
+        assert!(small.pixels().all(|p| p[3] == 0 || (0..3).all(|c| p[c].abs_diff([200, 100, 50][c]) <= 1)));
     }
 
     #[test]

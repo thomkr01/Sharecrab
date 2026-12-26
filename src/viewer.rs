@@ -6,6 +6,7 @@ mod alarm;
 mod editing;
 mod files;
 mod look;
+mod photo;
 mod program;
 mod video;
 
@@ -21,6 +22,7 @@ use crate::icons::{close_popup, menu_open, Fitted, Room};
 use crate::sys::viewplace::{place_now, say_it_closes};
 use crate::timeline::Scrub;
 use crate::videoedit::VideoEdit;
+use crate::zoom::{self, Zoomed};
 use look::Act;
 use files::{is_gif, is_video, neighbour, plays};
 use gpui::{Context, RenderImage, Window};
@@ -127,6 +129,10 @@ pub struct Viewer {
     /// window stays.
     quits: bool,
     media: Media,
+    /// How a still picture is looked at.
+    look: Zoomed,
+    /// Where the picture was pressed.
+    pressed: crate::icons::geo::Pos2,
     /// Lets go of the decoder when the video has stood still for a while.
     rests: Option<gpui::Task<()>>,
     /// What is read of the chosen picture and those beside it.
@@ -157,7 +163,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
         viewer.load(window, cx);
         viewer
     }
@@ -218,6 +224,8 @@ impl Viewer {
     }
 
     fn show(&mut self, media: Media) {
+        self.look.show_all();
+        self.look.move_with(None);
         match std::mem::replace(&mut self.media, media) {
             Media::Picture(old) => self.retired.push(old.drawn().clone()),
             Media::Video(old) => self.retired.extend(old.frame.and_then(|f| f.uploaded())),
@@ -444,6 +452,7 @@ impl Viewer {
         if !window.is_fullscreen() {
             self.place = place_now(window);
         }
+        self.look.move_with(None);
         window.toggle_fullscreen();
     }
 
@@ -520,6 +529,11 @@ impl Viewer {
             }
             cx.notify();
             return;
+        }
+        // (Ctrl+Alt is AltGr: it types characters.)
+        if let Some(key) = zoom::Key::of(&k.key).filter(|_| k.modifiers.control && !k.modifiers.alt) {
+            self.zoom_key(key);
+            return cx.notify();
         }
         match k.key.as_str() {
             "left" => self.step(false, window, cx),
