@@ -763,9 +763,7 @@ mod tests {
             .spawn()
             .unwrap();
         // (Both at the same time.)
-        while !p.exists() && other.try_wait().unwrap().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        crate::replay::tests::until("the other one", || p.exists() || other.try_wait().unwrap().is_some());
         write(&p, 200);
         assert!(other.wait().unwrap().success());
         let text = std::fs::read_to_string(&p).unwrap();

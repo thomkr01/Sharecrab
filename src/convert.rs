@@ -417,10 +417,7 @@ mod tests {
             if cfg!(windows) { cmd.arg("/c") } else { cmd.args(["-c", "\"$0\" \"$@\"; exit"]) }.arg(me);
             run(cmd.args(["--ignored", "--exact", "--nocapture", "convert::tests::a_slow_ffmpeg"]), S as i64, &ends)
         });
-        let since = std::time::Instant::now();
-        while look.says().is_none_or(|s| !s.ends_with(" 50 %")) && since.elapsed().as_secs() < 30 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        crate::replay::tests::until("half of it", || look.says().is_some_and(|s| s.ends_with(" 50 %")));
         let half = std::time::Instant::now();
         look.stop();
         assert_eq!(work.join().unwrap(), Err("Cancelled.".into()));

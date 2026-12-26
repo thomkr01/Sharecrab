@@ -6,6 +6,7 @@ use crate::icons::Room;
 use crate::playback::tests::from_card;
 use crate::playback::{Output, View};
 use crate::mf;
+use crate::replay::tests::until;
 use crate::testvideos::*;
 use crate::vidtools;
 use std::path::{Path, PathBuf};
@@ -384,10 +385,7 @@ fn no_half_file_stays() {
         all
     };
     let temp = if cfg!(windows) { temp } else { temp.join("sharecrab/working") };
-    let since = std::time::Instant::now();
-    while names(&temp).is_empty() && names(&dir).len() < 3 && since.elapsed().as_secs() < 60 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    until("a file to work in", || !names(&temp).is_empty() || names(&dir).len() > 2);
     let working = child.try_wait().unwrap().is_none();
     child.kill().unwrap();
     child.wait().unwrap();
@@ -428,9 +426,7 @@ fn a_cancelled_video_leaves_no_file() {
             let o = convert::Options { format, quality: 2, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None, plain_colours: false };
             crate::imgtools::make_beside(&file, what, format.ext(), &edit.look, |to| convert::convert(&file, to, &o, &edit.look)).map(|_| ())
         });
-        while saved(&look) == 0 && !work.is_finished() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        until("the first picture", || saved(&look) > 0 || work.is_finished());
         look.stop();
         assert_eq!(work.join().unwrap(), Err("Cancelled.".into()), "{format:?} {what}");
         assert!((1..100).contains(&saved(&look)), "{format:?} {what}");

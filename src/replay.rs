@@ -1185,10 +1185,10 @@ pub mod tests {
     }
 
     pub fn until(what: &str, mut is: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + Duration::from_secs(60);
         while !is() {
             assert!(Instant::now() < end, "not in time: {what}");
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
