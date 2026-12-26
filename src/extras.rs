@@ -64,7 +64,7 @@ const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
 fn read_by(other: &mut std::process::Command, img: &RgbaImage) -> Vec<String> {
     use std::io::{BufRead, Write};
     use std::process::Stdio;
-    let gray = image::DynamicImage::ImageRgba8(img.clone()).to_luma8();
+    let gray = greys(img);
     let Ok(mut other) = other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
     let (to, from) = (other.stdin.take(), other.stdout.take());
     let (tell, told) = std::sync::mpsc::channel();
@@ -79,6 +79,18 @@ fn read_by(other: &mut std::process::Command, img: &RgbaImage) -> Vec<String> {
     let _ = other.kill();
     let _ = other.wait();
     found
+}
+
+/// The grey values of a picture, as the image library weighs the colours, made on all cores and without a copy of the picture.
+fn greys(img: &RgbaImage) -> image::GrayImage {
+    let mut gray = image::GrayImage::new(img.width(), img.height());
+    let wide = img.width() as usize;
+    crate::cores::rows(&mut gray, wide, |first, part| {
+        for (to, p) in part.iter_mut().zip(img.as_raw()[first * wide * 4..].chunks_exact(4)) {
+            *to = ((2126 * p[0] as u32 + 7152 * p[1] as u32 + 722 * p[2] as u32 + 5000) / 10000) as u8;
+        }
+    });
+    gray
 }
 
 /// `--read-qr`: the other side of `read_by`.
@@ -207,6 +219,16 @@ mod tests {
     fn a_picture_like_a_code_stops_nothing() {
         const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 99, 0, 0, 0, 99, 8, 0, 0, 0, 0, 170, 80, 225, 73, 0, 0, 0, 145, 73, 68, 65, 84, 120, 218, 237, 216, 225, 10, 128, 32, 12, 70, 209, 239, 253, 95, 218, 2, 137, 162, 32, 182, 92, 186, 242, 238, 255, 60, 194, 208, 57, 85, 222, 15, 97, 96, 96, 96, 68, 27, 90, 195, 191, 9, 105, 82, 163, 96, 96, 96, 140, 55, 84, 195, 101, 232, 144, 116, 218, 235, 175, 141, 214, 122, 248, 12, 201, 98, 40, 159, 113, 13, 139, 113, 159, 213, 221, 224, 237, 131, 129, 129, 129, 129, 129, 209, 207, 176, 116, 114, 12, 12, 12, 12, 140, 207, 25, 10, 106, 48, 195, 13, 219, 204, 217, 218, 107, 49, 60, 70, 193, 72, 97, 212, 106, 99, 140, 52, 182, 117, 247, 155, 42, 254, 12, 62, 251, 79, 156, 214, 240, 127, 89, 78, 106, 48, 59, 99, 96, 96, 36, 54, 22, 242, 14, 92, 158, 137, 1, 116, 66, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
         assert!(read(&image::load_from_memory(PNG).unwrap().to_rgba8()).is_empty());
+    }
+
+    #[test]
+    fn greys_are_those_of_the_library() {
+        for (w, h) in [(0, 0), (1, 1), (333, 217), (1200, 700)] {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 7) as u8, (y * 5) as u8, (x * y) as u8, (x + y) as u8]));
+            let (ours, theirs) = (super::greys(&img), image::DynamicImage::ImageRgba8(img).to_luma8());
+            // (It reckons with fractions: a value in the middle can go the other way.)
+            assert!(ours.dimensions() == (w, h) && ours.iter().zip(theirs.iter()).all(|(a, b)| a.abs_diff(*b) <= 1), "{w}×{h}");
+        }
     }
 
     #[test]
