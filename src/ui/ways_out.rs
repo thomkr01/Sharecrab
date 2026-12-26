@@ -1,0 +1,167 @@
+//! What waits for the person in the window, and all ways out of it. No way loses anything: it asks first, or it saves.
+//!
+//! (Only Linux has a window without a screen, for a test. The code is the same on both systems.)
+
+use super::*;
+
+crate::every::every! {
+/// What can be lost with the window. A new kind gets a line in `put` and `is_there`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unsaved {
+    EditedPicture,
+    CaptureInEditor,
+    WaitsForEditor,
+    AskedInOwnWindow,
+    AskedHere,
+    NoFolderTookIt,
+}
+}
+
+impl Unsaved {
+    fn put(self, app: &mut App, cx: &mut Context<App>) {
+        let picture = || image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let editor = |pending| crate::editor::Editor::new(picture(), None, pending);
+        match self {
+            Unsaved::EditedPicture => app.put_editor(editor(None).edited(), cx),
+            Unsaved::CaptureInEditor => app.put_editor(editor(Some(as_it_is("Region"))), cx),
+            Unsaved::WaitsForEditor => app.next_editors.push_back(editor(Some(as_it_is("Region")))),
+            Unsaved::AskedInOwnWindow => app.reviews.push((Arc::new(picture()), as_it_is("Region"))),
+            Unsaved::AskedHere => app.after_view.push_back(AfterView { img: Arc::new(picture()), pending: as_it_is("Region") }),
+            Unsaved::NoFolderTookIt => {
+                let trouble = tasks::Trouble { path: PathBuf::from("/nowhere/a.png"), error: std::io::ErrorKind::StorageFull.into() };
+                let held = tasks::Held::Capture(Box::new((picture(), as_it_is("Region"))), 100);
+                app.not_saved(*tasks::NotSaved::new(&trouble, &app.shared.settings(), "", held), cx);
+            }
+        }
+    }
+
+    fn is_there(self, app: &App, cx: &Cx) -> bool {
+        match self {
+            Unsaved::EditedPicture | Unsaved::CaptureInEditor | Unsaved::WaitsForEditor => app.at_stake(cx).is_some(),
+            Unsaved::AskedInOwnWindow => !app.reviews.is_empty(),
+            Unsaved::AskedHere => !app.after_view.is_empty(),
+            Unsaved::NoFolderTookIt => app.holds(),
+        }
+    }
+
+    fn in_the_editor(self) -> bool {
+        matches!(self, Unsaved::EditedPicture | Unsaved::CaptureInEditor | Unsaved::WaitsForEditor)
+    }
+}
+
+type Way = (&'static str, bool, fn(&mut App, &mut Context<App>));
+
+/// Each way out, and whether all of Sharecrab goes, or only the editor's window.
+const WAYS: &[Way] = &[
+    ("the window's cross", true, |app, cx| _ = app.closing(cx)),
+    ("Exit in the tray", true, |app, cx| {
+        app.shared.send(Event::Exit { ask: true });
+        app.handle_events(cx);
+    }),
+    ("Install now", true, |app, cx| app.leave_all(Leave::Install, cx)),
+    ("the cross of the editor's window", false, |app, cx| _ = app.editor_closing(cx)),
+    ("Close in the editor", false, |app, cx| {
+        if let Some(ed) = app.editor.clone() {
+            app.editor_says(&ed, &crate::editor::Outcome::Close, cx);
+        }
+    }),
+    ("another picture for the editor", false, |app, cx| app.editor_ready(crate::editor::Editor::new(image::RgbaImage::new(4, 4), None, None), cx)),
+];
+
+#[test]
+fn no_way_out_loses_anything() {
+    // Where `leave_all` goes in the end: a new one needs a way in `WAYS`.
+    let _ = |to: Leave| match to {
+        Leave::Close | Leave::Next | Leave::Quit | Leave::Install => {}
+    };
+    for unsaved in Unsaved::ALL {
+        for &(way, all_goes, out) in WAYS {
+            in_a_window(move |app, cx| {
+                unsaved.put(app, cx);
+                assert!(unsaved.is_there(app, cx), "{unsaved:?}");
+                app.toasts.clear();
+                // (Should it really go, then without ending the test.)
+                app.quitting = true;
+                out(app, cx);
+                assert!(unsaved.is_there(app, cx), "{way}: {unsaved:?} is gone");
+                let asked = app.leaving.is_some() || !app.toasts.is_empty() || app.waiting.as_ref().is_some_and(|w| w.open && w.then.is_some());
+                // (The picture that waits for the editor comes up when another one is closed.)
+                let has_to_ask = all_goes || unsaved.in_the_editor() && unsaved != Unsaved::WaitsForEditor;
+                assert!(asked || !has_to_ask, "{way}: nothing is asked about {unsaved:?}");
+            });
+        }
+    }
+}
+
+/// The PC shuts down, or the setup ends Sharecrab: there is no time for a question.
+#[test]
+fn without_a_question_all_is_saved() {
+    in_a_window(|app, cx| {
+        let folder = std::env::temp_dir().join(format!("sharecrab-ways-out-{}", std::process::id()));
+        app.shared.settings.lock().unwrap().screenshots_folder = folder.to_string_lossy().into();
+        for unsaved in Unsaved::ALL {
+            unsaved.put(app, cx);
+        }
+        app.quitting = true;
+        app.save_all(cx);
+        let left: Vec<_> = Unsaved::ALL.iter().filter(|u| u.is_there(app, cx)).collect();
+        let saved = app.items.iter().filter(|i| Path::new(&i.path).starts_with(&folder) && Path::new(&i.path).is_file()).count();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(left.is_empty(), "{left:?}");
+        // (The edited picture's window was taken by the capture after it.)
+        assert_eq!(saved, Unsaved::ALL.len() - 1);
+    });
+}
+
+/// A quick second one doesn't take the place of the first.
+#[test]
+fn two_in_a_row_are_both_asked_about() {
+    in_a_window(|app, cx| {
+        let picture = |n: u8| Box::new((image::RgbaImage::from_pixel(8, 8, image::Rgba([n, 0, 0, 255])), as_it_is("Region")));
+        let item = |id: u64| Item { id, kind: Kind::Image, path: format!("/nowhere/{id}.png"), time: String::new(), unix: id, url: String::new(), source: String::new(), width: 8, height: 8, bytes: 100, uploads: Vec::new(), window: String::new(), more: Default::default() };
+        // (In a preview the question is in this window; else it's a program of its own.)
+        app.shot = Some(PathBuf::new());
+        for n in [1, 2] {
+            app.shared.send(Event::AfterCaptureWindow(picture(n)));
+            app.shared.send(Event::BeforeUpload(Box::new((item(n.into()), false))));
+            app.shared.send(Event::EditCapture(picture(n)));
+        }
+        app.handle_events(cx);
+        assert_eq!(app.after_view.iter().map(|v| v.img[(0, 0)][0]).collect::<Vec<_>>(), [1, 2], "after a capture");
+        assert_eq!(app.before_view.iter().map(|v| v.item.id).collect::<Vec<_>>(), [1, 2], "before an upload");
+        let open = app.editor.as_ref().map(|e| e.read(cx).original_image()[(0, 0)][0]);
+        assert_eq!((open, app.next_editors.len()), (Some(1), 1), "in the editor");
+        app.shot = None;
+        let trouble = |n: u8| tasks::Trouble { path: PathBuf::from(format!("/nowhere/{n}.png")), error: std::io::ErrorKind::StorageFull.into() };
+        for n in [1, 2] {
+            let held = tasks::Held::Capture(picture(n), 100);
+            app.not_saved(*tasks::NotSaved::new(&trouble(n), &app.shared.settings(), "", held), cx);
+        }
+        assert_eq!(app.waiting.as_ref().map(|w| w.captures.len()), Some(2), "no folder takes them");
+    });
+}
+
+/// Runs this in the main window, which no screen shows.
+fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
+    type Went = Option<std::thread::Result<()>>;
+    let went: std::rc::Rc<std::cell::RefCell<Went>> = Default::default();
+    let tell = went.clone();
+    gpui::Application::new_inaccessible(gpui_platform_linux::current_platform(true)).run(move |cx| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let settings = Settings { sharex_import_asked: true, ..Default::default() };
+        let shared = Arc::new(Shared { settings: crate::locks::Mutex::new(settings), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+        window::start(cx);
+        let made = cx.open_window(gpui::WindowOptions::default(), |window, cx| cx.new(|cx| App::new(hwnd_of(window), cx, shared, rx, None)));
+        cx.spawn(async move |cx| {
+            let made = made.await.unwrap();
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| made.update(cx, |app, _, cx| test(app, cx)).unwrap()));
+            *tell.borrow_mut() = Some(done);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    let done = went.take().expect("the window didn't open");
+    if let Err(panic) = done {
+        std::panic::resume_unwind(panic);
+    }
+}

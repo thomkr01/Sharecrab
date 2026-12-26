@@ -180,16 +180,7 @@ pub(super) fn sound_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> D
 
 pub(super) fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").boxed();
-    let reset = App::put(cx, |s, ()| {
-        let d = Settings::default();
-        s.video_codec = d.video_codec;
-        s.record_fps = d.record_fps;
-        s.auto_bitrate = d.auto_bitrate;
-        s.video_quality = d.video_quality;
-        s.native_bitrate_kbps = d.native_bitrate_kbps;
-        s.gif_fps = d.gif_fps;
-        s.gif_dither = d.gif_dither;
-    });
+    let reset = App::put(cx, |s, ()| s.reset_recording());
     div()
         .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))
         .child(toggle(cx, "gif-dither", "\u{E71E}", "Dithering", "Mixes the colours between a GIF's 256 with a fine pattern.", !s.plain_gifs(), |s, v| s.gif_dither = if v { Settings::default().gif_dither } else { "none".into() }))

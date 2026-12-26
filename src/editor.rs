@@ -245,6 +245,11 @@ impl Editor {
         }
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn edited(self) -> Editor {
+        Editor { changed: true, ..self }
+    }
+
     /// Edits that aren't saved yet (a text still being typed counts).
     pub fn unsaved(&self) -> bool {
         self.changed || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
@@ -2533,6 +2538,38 @@ mod tests {
         assert!(e.typing.is_some());
         e.set_color(Color32::from_rgb(1, 2, 3));
         assert!(e.shapes[0] == was);
+    }
+
+    /// Whatever tool is taken and used while a text is typed, its words are in the picture.
+    #[test]
+    fn typed_words_stay_with_every_tool() {
+        let red = Color32::from_rgb(250, 0, 0);
+        let typing = || {
+            let mut e = white(400, 300);
+            e.place(Rect::from_min_size(Pos2::ZERO, vec2(408.0, 308.0)), 1.0);
+            e.set_tool(Tool::Text);
+            e.set_color(red);
+            e.click(pos2(40.0, 40.0), Modifiers::default());
+            e.typing.as_mut().unwrap().1 = "words".into();
+            e
+        };
+        let written = |mut e: Editor| e.finish().pixels().any(|p| p.0 == [250, 0, 0, 255]);
+        for tool in Tool::ALL {
+            let mut e = typing();
+            e.set_tool(tool);
+            if tool.changes() {
+                // (Beside the words. The crop has them in it.)
+                let from = if tool == Tool::Crop { pos2(2.0, 2.0) } else { pos2(300.0, 200.0) };
+                e.raster_op(tool, from, pos2(390.0, 290.0));
+            }
+            assert!(written(e), "{tool:?}");
+        }
+        use crate::photo_edit::Turn::*;
+        for turn in [Left, Right, Mirror, Flip] {
+            let mut e = typing();
+            e.turn_picture(turn);
+            assert!(written(e), "after a turn");
+        }
     }
 
     /// What is changed after the picture was saved is a change again, also in a step that had begun before.

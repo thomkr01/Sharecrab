@@ -284,7 +284,7 @@ impl App {
     }
 
     /// Why the editor's window can't just go, for Windows to show when it signs out or shuts down.
-    fn at_stake(&self, cx: &Cx) -> Option<&'static str> {
+    pub(super) fn at_stake(&self, cx: &Cx) -> Option<&'static str> {
         let open = self.editor.as_ref().map(|e| e.read(cx));
         open.into_iter().chain(&self.next_editors).any(|e| e.at_stake()).then_some("Your picture in the editor isn't saved yet.")
     }
@@ -677,6 +677,25 @@ impl App {
 mod tests {
     use super::*;
     use crate::editor::Editor;
+
+    /// The picture that was there stays when the new one can't be written, and no half file lies beside it.
+    #[test]
+    fn a_picture_that_cannot_be_saved_stays_as_it_was() {
+        let folder = std::env::temp_dir().join(format!("sharecrab-full-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["a.png", "a.jpg", "a.webp"] {
+            std::fs::write(folder.join(name), "before").unwrap();
+        }
+        std::fs::write(folder.join("drive is full"), "").unwrap();
+        for name in ["a.png", "a.jpg", "a.webp"] {
+            assert!(save_picture(&image::RgbaImage::new(9, 9), &folder.join(name), 90).is_err(), "{name}");
+            assert_eq!(std::fs::read(folder.join(name)).unwrap(), b"before", "{name}");
+        }
+        assert!(crate::savefile::write_new(folder.join("new.png"), b"new").is_err());
+        let left = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, 4, "a half file is left");
+    }
 
     /// A colour kept while drawing on the screen stays when the editor that was open before keeps something.
     #[test]

@@ -4226,6 +4226,20 @@ mod tests {
         assert_eq!(Room::of(50.0, 50.0).smaller((9000, 3)), Some((50, 1)));
     }
 
+    /// The graphics card leaves a larger one blank.
+    #[test]
+    fn a_very_high_picture_is_drawn_in_a_size_that_is_shown() {
+        let high = image::RgbaImage::new(4, 20_000);
+        let pic = Pic::new(&high);
+        assert_eq!(pic.size, [4, 20_000]);
+        assert!(!pic.levels.is_empty() && pic.levels.iter().all(|l| l.size(0).height.0 as u32 <= MOST_DRAWN));
+        let file = std::env::temp_dir().join(format!("sharecrab-high-{}.png", std::process::id()));
+        high.save(&file).unwrap();
+        let read = crate::picturefiles::picture(&file, false);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(pixels_of(&read.unwrap(), 0), (3, MOST_DRAWN));
+    }
+
     /// Whatever the picture's colour is there, the cursor or its edge stands out.
     #[test]
     fn the_cursor_shows_on_every_picture() {

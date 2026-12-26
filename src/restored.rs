@@ -5,6 +5,18 @@ use crate::settings::{Action, Hotkey, Settings, Uploader};
 use crate::shares::ShareService;
 
 impl Settings {
+    /// The kind of video, frame rates, quality and GIF settings back to how they started.
+    pub fn reset_recording(&mut self) {
+        let d = Settings::default();
+        self.video_codec = d.video_codec;
+        self.record_fps = d.record_fps;
+        self.auto_bitrate = d.auto_bitrate;
+        self.video_quality = d.video_quality;
+        self.native_bitrate_kbps = d.native_bitrate_kbps;
+        self.gif_fps = d.gif_fps;
+        self.gif_dither = d.gif_dither;
+    }
+
     /// The settings in a backup, to take the place of `here`: what an older backup doesn't know stays as it is on
     /// this PC. Also gives what was switched off (`only_as_in`).
     pub fn restored(text: &str, here: &Settings) -> serde_json::Result<(Settings, Vec<String>)> {
@@ -240,6 +252,93 @@ mod tests {
         assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == "/pictures");
     }
 
+    /// What a file from somebody else must not bring along: a value there, and the one here that has to stay.
+    fn risky() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+        use serde_json::json;
+        let action = |program: &str, enabled: bool| json!([ExternalAction { program: program.into(), enabled, ..Default::default() }]);
+        let switches = [
+            "analyze_image", "backup_cleanup", "delete_after_upload", "print_image", "record_desktop_audio", "replay", "replay_mic", "run_actions", "search_pictures", "share_url", "shorten_url",
+            "upload_image", "webcam",
+        ];
+        let mut all: Vec<_> = switches.into_iter().map(|name| (name, json!(true), json!(false))).collect();
+        all.extend([
+            ("actions", action("theirs", true), action("theirs", false)),
+            ("ai_endpoint", json!("https://theirs.example"), json!("https://mine.example")),
+            ("backup_keep", json!(1), json!(30)),
+            ("ffmpeg_path", json!("theirs"), json!("mine")),
+            ("record_mic", json!("theirs"), json!("")),
+            ("screenshots_folder", json!(r"\\theirs\shots"), json!("/mine")),
+        ]);
+        all
+    }
+
+    /// What may come along, for one reason each.
+    const HARMLESS: &[(&str, &[&str])] = &[
+        ("how Sharecrab looks", &[
+            "dark_theme", "colour_theme", "custom_theme", "saved_themes", "gradients", "colour_blind", "glass", "glass_kind", "glass_tone", "glass_solid", "own_glass", "saved_glasses", "sharp_gallery",
+            "stats_pinned", "stats_hidden", "stats_columns", "toolbar_actions", "toolbar_open", "toolbar_place",
+        ]),
+        ("what a capture or recording looks like, or where it is taken", &[
+            "image_format", "jpeg_quality", "auto_jpeg", "auto_jpeg_kb", "auto_jpeg_quality", "fast_png", "shrink_png", "show_cursor", "capture_delay_secs", "auto_capture_secs", "auto_capture_last_region",
+            "last_region", "custom_region", "window_transparent", "scroll_yourself", "beautify_image", "beautify_pad", "beautify_radius", "beautify_colours", "add_effects", "effect", "effect_strength",
+            "record_fps", "gif_fps", "gif_dither", "video_codec", "native_bitrate_kbps", "auto_bitrate", "video_quality", "hdr_mode", "exact_copy", "record_cursor", "record_highlight", "record_bar",
+            "record_delay_secs", "record_length_secs", "replay_seconds", "audio_wav_files", "mic_volume", "desktop_volume",
+        ]),
+        ("only counts when the webcam is on", &["webcam_device", "webcam_corner", "webcam_round", "webcam_width", "webcam_margin", "webcam_mirror"]),
+        ("a name for a file or folder, without the signs that lead out of the folder", &["name_pattern", "name_pattern_window", "subfolder_pattern"]),
+        ("stays on this computer: a file, a copy, a window or a message", &[
+            "save_image", "copy_image", "copy_file", "copy_file_path", "copy_folder_path", "copy_url", "open_folder", "open_editor", "pin_to_screen", "save_as_dialog", "play_sound", "show_qr", "scan_qr",
+            "do_ocr", "save_thumbnail", "thumbnail_width", "quick_task_menu", "after_capture_window", "before_upload_window", "after_upload_window", "show_notification", "toast_preview", "internal_viewer",
+            "editor_format", "editor_guides", "editor_recent_colors", "editor_favorite_colors", "ocr_language", "ocr_scale", "ocr_single_line", "ocr_auto_copy", "never_leave_fullscreen", "close_to_tray",
+            "start_in_tray", "told_about_tray", "at_next_start", "disable_logging",
+        ]),
+        ("starts nothing before a key is pressed", &["hotkeys", "replay_rows", "replay_buttons"]),
+        ("opens only the link that the person's own upload gave", &["open_url"]),
+        ("where uploads and links go: nothing goes there by itself while `upload_image` and `share_url` are held back", &[
+            "service", "uploader", "custom_uploaders", "imgur_client_id", "imgur_unofficial", "catbox_userhash", "litterbox_time", "vgyme_user_key", "dropbox_app_key", "onedrive_client_id",
+            "gdrive_client_id", "gdrive_client_secret", "share_service", "share_custom", "pushbullet_token",
+        ]),
+        ("what the AI is asked: it goes only to the address that is here", &["ai_model", "ai_prompt"]),
+        ("a model is only read, and only for the background remover", &["bg_model", "bg_gpu"]),
+        ("updates come only from Sharecrab's own project (`updates::repository`)", &[
+            "update_repo", "auto_check_update", "check_prerelease", "auto_download_update", "auto_install_update", "notify_update", "update_installed", "update_failed", "after_update_window",
+            "after_update_page", "shutter_next",
+        ]),
+        ("the person is asked before the helper is set up", &["admin_keys", "admin_keys_asked"]),
+        ("what was done once stays done, and here `keep_from` decides", &[
+            "gradients_off_applied", "lossless_default_applied", "text_hotkey_added", "exact_copy_default_off", "replay_hotkey_added", "bitrate_restored", "program_in_name", "sharex_import_asked",
+            "sharex_files_missing", "autostart_listed", "print_screen_claimed",
+        ]),
+    ];
+
+    /// A setting that sends, records, deletes or starts something came along in a backup of somebody else, because
+    /// nobody had thought of it here. So each one is named, and what is named as risky is tried.
+    #[test]
+    fn each_setting_is_known_as_risky_or_harmless() {
+        let all = serde_json::to_value(Settings::default()).unwrap();
+        let mut named: Vec<&str> = risky().iter().map(|(name, ..)| *name).chain(HARMLESS.iter().flat_map(|(_, names)| names.iter().copied())).collect();
+        named.sort_unstable();
+        let twice: Vec<_> = named.windows(2).filter(|two| two[0] == two[1]).collect();
+        assert!(twice.is_empty(), "named twice: {twice:?}");
+        let new: Vec<_> = all.as_object().unwrap().keys().filter(|name| !named.contains(&name.as_str())).collect();
+        assert!(new.is_empty(), "{new:?}: can it send, record, delete or start something? Then leave it out in `only_as_in`, and add it to `risky`. If not, add it to `HARMLESS`.");
+        let gone: Vec<_> = named.iter().filter(|name| all.get(**name).is_none()).collect();
+        assert!(gone.is_empty(), "no settings any more: {gone:?}");
+
+        for (name, theirs, mine) in risky() {
+            let with = |value: &serde_json::Value| {
+                let mut all = all.clone();
+                all[name] = value.clone();
+                serde_json::from_value::<Settings>(all).unwrap()
+            };
+            let mut here = with(&mine);
+            // (How many backups are kept matters only where old ones are removed.)
+            here.backup_cleanup |= name == "backup_keep";
+            let (restored, _) = Settings::restored(&serde_json::to_string(&with(&theirs)).unwrap(), &here).unwrap();
+            assert_eq!(serde_json::to_value(&restored).unwrap()[name], mine, "{name} came along from another computer");
+        }
+    }
+
     /// One's own older backup: only what the chosen service uses counts.
     #[test]
     fn a_backup_keeps_uploading_to_the_same_place() {
@@ -281,5 +380,36 @@ mod tests {
             let s = Settings::restored(&text, &with(here)).unwrap().0;
             assert_eq!((s.autostart_listed, s.print_screen_claimed, s.backup_keep), (here, here, 30));
         }
+    }
+
+    /// A new setting of videos or GIFs is reset too: it's found by its name.
+    #[test]
+    fn reset_brings_back_each_recording_option() {
+        let own = |name: &str| ["video", "gif", "fps", "bitrate", "codec"].iter().any(|of| name.contains(of));
+        // (Not options of a recording: a note of what was done once.)
+        const OTHER: [&str; 1] = ["bitrate_restored"];
+        let start = crate::newer::value(&Settings::default()).unwrap();
+        let mut changed = start.clone();
+        let mut names = Vec::new();
+        for (name, value) in changed.as_object_mut().unwrap().iter_mut().filter(|(name, _)| own(name) && !OTHER.contains(&name.as_str())) {
+            names.push(name.clone());
+            *value = match &*value {
+                serde_json::Value::Bool(on) => (!on).into(),
+                serde_json::Value::Number(n) => (n.as_u64().unwrap() + 1).into(),
+                serde_json::Value::String(s) if s == crate::settings::H264 => crate::settings::H265.into(),
+                serde_json::Value::String(_) => "none".into(),
+                other => panic!("{name}: how is {other} changed? Say it here"),
+            };
+        }
+        assert!(names.len() > 6, "{names:?}");
+        let mut settings: Settings = serde_json::from_value(changed.clone()).unwrap();
+        let before = crate::newer::value(&settings).unwrap();
+        // (Linux has one kind of video.)
+        let same: Vec<_> = names.iter().filter(|name| before[*name] == start[*name] && (cfg!(windows) || *name != "video_codec")).collect();
+        assert!(same.is_empty(), "these didn't change, so nothing is proved: {same:?}");
+        settings.reset_recording();
+        let after = crate::newer::value(&settings).unwrap();
+        let left: Vec<_> = names.iter().filter(|name| after[*name] != start[*name]).collect();
+        assert!(left.is_empty(), "put these into `reset_recording`, or into OTHER when they are none of its options: {left:?}");
     }
 }

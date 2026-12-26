@@ -180,4 +180,43 @@ mod tests {
             assert_eq!(found, crate::sys::shows(part.name), "{}", part.name);
         }
     }
+
+    /// A message that sends the person to a page, a menu or a tool uses the name that is shown there now.
+    #[test]
+    fn messages_name_places_that_are_there() {
+        // (Pages of other programs. `compare.rs` tells about ShareX.)
+        const OTHERS: [&str; 4] = ["Settings › Apps", "Settings › Time & language", "Task Manager › ", "ShareX › "];
+        let sources = crate::sys::parity::every_source();
+        let menus = sources.iter().find(|(name, _)| name == "ui/home/menu.rs").unwrap();
+        // ("🔗  Upload from a link..." is "Upload from a link" there.)
+        let bare = |line: &str| line.rsplit("  ").next().unwrap().trim_end_matches(['.', '\u{2026}']).to_string();
+        let mut of_menus: Vec<String> = crate::rules::source::texts_in(&menus.1).iter().map(|(_, line)| bare(&line.replace("\\u{2026}", "\u{2026}").replace("u{2026}", "\u{2026}"))).filter(|line| line.len() > 3).collect();
+        of_menus.extend(crate::toolpage::Tool::ALL.iter().map(|t| t.label().split(" (").next().unwrap().to_string()));
+        let settings: Vec<String> = SETTINGS.iter().flat_map(|c| [Some(c.name), c.also.map(|(_, name)| name)]).flatten().map(str::to_string).collect();
+        let is_there = |text: &str| {
+            text.match_indices(" › ").all(|(at, sign)| {
+                let (before, after) = (&text[..at], &text[at + sign.len()..]);
+                let places = if before.ends_with("Settings") { &settings } else { &of_menus };
+                let known = ["Settings", "Tools", "Upload"].iter().any(|place| before.strip_suffix(place).is_some_and(|b| b.is_empty() || b.ends_with([' ', '(', '"', ':'])));
+                // (Put together from names of folders.)
+                let no_name = !before.ends_with(char::is_alphanumeric);
+                no_name || OTHERS.iter().any(|o| text[..at + sign.len() + after.len()].contains(o)) || known && places.iter().any(|place| after.starts_with(place.as_str()))
+            })
+        };
+        let mut looked = 0;
+        let mut wrong = Vec::new();
+        for (name, text) in sources.iter().filter(|(name, _)| name != "compare.rs") {
+            for (_, text) in crate::rules::source::texts_in(text).into_iter().filter(|(_, text)| text.contains(" › ")) {
+                looked += 1;
+                if !is_there(&text) {
+                    wrong.push(format!("{name}: {text}"));
+                }
+            }
+        }
+        assert!(looked > 15, "only {looked} were found");
+        assert!(wrong.is_empty(), "write the name of the page, menu or tool as it is now: {wrong:#?}");
+        for text in ["Settings › Recorder has it", "Destination settings › Sign in", "use Tools › Open the editor", "Uploads › Upload from a link"] {
+            assert!(!is_there(text), "not found: {text}");
+        }
+    }
 }

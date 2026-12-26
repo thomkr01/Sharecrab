@@ -778,6 +778,8 @@ mod state;
 mod takeover;
 mod updating;
 mod waiting;
+#[cfg(all(test, target_os = "linux"))]
+mod ways_out;
 
 use settings_list::*;
 use places::*;

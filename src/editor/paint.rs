@@ -219,3 +219,21 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
     }
     RgbaImage::from_raw(w, h, out).unwrap_or_else(|| base.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{Kind, Style};
+
+    /// The drawing library wants colours that aren't multiplied by their opacity. Multiplied twice they get too dark.
+    #[test]
+    fn a_see_through_box_has_the_right_colour() {
+        let half = Style { color: Color32::from_rgba_unmultiplied(200, 0, 0, 128), width: 4.0, fill: true, size: 20.0 };
+        let shape = Shape::new(Kind::Rect, Pos2::new(2.0, 2.0), Pos2::new(18.0, 18.0), half);
+        let near = |got: image::Rgba<u8>, want: [u8; 4]| got.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
+        let on = |ground: [u8; 4]| render(&RgbaImage::from_pixel(20, 20, image::Rgba(ground)), std::slice::from_ref(&shape))[(10, 10)];
+        assert!(near(on([255; 4]), [227, 127, 127, 255]), "{:?}", on([255; 4]));
+        assert!(near(on([0, 0, 0, 255]), [100, 0, 0, 255]), "{:?}", on([0, 0, 0, 255]));
+        assert!(near(on([0; 4]), [200, 0, 0, 128]), "{:?}", on([0; 4]));
+    }
+}
