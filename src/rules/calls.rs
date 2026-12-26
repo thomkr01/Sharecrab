@@ -75,7 +75,7 @@ const RULES: &[Rule] = &[
             ("folders.rs", 1, "where the system names no other folder at all"),
             ("main.rs", 1, "how long a start took, only when asked for"),
             ("mf/windows.rs", 1, "only Windows, where the folder is the person's own"),
-            ("os/linux/files.rs", 3, "where the person has no folder at all, and locks, which are empty"),
+            ("os/linux/files.rs", 2, "where the person has no folder at all"),
             ("os/windows/files.rs", 2, "only Windows, where the folder is the person's own"),
             ("sys/windows/install.rs", 4, "only Windows, where the folder is the person's own"),
             ("sys/windows/mechcheck.rs", 2, ONLY_TRIED),

@@ -332,7 +332,7 @@ impl Placing {
         one_name(file).hash(&mut h);
         // (A few files for all names, as they stay in the folder.)
         let lock = || {
-            let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+            let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(working_folder, Into::into);
             let lock = OpenOptions::new().create(true).truncate(false).write(true).open(folder.join(format!("sharecrab-placing-{}.lock", h.finish() % 16)))?;
             lock.lock()?;
             io::Result::Ok(lock)
