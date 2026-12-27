@@ -551,7 +551,20 @@ impl App {
             false => s.saved_themes.iter().any(|t| serde_json::from_str(t).is_ok_and(|t: serde_json::Value| t == d.file)),
         };
         match &self.theme_draft {
-            Some(d) if !kept(d) => self.store_draft(cx),
+            Some(d) if !kept(d) => {
+                // (Nobody was asked, so another one of this name stays beside it.)
+                let (name, in_use) = (new_name(&s.saved_themes, &file_name(&d.file)), in_use(d));
+                let before = self.theme_draft.as_mut().map(|d| std::mem::replace(&mut d.file["name"], name.into()));
+                let stored = self.store_draft(cx);
+                if let (Some(d), Some(before), false) = (self.theme_draft.as_mut(), before, stored) {
+                    d.file["name"] = before;
+                }
+                if let Some(d) = self.theme_draft.as_ref().filter(|_| stored && in_use) {
+                    let file = d.file.to_string();
+                    self.edit(cx, |s| s.custom_theme = file);
+                }
+                stored
+            }
             _ => true,
         }
     }
@@ -616,4 +629,24 @@ impl App {
             Err(e) => self.toast(format!("Couldn't use the logo. {e}"), true),
         }
     }
+}
+
+/// Somebody's theme that has the name of a kept one is put beside it when another opens.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_theme_stays_when_another_has_its_name() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::pages::themes::a_kept_theme_stays_when_another_has_its_name").is_none() {
+        return;
+    }
+    crate::ui::ways_out::in_a_window(|app, cx| {
+        let own = with_theme(0, |t| t.to_file("B"));
+        let mut theirs = own.clone();
+        theirs["dark"]["accent"] = "#112233".into();
+        app.edit(cx, |s| s.saved_themes = vec![own.to_string()]);
+        app.theme_draft = ThemeDraft::new(with_theme(0, |t| t.to_file("A")));
+        app.open_theme(Ok(theirs), cx);
+        assert!(app.keep_draft(cx));
+        let kept = app.shared.settings().saved_themes.clone();
+        assert_eq!((kept.len(), &kept[0]), (2, &own.to_string()));
+    });
 }

@@ -71,6 +71,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/pages/hotkeys.rs", 5, "the Print Screen key of Windows, and the commands where a desktop has no hotkeys"),
     ("ui/pages/mod.rs", 1, "the comparison with ShareX, only in test builds"),
     ("ui/places.rs", 4, "the comparison with ShareX, only in test builds"),
+    ("ui/pages/themes.rs", 1, "the window for tests, which only Linux has"),
     ("ui/setup.rs", 7, "where the first window comes up, and the comparison with ShareX"),
     ("ui/takeover.rs", 9, "only Windows lets a program take its hotkeys back"),
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
