@@ -172,7 +172,11 @@ impl App {
                 }
                 Event::Pin(img) => self.add_pin(*img, cx),
                 Event::ShowQr(text) => {
-                    self.show_qr(QrView::new(text, false), cx);
+                    if self.qr.is_some() {
+                        self.qr_next.push_back(text);
+                    } else {
+                        self.show_qr(QrView::new(text, false), cx);
+                    }
                     self.come_up(cx);
                 }
                 Event::QrFound(codes) => {
@@ -302,7 +306,7 @@ impl App {
                 }
                 Event::AfterUpload(b) => {
                     let (item, url) = *b;
-                    self.after_upload = Some(AfterUploadView { item, url });
+                    self.after_upload.push_back(AfterUploadView { item, url });
                     self.come_up(cx);
                 }
                 Event::BeforeUpload(b) => {

@@ -91,10 +91,10 @@ impl App {
 
     /// The after-upload window: the file, its link, and what to do with it.
     pub(super) fn after_upload_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let v = self.after_upload.as_ref()?;
+        let v = self.after_upload.front()?;
         let button = |s: &'static str, act: fn(&mut App, &Item, &str)| {
             btn(s).click(App::on(cx, move |app, _, _| {
-                if let Some((item, url)) = app.after_upload.as_ref().map(|v| (v.item.clone(), v.url.clone())) {
+                if let Some((item, url)) = app.after_upload.front().map(|v| (v.item.clone(), v.url.clone())) {
                     act(app, &item, &url);
                 }
             }))
@@ -126,17 +126,17 @@ impl App {
             })
             .children(self.items.iter().find(|i| i.id == v.item.id && !self.deleting_online.contains(&i.id) && i.uploads.iter().any(|(l, k)| *l == v.url && !k.is_empty())).map(|_| {
                 btn("Delete online copy").click(App::on(cx, |app, _, _| {
-                    let id = app.after_upload.as_ref().map(|v| v.item.id);
+                    let id = app.after_upload.front().map(|v| v.item.id);
                     app.deleting = app.items.iter().find(|i| Some(i.id) == id).map(|i| (Gone::Online, vec![i.clone()]));
                 }))
             }))
-            .child(btn("Close").id("close-upload").click(App::on(cx, |app, _, _| app.after_upload = None)));
+            .child(btn("Close").id("close-upload").click(App::on(cx, |app, _, _| _ = app.after_upload.pop_front())));
         let body = col()
             .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (540.0, 260.0), window, cx)))
             .child(small(v.item.file_name()))
             .child(read_only(field("after-upload-link", v.url.clone(), |_, _, _| {})))
             .child(buttons);
-        Some(dialog("after-upload", "Uploaded", 540.0, App::on(cx, |app, _, _| app.after_upload = None), body).into_any_element())
+        Some(dialog("after-upload", "Uploaded", 540.0, App::on(cx, |app, _, _| _ = app.after_upload.pop_front()), body).into_any_element())
     }
 
     pub(in crate::ui) fn apply_capture(&mut self, v: AfterView, cx: &mut Context<Self>) {

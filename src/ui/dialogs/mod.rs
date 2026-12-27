@@ -31,7 +31,7 @@ impl App {
             || !self.ocr.is_empty()
             || self.clip.is_some()
             || !self.after_view.is_empty()
-            || self.after_upload.is_some()
+            || !self.after_upload.is_empty()
             || self.leaving.is_some()
             || self.installed_note.is_some()
             || self.update_over_page()

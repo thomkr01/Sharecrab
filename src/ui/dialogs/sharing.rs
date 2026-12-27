@@ -66,6 +66,9 @@ impl App {
             if let Some(pic) = app.qr.take().and_then(|q| q.pic) {
                 pic.free(cx);
             }
+            if let Some(next) = app.qr_next.pop_front() {
+                app.show_qr(QrView::new(next, false), cx);
+            }
         });
         Some(dialog("qr", "QR code", 320.0, close, body).into_any_element())
     }

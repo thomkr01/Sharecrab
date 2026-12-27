@@ -125,11 +125,9 @@ impl App {
             if gone > 0 {
                 app.toast(if total == 1 { "Online copy deleted.".to_string() } else { format!("{gone} of {total} online copies deleted.") }, false);
             }
-            // The after-upload window closes when its own link is gone.
+            // The after-upload window goes when its own link is gone.
             let left = |url: &str| app.items.iter().any(|i| i.id == id && (i.url == url || i.uploads.iter().any(|(l, _)| l == url)));
-            if app.after_upload.as_ref().is_some_and(|v| v.item.id == id && !left(&v.url)) {
-                app.after_upload = None;
-            }
+            app.after_upload.retain(|v| v.item.id != id || left(&v.url));
         });
     }
 

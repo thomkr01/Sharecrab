@@ -70,7 +70,7 @@ impl App {
         if self.front_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
             self.front_later = false;
             // (Unless it was opened and answered meanwhile.)
-            if self.qr.is_some() || self.after_upload.is_some() || !self.before_view.is_empty() {
+            if self.qr.is_some() || !self.after_upload.is_empty() || !self.before_view.is_empty() {
                 self.bring_to_front(cx);
             }
         }

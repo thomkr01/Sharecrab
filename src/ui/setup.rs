@@ -183,7 +183,7 @@ impl App {
             clip: None,
             after_view: Default::default(),
             reviews: Vec::new(),
-            after_upload: None,
+            after_upload: Default::default(),
             update: None,
             viewer_checked: false,
             viewer_restore: None,
@@ -226,6 +226,7 @@ impl App {
             opening: 0,
             pins: Vec::new(),
             qr: None,
+            qr_next: Default::default(),
             text_upload: None,
             link_upload: None,
             auto_capture: false,
@@ -338,7 +339,7 @@ impl App {
             Ok("after-upload") => {
                 let it = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
                 if let Some(item) = it {
-                    app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
+                    app.after_upload.push_back(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
                 }
             }
             Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make().into(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())), held: None } }),

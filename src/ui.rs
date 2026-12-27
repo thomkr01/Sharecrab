@@ -22,6 +22,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, AnyWindowHandle, App as Cx, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle, MouseButton, NavigationDirection, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -173,10 +174,11 @@ pub struct App {
     /// The first one is shown.
     ocr: VecDeque<OcrView>,
     clip: Option<ClipView>,
-    after_view: std::collections::VecDeque<AfterView>,
+    after_view: VecDeque<AfterView>,
     /// The captures that wait in after-capture windows of their own.
     reviews: Vec<(Arc<image::RgbaImage>, crate::editor::Pending)>,
-    after_upload: Option<AfterUploadView>,
+    /// The first one is shown.
+    after_upload: VecDeque<AfterUploadView>,
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
     /// "Install now" was chosen, and waits for work that isn't finished.
@@ -206,7 +208,7 @@ pub struct App {
     /// Leaving the editor with unsaved edits: where to, while the question is open.
     leaving: Option<Leave>,
     /// Pictures that wait until the editor is done with the one it has.
-    next_editors: std::collections::VecDeque<crate::editor::Editor>,
+    next_editors: VecDeque<crate::editor::Editor>,
     /// The version Sharecrab updated itself to, said once its window is open.
     installed_note: Option<String>,
     /// On the way out (`quit`).
@@ -235,7 +237,7 @@ pub struct App {
     settings_search: String,
     /// What the settings say of themselves, while they're searched.
     settings_found: Vec<setsearch::Entry>,
-    before_view: std::collections::VecDeque<BeforeView>,
+    before_view: VecDeque<BeforeView>,
     /// What's being asked about deleting.
     deleting: Option<(Gone, Vec<Item>)>,
     /// What Ctrl+Z takes back.
@@ -251,6 +253,8 @@ pub struct App {
     opening: usize,
     pins: Vec<AnyWindowHandle>,
     qr: Option<QrView>,
+    /// Links whose code is shown after that.
+    qr_next: VecDeque<String>,
     text_upload: Option<String>,
     /// The "Upload from a link" box, while open.
     link_upload: Option<String>,
