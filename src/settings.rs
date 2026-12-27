@@ -365,6 +365,8 @@ pub struct Settings {
     /// The files that ShareX saved before Sharecrab came aren't in the history yet: the first look
     /// for them didn't end.
     pub sharex_files_missing: bool,
+    /// Only those on a drive that wasn't there.
+    pub sharex_drive_missing: bool,
     /// Remove old weekly backups, keeping the newest `backup_keep`.
     pub backup_cleanup: bool,
     pub backup_keep: u32,
@@ -658,6 +660,7 @@ impl Default for Settings {
             gdrive_client_secret: String::new(),
             sharex_import_asked: false,
             sharex_files_missing: false,
+            sharex_drive_missing: false,
             backup_cleanup: false,
             backup_keep: 10,
             never_leave_fullscreen: true,

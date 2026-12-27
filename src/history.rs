@@ -775,26 +775,49 @@ pub fn add_to_list(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
     added
 }
 
+/// What ShareX made before.
+#[derive(Default)]
+pub struct Previous {
+    pub items: Vec<Item>,
+    /// Folders that couldn't be opened.
+    pub shut: Vec<PathBuf>,
+    /// The drive of its custom folder isn't there now.
+    pub away: bool,
+}
+
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
-pub fn import_previous() -> Vec<Item> {
+/// `again`: only the custom folder is looked at, whose drive wasn't there before.
+pub fn import_previous(again: bool) -> Previous {
     let Some(base) = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir()) else {
-        return Vec::new();
+        return Previous::default();
     };
-    let mut root = base.join("Screenshots");
+    let (mut roots, mut away) = (vec![base.join("Screenshots")], false);
+    roots.retain(|r| !again && r.exists());
     if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
             let custom = v.get("UseCustomScreenshotsPath").and_then(|b| b.as_bool()).unwrap_or(false);
             if let Some(p) = v.get("CustomScreenshotsPath").and_then(|p| p.as_str()) {
                 if custom && !p.is_empty() {
-                    root = crate::sharex_import::expand_env(p).into();
+                    let root = PathBuf::from(crate::sharex_import::expand_env(p));
+                    away = !crate::os::files::drive_there(&root);
+                    // (One can be inside the other.)
+                    roots.retain(|r| !r.starts_with(&root));
+                    if !away && !roots.iter().any(|r| root.starts_with(r)) {
+                        roots.push(root);
+                    }
                 }
             }
         }
     }
     let (mut own_id, mut clock) = (ids_beside(&[]), crate::naming::clock());
-    let mut items: Vec<Item> = crate::sharex_import::media_files(&root)
-        .0
+    let (mut files, mut shut) = (Vec::new(), Vec::new());
+    for root in roots {
+        let (found, closed) = crate::sharex_import::media_files(&root);
+        files.extend(found);
+        shut.extend(closed);
+    }
+    let mut items: Vec<Item> = files
         .into_iter()
         .map(|(p, len, modified)| {
             let unix = modified
@@ -819,7 +842,7 @@ pub fn import_previous() -> Vec<Item> {
         })
         .collect();
     items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-    items
+    Previous { items, shut, away }
 }
 
 /// What the person's clock showed at a time.

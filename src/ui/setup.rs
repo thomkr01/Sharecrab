@@ -258,15 +258,20 @@ impl App {
             app.edit(cx, |s| s.sharex_files_missing = true);
         }
         if previous || offer {
+            // (Later only what wasn't there: the others can have been removed from the history.)
+            let again = app.shared.settings().sharex_drive_missing;
             let read = move || {
-                let files = previous.then(history::import_previous);
+                let files = previous.then(|| history::import_previous(again));
                 (files, offer.then(crate::sharex_import::find_local).flatten().map(|dir| crate::sharex_import::read_folder(&dir)))
             };
             in_background_as(cx, Code::Import, read, move |app, read, cx| {
                 let Some((files, found)) = read else { return };
                 if let Some(files) = files {
-                    app.add_previous(files);
-                    app.edit(cx, |s| s.sharex_files_missing = false);
+                    app.add_previous(files.items);
+                    if !files.shut.is_empty() {
+                        app.fail(format!("Captures of ShareX are missing: {} couldn't be opened.", crate::sharex_import::such_as("folder", &files.shut)));
+                    }
+                    app.edit(cx, |s| (s.sharex_files_missing, s.sharex_drive_missing) = (files.away, files.away));
                 }
                 // (A backup can have answered it meanwhile.)
                 if let Some(found) = found.filter(|_| preview_import || !app.shared.settings().sharex_import_asked) {
