@@ -370,6 +370,8 @@ pub fn places_in(text: &str) -> Vec<Place<'_>> {
 enum Change {
     /// Lines for its end.
     Lines(String),
+    /// What `leave` left: its file goes once these lines are written.
+    Left(String),
     /// `put_back`: those of its items that come back, and the others of their seconds.
     Back(Vec<(bool, Item)>),
     Edit(Box<dyn Fn(&mut Vec<Item>) + Send>),
@@ -386,6 +388,10 @@ fn write_kept(p: &Path, kept: &mut Vec<Change>) -> std::io::Result<()> {
     while let Some(change) = kept.first() {
         match change {
             Change::Lines(lines) => add_lines(p, lines, |f, b| f.write_all(b))?,
+            Change::Left(lines) => {
+                add_lines(p, lines, |f, b| f.write_all(b))?;
+                let _ = std::fs::remove_file(p.with_extension("left"));
+            }
             Change::Back(all) => {
                 if let Some(dir) = p.parent() {
                     std::fs::create_dir_all(dir)?;
@@ -417,7 +423,7 @@ pub fn leave() -> bool {
 
 fn leave_beside(p: &Path, kept: &[Change]) -> bool {
     let lines = |c: &Change| match c {
-        Change::Lines(lines) => lines.clone(),
+        Change::Lines(lines) | Change::Left(lines) => lines.clone(),
         Change::Back(all) => in_order(all, ""),
         Change::Edit(_) => String::new(),
     };
@@ -428,11 +434,9 @@ fn leave_beside(p: &Path, kept: &[Change]) -> bool {
 
 /// What `leave` left, at a start.
 pub fn take_left() {
-    let left = path().with_extension("left");
-    if let Ok(lines) = std::fs::read_to_string(&left) {
-        // (Not written now either, it's kept again.)
-        save(Change::Lines(lines));
-        let _ = std::fs::remove_file(left);
+    if let Ok(lines) = std::fs::read_to_string(path().with_extension("left")) {
+        // (Not written now either, the file stays until it is.)
+        save(Change::Left(lines));
     }
 }
 
@@ -880,6 +884,24 @@ mod tests {
         let mut own_id = ids_beside(&items);
         let more: String = items.iter().map(|i| line(i.id)).chain((0..10_000).map(|_| line(own_id(1_700_000_000)))).collect();
         assert_eq!((items.len(), parse(&more).len()), (10_000, 20_000));
+    }
+
+    /// Its lines can't be written at the start either: a kill then doesn't lose them.
+    #[test]
+    fn what_was_left_stays_until_it_is_written() {
+        if crate::oldfiles::in_a_folder_of_its_own("history::tests::what_was_left_stays_until_it_is_written").is_none() {
+            return;
+        }
+        let (p, left) = (path(), path().with_extension("left"));
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(&left, "{\"id\":5,\"kind\":\"Image\",\"path\":\"/5.png\",\"unix\":1700000000}\n").unwrap();
+        take_left();
+        assert!(left.exists());
+        // (Another change that waits too.)
+        remove(&[7]);
+        std::fs::remove_dir(&p).unwrap();
+        assert!(write_left());
+        assert!(!left.exists() && load().iter().map(|i| i.id).eq([5]));
     }
 
     #[test]
