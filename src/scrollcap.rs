@@ -120,12 +120,13 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     // at before anything scrolls, with Shift also from side to side.
     let around = || take(turn(Rect { y: turn(monitor).y, h: turn(monitor).h, ..turn(area) }));
     let mut page = (area.y, area.y + area.h);
-    let mut seen = around();
+    let first = around();
     // The row of those pictures where the area begins. (An area can reach over the edge of its screen.)
     let begins = || u32::try_from(turn(area).y - turn(monitor).y).ok();
-    if let Some((page, first)) = seen.clone().zip(begins()) {
-        stitch.look_around(page, first);
+    if let Some((page, begins)) = first.clone().zip(begins()) {
+        stitch.look_around(page, begins);
     }
+    let mut seen = first.map(crate::scroll::Seen::from);
     // What is before and after the area can tell more than the area itself. (Where that can't be seen,
     // a page that looks the same is at the same place.)
     let look_around = |stitch: &mut crate::scroll::Stitch| match around().zip(begins()) {
@@ -189,7 +190,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
             let (above, below) = stitch.beyond();
             if (above, below) != (0, 0) && std::time::Instant::now() >= look_at {
                 let began = std::time::Instant::now();
-                let now = around();
+                let now = around().map(Into::into);
                 let screen = turn(monitor);
                 if let Some((first, end)) = seen.as_ref().zip(now.as_ref()).and_then(|(a, b)| crate::scroll::page_rows(a, b)) {
                     // (Inside the screen by the frame's own width, so it stays in sight.)
@@ -279,7 +280,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
             if stitch.sideways && !sideways.replace(true) {
                 page = (area.x, area.x + area.w);
                 outline = Outline::new(S::glide, area, monitor, true);
-                seen = seen_across.take().or_else(around);
+                seen = seen_across.take().or_else(around).map(Into::into);
             }
             match joined {
                 Some(dy) => {

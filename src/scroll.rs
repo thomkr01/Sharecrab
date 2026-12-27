@@ -71,6 +71,25 @@ fn rows(img: &RgbaImage) -> Vec<Row> {
     crate::cores::parts(&lines, least, |_, some| some.iter().map(|line| Row::of(line)).collect())
 }
 
+/// A picture that is compared with the one before it and the one after it: its rows are looked at once.
+#[derive(Clone)]
+pub struct Seen {
+    img: RgbaImage,
+    rows: std::cell::OnceCell<Vec<Row>>,
+}
+
+impl From<RgbaImage> for Seen {
+    fn from(img: RgbaImage) -> Seen {
+        Seen { img, rows: Default::default() }
+    }
+}
+
+impl Seen {
+    fn rows(&self) -> &[Row] {
+        self.rows.get_or_init(|| rows(&self.img))
+    }
+}
+
 /// Two rows show the same thing: plain rows exactly, others in at least 3 of every 4 parts that
 /// have something in them.
 fn same(x: &Row, y: &Row) -> bool {
@@ -411,12 +430,12 @@ fn full_shift<'a>(a: &'a [Row], b: &'a [Row], edges: &Edges<'a>) -> Option<i32> 
 
 /// The rows that show the scrolled page, from two pictures of the screen around it: its first row
 /// and the one after its last. Rows that only changed by themselves don't count.
-pub fn page_rows(before: &RgbaImage, after: &RgbaImage) -> Option<(i32, i32)> {
-    if before == after {
+pub fn page_rows(before: &Seen, after: &Seen) -> Option<(i32, i32)> {
+    if before.img == after.img {
         return None;
     }
-    let (a, b) = (rows(before), rows(after));
-    let (_, _, dy) = movement(&a, &b)?;
+    let (a, b) = (before.rows(), after.rows());
+    let (_, _, dy) = movement(a, b)?;
     let n = b.len() as i32;
     let moved = |y: &i32| {
         let from = y + dy;
@@ -438,7 +457,7 @@ pub struct Stitch {
     /// The newest picture, if it couldn't be joined, and whether its surroundings were asked too.
     missed: Option<(RgbaImage, bool)>,
     /// The page at rest: a larger picture, with what is before and after the area, and the position.
-    rest: Option<(RgbaImage, i32)>,
+    rest: Option<(Seen, i32)>,
     /// Where the pictures were that the long one got rows from, as far as what stays in the view can still be
     /// there too often.
     placed: Vec<i32>,
@@ -585,9 +604,10 @@ impl Stitch {
             *asked = true;
         }
         let next = image::imageops::crop_imm(&around, 0, first, w, h).to_image();
+        let (high, around) = (around.height(), Seen::from(around));
         let to = match &self.rest {
-            Some((was, at)) if *was == around => Some((*at, around.height())),
-            Some((was, at)) if was.dimensions() == around.dimensions() => movement_within(&rows(was), &rows(&around), h as usize).map(|(top, bottom, dy)| (at + dy, around.height() - (top + bottom) as u32)),
+            Some((was, at)) if was.img == around.img => Some((*at, high)),
+            Some((was, at)) if was.img.dimensions() == around.img.dimensions() => movement_within(was.rows(), around.rows(), h as usize).map(|(top, bottom, dy)| (at + dy, high - (top + bottom) as u32)),
             _ => None,
         };
         // The same picture is the same place, but for an area that repeats itself.
@@ -848,9 +868,9 @@ mod tests {
                 _ => image::Rgba([noise(x, at + y), (at + y) as u8, 90, 255]),
             })
         };
-        assert_eq!(page_rows(&screen(100, 0), &screen(150, 200)), Some((60, 360)));
-        assert_eq!(page_rows(&screen(150, 0), &screen(100, 200)), Some((60, 360)));
-        assert_eq!(page_rows(&screen(100, 0), &screen(100, 0)), None);
+        assert_eq!(page_rows(&screen(100, 0).into(), &screen(150, 200).into()), Some((60, 360)));
+        assert_eq!(page_rows(&screen(150, 0).into(), &screen(100, 200).into()), Some((60, 360)));
+        assert_eq!(page_rows(&screen(100, 0).into(), &screen(100, 0).into()), None);
     }
 
     /// A page with text of its own on each line, 600 wide.
