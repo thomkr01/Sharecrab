@@ -4,6 +4,7 @@
 
 use crate::mf::coder::{self, Coded, Coder};
 use crate::mf::{self, Voice};
+use super::late::Late;
 use super::recording;
 use crate::mf::webm::WebM;
 use crate::sound::{Chunk, RATE};
@@ -394,6 +395,7 @@ impl World for Pc {
             cursor: plan.cursor,
             highlight: plan.highlight,
             new: false,
+            late: Late::new(plan.fps),
             ring_drawn: None,
             last: None,
             buffers: Default::default(),
@@ -438,6 +440,7 @@ struct Filmed {
     highlight: bool,
     /// Something changed since the last picture.
     new: bool,
+    late: Late,
     /// The last picture of the ring around the pointer.
     ring_drawn: Option<(RingLook, crate::webcam::Picture)>,
     last: Option<Last>,
@@ -792,7 +795,8 @@ impl Eyes for Filmed {
         if self.ended.is_some() {
             return None;
         }
-        match self.film.as_mut()?.look() {
+        let film = self.film.as_mut()?;
+        match self.late.look(|| film.look()) {
             Ok(new) => self.new |= new.is_some(),
             Err(e) => {
                 self.lose(&format!("{e:#}"));
@@ -1068,6 +1072,7 @@ pub mod tests {
             cursor: true,
             highlight: false,
             new: false,
+            late: Late::new(30),
             ring_drawn: None,
             last: None,
             buffers: Default::default(),

@@ -12,6 +12,7 @@ pub mod glass;
 pub mod highlight;
 pub mod inspect;
 pub mod install;
+mod late;
 pub mod leaving;
 pub mod menu;
 pub mod native;

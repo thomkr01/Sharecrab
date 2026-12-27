@@ -1,6 +1,7 @@
 //! Frames for a recording: a part of the plane of all screens, at a steady rate.
 
 use super::capture::Plane;
+use super::late::Late;
 use super::replay::{self, Sharing};
 use crate::capture::Rect;
 use crate::clock::RecClock;
@@ -288,6 +289,7 @@ pub fn capture_loop(
     let (mut seen, mut spare) = (Vec::new(), None);
     clock.begin();
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
+    let mut late = Late::new(fps);
     let mut last_time: i64 = -1;
     let begun = Instant::now();
     // The films that gave an error. They still know why.
@@ -312,7 +314,7 @@ pub fn capture_loop(
             }
             tried = Instant::now();
         }
-        let look = films.as_mut().map(Films::look);
+        let look = films.as_mut().map(|films| late.look(|| films.look()));
         films.iter().for_each(&mut follow);
         match look {
             Some(Ok(new)) => {
