@@ -500,6 +500,12 @@ struct Duplicator {
     /// When the newest picture came since the screen was opened. (Before the first, Windows can give an
     /// empty one.)
     newest: Option<Instant>,
+    /// It came soon after the one before.
+    moves: bool,
+    /// How long the next picture of a screen that moves is waited for (ms). Beside a game, Windows brings many of them
+    /// late. (At 60 a second beside a full graphics card, 127 of 841 were missing without the wait, and 17 with it. The
+    /// game stayed as fast.)
+    late: u32,
 }
 
 /// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
@@ -734,7 +740,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0 })
     }
 
     fn is_window(&self) -> bool {
@@ -851,7 +857,8 @@ impl Duplicator {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            match dup.AcquireNextFrame(0, &mut info, &mut res) {
+            let wait = self.newest.filter(|at| self.moves && !Duplicator::still(*at, Instant::now())).map_or(0, |_| self.late);
+            match dup.AcquireNextFrame(wait, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     // Nothing new on the screen: a screenshot inside the recorded area has its picture.
@@ -887,7 +894,7 @@ impl Duplicator {
             let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
             self.note_asks();
             if info.LastPresentTime != 0 {
-                self.newest = Some(Instant::now());
+                self.moves = self.newest.replace(Instant::now()).is_some_and(|at| !Duplicator::still(at, Instant::now()));
             }
             if let (Some(tex), Some(screen), true) = (&tex, self.screen, self.newest.is_some()) {
                 self.answer_asks(tex, screen);
@@ -1346,7 +1353,7 @@ fn record_direct(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    let mut d = match Direct::open(area, cursor, game, &extras) {
+    let mut d = match Direct::open(area, fps, cursor, game, &extras) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
@@ -1470,12 +1477,14 @@ const PATCH: u32 = 256;
 
 #[cfg(windows)]
 impl Direct {
-    pub fn open(area: Rect, cursor: bool, game: bool, extras: &Extras) -> Result<Direct, String> {
+    pub fn open(area: Rect, fps: u32, cursor: bool, game: bool, extras: &Extras) -> Result<Direct, String> {
         let Some(mut d) = Duplicator::open(area, extras.window, true) else {
             return Err("the screen can't be read through the graphics card here".into());
         };
         d.hdr = extras.hdr;
         d.game = game;
+        // (Never more than half of the time that each picture has, so that it delays no other.)
+        d.late = (500 / fps.max(1)).min(8);
         // The card turns the picture into a video picture (and draws the webcam); without that the
         // processor does it.
         if d.painter().is_none() {

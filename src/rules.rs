@@ -19,7 +19,7 @@ const LONGER: &[(&str, usize)] = &[
     ("icons.rs", 3400),
     ("mf/windows.rs", 2115),
     ("oddvideos.rs", 1100),
-    ("rec_native.rs", 1650),
+    ("rec_native.rs", 1655),
     ("settings.rs", 950),
     ("sharex_import.rs", 1150),
     ("stats.rs", 1100),

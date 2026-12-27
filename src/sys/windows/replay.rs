@@ -165,7 +165,7 @@ impl World for Pc {
             return Err("A screen that is turned can't be kept.".into());
         }
         let extras = Extras { hdr: plan.hdr, highlight: plan.highlight, ..Default::default() };
-        Ok(Box::new(Screen { direct: Direct::open(area, plan.cursor, game_on(screen), &extras)?, screen }))
+        Ok(Box::new(Screen { direct: Direct::open(area, plan.fps, plan.cursor, game_on(screen), &extras)?, screen }))
     }
 
     fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
