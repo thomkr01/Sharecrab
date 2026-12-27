@@ -409,7 +409,7 @@ pub fn start_with(
     let round = 0.0;
     #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, discard2, dither, exact_out, exact2, setup, kept) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
+    let (clock2, stop3, discard2, dither, exact_out, exact2, setup, kept) = (clock.clone(), stop.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
@@ -417,7 +417,7 @@ pub fn start_with(
             if gif {
                 encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, kept)
             } else {
-                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
+                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, stop3, || exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
             }
         })
         .map_err(|e| e.to_string())?;
@@ -427,7 +427,10 @@ pub fn start_with(
             let _ = encoder.join();
             return Err(e);
         }
-        Err(_) => return Err("the video encoder didn't start".into()),
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            return Err("the video encoder didn't start".into());
+        }
     };
     let (stop2, dropped2, unchanged2, clock2) = (stop.clone(), dropped.clone(), unchanged.clone(), clock.clone());
     let capture = std::thread::Builder::new()
@@ -1351,7 +1354,7 @@ fn record_direct(
     if extras.h265 && !h265_works(Some(d.device()), w, h, fps, bitrate_kbps) {
         return fail(NO_H265.into());
     }
-    let writer = match mf::manager_for(d.device()).and_then(|m| mf::Writer::with(mf::Target::File(out), w, h, fps, bitrate_kbps, Some((d.device().clone(), m)), audio.sources().len(), extras.setup())) {
+    let writer = match crate::savefile::in_time(&stop, || mf::manager_for(d.device()).and_then(|m| mf::Writer::with(mf::Target::File(out), w, h, fps, bitrate_kbps, Some((d.device().clone(), m)), audio.sources().len(), extras.setup()))) {
         Ok(wr) => wr,
         Err(e) => return fail(e),
     };
@@ -1791,7 +1794,8 @@ fn encode_mp4(
     ready: std::sync::mpsc::Sender<Result<String, String>>,
     audio: crate::audio::AudioPlan,
     clock: Arc<RecClock>,
-    mut exact: Option<Exact>,
+    stop: Arc<AtomicBool>,
+    exact: impl FnOnce() -> Option<Exact>,
 ) -> Result<Written, String> {
     let _session = match mf::Session::start() {
         Ok(s) => s,
@@ -1804,13 +1808,15 @@ fn encode_mp4(
         let _ = ready.send(Err(NO_H265.into()));
         return Err(NO_H265.into());
     }
-    let writer = match mf::Writer::set_up(out, w, h, fps, bitrate_kbps, audio.sources().len(), setup) {
+    let writer = match crate::savefile::in_time(&stop, || mf::Writer::set_up(out, w, h, fps, bitrate_kbps, audio.sources().len(), setup)) {
         Ok(wr) => wr,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
             return Err(e);
         }
     };
+    // (Only now: a recording that failed or came too late would put its empty copy over that of the next try.)
+    let mut exact = exact();
     let _ = ready.send(Ok(writer.encoder_name()));
     let duration = 10_000_000 / fps as i64;
     let (mut count, mut lost) = (0u64, None);
@@ -1939,6 +1945,44 @@ fn encode_gif(
 
 #[cfg(test)]
 mod sound_tests {
+    use super::*;
+
+    /// What is in a recording's file after one that came too late: it was called off, and nobody listens.
+    pub(super) fn left_by_a_late_one(record: impl FnOnce(&Path, Arc<AtomicBool>) -> Result<Written, String>) -> Vec<u8> {
+        let out = std::env::temp_dir().join(format!("sharecrab-late-{}.mp4", crate::naming::random_u64()));
+        std::fs::write(&out, b"the recording that runs").unwrap();
+        let done = record(&out, Arc::new(AtomicBool::new(true)));
+        let left = std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert!(done.is_err(), "it goes on");
+        left
+    }
+
+    /// The same when it's called off while the encoder starts.
+    #[test]
+    fn a_late_encoder_leaves_the_file_alone() {
+        let left = left_by_a_late_one(|out, stop| {
+            stop.store(false, Ordering::SeqCst);
+            let _session = mf::Session::start()?;
+            crate::savefile::in_time(&stop, || {
+                stop.store(true, Ordering::SeqCst);
+                mf::Writer::set_up(out, 320, 240, 15, 2000, 0, mf::OURS)
+            })?;
+            Ok((0, None, None))
+        });
+        assert_eq!(left, b"the recording that runs");
+    }
+
+    /// It took too long to start, and another try records into the file by now.
+    #[test]
+    fn a_late_recorder_leaves_the_file_alone() {
+        let left = left_by_a_late_one(|out, stop| {
+            let ((free, _), (ready, _), (_, frames)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel(), sync_channel::<Frame>(1));
+            encode_mp4(out, 320, 240, 15, 2000, mf::OURS, frames, free, ready, Default::default(), Default::default(), stop, || panic!("it starts an exact copy"))
+        });
+        assert_eq!(left, b"the recording that runs");
+    }
+
     /// Another file that took the name of a GIF meanwhile stays, and nothing half stays beside it.
     #[test]
     fn a_gif_goes_over_no_other_file() {
@@ -1957,7 +2001,6 @@ mod sound_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn lost_sound_is_told() {
-        use super::*;
         // (A file there is no room for. The encoder works on its own threads, and sound is only written once its
         // pictures are there: how soon that is depends on what else the computer does.)
         let writer = || mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9, ..mf::OURS }).unwrap();
@@ -2157,7 +2200,7 @@ pub mod tests {
             let px = vec![(i * 12) as u8; if i == 15 { 8 } else { (w * h * 4) as usize }];
             frame_tx.send(Frame { px, time: i * 666_667 }).unwrap();
         }
-        let done = encode_mp4(&out, w, h, 15, 2000, mf::OURS, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), None);
+        let done = encode_mp4(&out, w, h, 15, 2000, mf::OURS, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), Default::default(), || None);
         assert!(frame_tx.send(Frame { px: Vec::new(), time: 0 }).is_err(), "it goes on with nothing to write to");
         assert_eq!(done, Ok((16, Some("frame too small".into()), None)));
         let mut n = 0;
@@ -2167,6 +2210,22 @@ pub mod tests {
         }
         let _ = std::fs::remove_file(&out);
         assert!(n >= 14, "{n} pictures can be read");
+    }
+
+    /// The same on the way over the graphics card.
+    #[test]
+    fn a_late_direct_recorder_leaves_the_file_alone() {
+        if crate::capture::no_screen("a_late_direct_recorder_leaves_the_file_alone") {
+            return;
+        }
+        let _turn = one_at_a_time();
+        let m = crate::capture::cursor_monitor();
+        let area = Rect { x: m.x + 16, y: m.y + 16, w: 320, h: 200 };
+        let left = super::sound_tests::left_by_a_late_one(|out, stop| {
+            let (ready, _) = std::sync::mpsc::channel();
+            record_direct(area, 30, false, false, out, 2000, stop, Default::default(), Default::default(), ready, Default::default(), Default::default(), Extras::default(), Default::default(), Default::default())
+        });
+        assert_eq!(left, b"the recording that runs");
     }
 
     /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).

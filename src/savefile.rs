@@ -2,8 +2,11 @@
 
 use crate::naming::{self, free_path};
 use crate::os::files::Placing;
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// How long the window's thread waits for a file; one that nobody waits for can wait longer.
 pub const SHORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -30,6 +33,28 @@ pub fn read_at_most(from: impl Read, most: u64) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("it's bigger than {} MB", most >> 20)));
     }
     Ok(all)
+}
+
+/// The error of a job that was given up.
+const TOO_LATE: &str = "it didn't start in time";
+
+thread_local! {
+    static GIVEN_UP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Makes a file, unless the start took too long and is given up: another try can be writing it by now. What takes
+/// long before the file is there asks `still_wanted` just before it makes it.
+pub fn in_time<T>(given_up: &Arc<AtomicBool>, make: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    GIVEN_UP.set(Some(given_up.clone()));
+    let made = still_wanted().and_then(|()| make()).and_then(|made| still_wanted().map(|()| made));
+    GIVEN_UP.set(None);
+    made
+}
+
+/// An error once the job of `in_time` on this thread is given up.
+pub fn still_wanted() -> Result<(), String> {
+    let gone = GIVEN_UP.with_borrow(|given_up| given_up.as_ref().is_some_and(|g| g.load(Ordering::SeqCst)));
+    if gone { Err(TOO_LATE.into()) } else { Ok(()) }
 }
 
 /// A name beside a file for what takes its place once it's whole. (`tasks` removes one that was left behind.)
@@ -162,6 +187,21 @@ pub fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job that is given up while it still gets ready makes no file, and none made later is held up by it.
+    #[test]
+    fn a_job_that_was_given_up_makes_no_file() {
+        let given_up = Arc::new(AtomicBool::new(false));
+        let mut made = false;
+        let done = in_time(&given_up, || {
+            still_wanted()?;
+            given_up.store(true, Ordering::SeqCst);
+            still_wanted()?;
+            made = true;
+            Ok(())
+        });
+        assert_eq!((done, made, still_wanted()), (Err(TOO_LATE.into()), false, Ok(())));
+    }
 
     /// A file whose name is as long as names can be is saved too.
     #[test]

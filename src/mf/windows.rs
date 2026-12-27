@@ -1202,6 +1202,7 @@ impl Writer {
         sounds: usize,
         setup: Setup,
     ) -> Result<Writer, String> {
+        crate::savefile::still_wanted()?;
         if let (Target::File(path), true) = (to, setup.live) {
             return Self::live(path, w, h, fps, bitrate_kbps, gpu, sounds, setup);
         }

@@ -157,6 +157,7 @@ impl Writer {
     /// `audio`: how many sounds go into the file.
     pub fn set_up(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Answer<Writer> {
         let coder = coder::best(setup.codec, w, h, fps, bitrate_kbps.clamp(100, 200_000))?;
+        crate::savefile::still_wanted()?;
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
         let _keeper = if setup.live { Keeper::of(path) } else { None };
         let with = |to| Ok(Writer(RefCell::new(Writing { to, coder, ends: VecDeque::new(), size: (w, h), _keeper })));
