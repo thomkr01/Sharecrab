@@ -580,7 +580,8 @@ impl GifRecorder {
         };
         let first = &palettes[0];
         let file = Room { file: std::fs::File::create(out).map_err(|e| e.to_string())?, left: self.most };
-        let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), self.w as u16, self.h as u16, &table(first)).map_err(|e| e.to_string())?;
+        let side = |long: usize| u16::try_from(long).map_err(|_| format!("a GIF holds at most 65535×65535 pixels, this one has {}×{}", self.w, self.h));
+        let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), side(self.w)?, side(self.h)?, &table(first)).map_err(|e| e.to_string())?;
         enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
         let mappers: Vec<Mapper> = palettes.iter().map(|p| Mapper::new(p, dither)).collect();
         let mut src = std::fs::File::open(&self.kept.path).map_err(|e| e.to_string())?;
@@ -1092,6 +1093,18 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&out);
         let long: Vec<u32> = shown.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d).collect();
         assert_eq!(long, [90_100, 1000, 1000]);
+    }
+
+    /// Its size is stored in two bytes a side: a larger one isn't made with another size.
+    #[test]
+    fn a_gif_has_no_side_over_65535() {
+        let out = std::env::temp_dir().join(format!("sharecrab-wide-{}.gif", crate::naming::random_u64()));
+        for (w, made) in [(65_535, true), (65_536, false)] {
+            let mut g = GifRecorder::new(w, 1).unwrap();
+            g.push(&vec![90; w as usize * 4], 0).unwrap();
+            assert_eq!(g.finish(&out, 1_000_000, false).is_ok(), made, "{w}");
+            assert_eq!(std::fs::remove_file(&out).is_ok(), made, "{w}");
+        }
     }
 
     /// The exact copy: every pixel of every picture identical (0 of 255 off), and the right length.
