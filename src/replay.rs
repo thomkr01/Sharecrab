@@ -1237,7 +1237,8 @@ pub mod tests {
     fn saves_the_last_seconds() {
         let pc = Fake::default();
         let r = Replay::on(plan(2), pc.clone()).unwrap();
-        assert!(r.saver().save_or(Path::new("x.mp4"), &[]).unwrap_err().contains("nothing"));
+        // (Another test can save at this moment.)
+        until("the answer", || r.state() == State::On || r.saver().save_or(Path::new("x.mp4"), &[]).unwrap_err().contains("nothing"));
         until("the start", || r.state() == State::On);
         std::thread::sleep(Duration::from_secs(5));
         let dir = folder();
