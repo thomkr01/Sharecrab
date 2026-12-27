@@ -197,6 +197,17 @@ pub fn length(path: &Path) -> Option<f64> {
     said.map(|t| t as f64 / S).or_else(|| crate::matroska::length(path))
 }
 
+/// Minutes, seconds and tenths.
+fn clock(t: f64) -> String {
+    let tenths = (t * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+#[test]
+fn a_minute_has_sixty_seconds() {
+    assert_eq!([0.0, 9.94, 59.96, 61.25, 600.0].map(clock), ["0:00.0", "0:09.9", "1:00.0", "1:01.3", "10:00.0"]);
+}
+
 /// A sheet of pictures from across a video, with their times.
 pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, String> {
     let n = (cols * rows).clamp(1, 100);
@@ -231,7 +242,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     let mut pm = tiny_skia::IntSize::from_wh(size.0, size.1).and_then(|size| tiny_skia::Pixmap::from_vec(out.into_raw(), size)).ok_or("too big")?;
     for (i, (_, t)) in shots.iter().enumerate() {
         let (x, y) = place(i);
-        let label = format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0);
+        let label = clock(*t);
         crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
     }
     let out = RgbaImage::from_raw(size.0, size.1, pm.take()).ok_or("too big")?;
