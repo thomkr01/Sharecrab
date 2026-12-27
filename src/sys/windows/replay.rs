@@ -87,6 +87,11 @@ pub fn write(clip: Clip, beside: &Path, to: &Path) -> Result<(), String> {
 fn one_by_one(config: Vec<u8>, (w, h): (u32, u32), from: i64, parts: Vec<Part>, file: std::fs::File) -> std::io::Result<()> {
     let mut file = Mp4::new(file, vec![Holds::Video { coded: b"hvc1", config, size: (w as u16, h as u16) }])?;
     for part in parts {
+        // The one before stays for those that the encoder left out.
+        let begin = part.start - from;
+        if file.reaches(0) > 0 && crate::mp4file::video_time(begin) > file.reaches(0) + 1 {
+            file.until(0, &[], begin, false)?;
+        }
         file.until(0, &part.data, part.end - from, part.key.is_some())?;
     }
     file.finish()?.1.map_or(Ok(()), Err)
@@ -343,6 +348,21 @@ pub mod tests {
     use crate::replay::tests::watch;
     use crate::replay::{most_bytes, SECOND};
     use std::time::{Duration, Instant};
+
+    /// The encoder can leave a picture out: the one before stays for it, and the next one keeps its time.
+    #[test]
+    fn a_picture_that_was_left_out_moves_no_other() {
+        let to = std::env::temp_dir().join(format!("sharecrab-gap-{:x}.mp4", crate::naming::random_u64()));
+        let shelf = Arc::new(Mutex::new(Shelf::new((5120, 1440), 30, 1 << 20)));
+        for n in [0i64, 1, 3] {
+            open(&shelf).add(vec![0, 0, 0, 1, 7], n * SECOND, (n + 1) * SECOND, (n == 0).then_some(0));
+        }
+        let parts = open(&shelf).parts.iter().cloned().collect();
+        one_by_one(vec![1; 23], (5120, 1440), 0, parts, std::fs::File::create(&to).unwrap()).unwrap();
+        let samples = crate::mp4read::open(&to).unwrap().1.remove(0).samples;
+        std::fs::remove_file(&to).unwrap();
+        assert_eq!(samples.iter().map(|s| s.decoded).collect::<Vec<_>>(), [0, 90_000, 270_000]);
+    }
 
     /// Paints pictures of one grey.
     pub struct Easel {
