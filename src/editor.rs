@@ -1807,6 +1807,7 @@ impl Editor {
 
     fn remove_background(&mut self, model: PathBuf, gpu: bool, cx: &mut Context<Self>) {
         self.removing = true;
+        self.note = None;
         let base = self.base.clone();
         let work = faults::background(cx.background_executor(), Code::Action, {
             let base = base.clone();
@@ -1816,15 +1817,20 @@ impl Editor {
             let done = work.await.unwrap_or_else(|| Err(Code::Action.what().into()));
             let _ = this.update(cx, |e, cx| {
                 e.removing = false;
-                match done {
+                let failed = match done {
                     // The picture itself was changed meanwhile: that change stays. (Undone, it's the same again.)
-                    Ok(_) if e.base != base => e.note = Some("The picture changed meanwhile: remove the background again.".into()),
+                    Ok(_) if e.base != base => Some("The picture changed meanwhile: remove the background again.".into()),
                     Ok(img) => {
                         e.snapshot();
                         e.new_base(Arc::new(img), None);
-                        e.note = None;
+                        None
                     }
-                    Err(m) => e.note = Some(faults::noted(Code::Action, &m)),
+                    Err(m) => Some(faults::noted(Code::Action, &m)),
+                };
+                match failed {
+                    // (The note stands in that panel.)
+                    Some(why) if !e.adjust_open => faults::say(why),
+                    why => e.note = why,
                 }
                 cx.notify();
             });
