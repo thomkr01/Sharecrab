@@ -63,7 +63,7 @@ fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 /// Those in a folder, and in the folders inside it down to `deep`.
 fn media_in(dir: &Path, deep: u32) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     fn walk(d: &Path, deep: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
-        if out.len() > 50_000 {
+        if out.len() > 1_000_000 {
             return;
         }
         let Ok(rd) = std::fs::read_dir(d) else { return };
