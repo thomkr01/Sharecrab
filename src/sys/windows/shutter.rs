@@ -455,7 +455,7 @@ fn none() -> windows::core::Error {
 
 impl Brush {
     fn new() -> Result<Brush> {
-        let (device, ctx) = crate::rec_native::graphics().ok_or_else(none)?;
+        let (device, ctx) = crate::os::card::device(None, false).ok_or_else(none)?;
         let [whole_code, blades_code] = code()?;
         let (mut whole, mut blades, mut told, mut smooth) = (None, None, None, None);
         unsafe {

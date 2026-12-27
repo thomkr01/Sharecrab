@@ -134,6 +134,22 @@ impl RecClock {
     }
 }
 
+/// A recording goes on until it's stopped. One that is stopped at once still gets its first picture, if
+/// that comes within a second.
+pub fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
+    !stop.load(Ordering::SeqCst) || (!taken && begun.elapsed() < Duration::from_secs(1))
+}
+
+/// A pause holds the pictures back, also once the recording is stopped: what's on the screen then was not to
+/// be recorded. Only one that's stopped at once still takes its first picture.
+pub fn held(clock: &RecClock, stop: &AtomicBool, taken: bool) -> bool {
+    clock.paused() && (taken || !stop.load(Ordering::SeqCst))
+}
+
+/// However still the screen is, a fresh picture at least this often (in case a change wasn't
+/// reported, for example video drawn straight by the graphics card).
+pub const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
+
 #[cfg(test)]
 mod tests {
     use super::*;

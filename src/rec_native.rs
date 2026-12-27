@@ -8,7 +8,11 @@
 #[cfg(windows)]
 use crate::capture::PickedWindow;
 use crate::capture::Rect;
+#[cfg(windows)]
+use crate::clock::{goes_on, held};
 use crate::clock::RecClock;
+#[cfg(any(windows, test))]
+use crate::clock::REFRESH_AT_LEAST;
 use crate::gifrec::{self, GifRecorder};
 use crate::mf;
 #[cfg(windows)]
@@ -21,7 +25,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::Instant;
 
 /// Encode a still picture the way Sharecrab records a still screen, without showing anything:
 /// the picture, then a fresh copy every half second, for `secs` (as the recorder does when
@@ -586,12 +592,6 @@ pub(crate) fn keep_com() {
     });
 }
 
-/// A graphics device of one's own.
-#[cfg(windows)]
-pub(crate) fn graphics() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
-    Duplicator::device(None, false)
-}
-
 #[cfg(windows)]
 impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
@@ -669,7 +669,7 @@ impl Duplicator {
     fn of_window(window: PickedWindow, area: Rect, video: bool) -> Option<Duplicator> {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
-        let (device, ctx) = Self::device(None, video)?;
+        let (device, ctx) = crate::os::card::device(None, video)?;
         // Windows brings the pictures from its own threads.
         let mt: ID3D11Multithread = device.cast().ok()?;
         let _ = unsafe { mt.SetMultithreadProtected(true) };
@@ -684,17 +684,6 @@ impl Duplicator {
         d.has_copy.then_some(d)
     }
 
-    fn device(adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>, video: bool) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
-        use windows::Win32::Foundation::HMODULE;
-        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
-        use windows::Win32::Graphics::Direct3D11::*;
-        let (mut device, mut ctx) = (None, None);
-        let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-        let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
-        unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()? };
-        Some((device?, ctx?))
-    }
-
     /// `area` is relative to where the pictures come from, `origin` is on the screen.
     fn with(
         from: Source,
@@ -706,7 +695,7 @@ impl Duplicator {
     ) -> Option<Duplicator> {
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-        let latest = gpu_texture(&device, area.w as u32, area.h as u32, false)?;
+        let latest = crate::os::card::texture(&device, area.w as u32, area.h as u32, false)?;
         let sd = D3D11_TEXTURE2D_DESC {
             Width: area.w as u32,
             Height: area.h as u32,
@@ -815,7 +804,7 @@ impl Duplicator {
                     if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
                         return None;
                     }
-                    let (device, ctx) = Self::device(Some(&adapter.cast().ok()?), video)?;
+                    let (device, ctx) = crate::os::card::device(Some(&adapter.cast().ok()?), video)?;
                     if video {
                         // Windows' video pipeline uses the device from its own threads too.
                         let mt: ID3D11Multithread = device.cast().ok()?;
@@ -1199,29 +1188,6 @@ unsafe fn open_screen(
     output.DuplicateOutput(device).ok().map(|d| (d, None))
 }
 
-/// A picture-sized texture on the graphics card: for the newest picture, the frames handed to the
-/// encoder, or (`gdi`) the small patch the pointer is drawn on.
-#[cfg(windows)]
-fn gpu_texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u32, h: u32, gdi: bool) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-    let d = D3D11_TEXTURE2D_DESC {
-        Width: w,
-        Height: h,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: if gdi { D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 } else { 0 },
-    };
-    let mut t: Option<ID3D11Texture2D> = None;
-    unsafe { device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
-    t
-}
-
 /// The part `at` of a screen's picture as B,G,R,255 rows. A picture with HDR's range (from a
 /// screen showing HDR) is converted with `tone`, on the graphics card.
 #[cfg(windows)]
@@ -1249,7 +1215,7 @@ unsafe fn cut_out<'a>(
     match td.Format {
         DXGI_FORMAT_B8G8R8A8_UNORM => ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx)),
         DXGI_FORMAT_R16G16B16A16_FLOAT => {
-            let normal = gpu_texture(device, w, h, false)?;
+            let normal = crate::os::card::texture(device, w, h, false)?;
             if !painter()?.tone_apart(tex, &bx, &normal, tone) {
                 return None;
             }
@@ -1490,8 +1456,8 @@ impl Direct {
         }
         let (w, h) = (area.w as u32, area.h as u32);
         let pool: Vec<_> = (0..mf::GPU_POOL).filter_map(|_| d.painter().and_then(|p| p.video_texture(w, h))).collect();
-        let whole = gpu_texture(&d.device, w, h, false);
-        let patch = gpu_texture(&d.device, PATCH, PATCH, true);
+        let whole = crate::os::card::texture(&d.device, w, h, false);
+        let patch = crate::os::card::texture(&d.device, PATCH, PATCH, true);
         let Some(whole) = whole.filter(|_| pool.len() >= 3 && (!cursor || patch.is_some())) else {
             return Err("not enough graphics memory for the direct path".into());
         };
@@ -1634,22 +1600,6 @@ impl Direct {
         d.painter().is_some_and(|p| p.to_video(whole, &tex, w, h)).then_some(tex)
     }
 }
-
-/// A recording goes on until it's stopped. One that is stopped at once still gets its first picture, if
-/// that comes within a second.
-pub fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
-    !stop.load(Ordering::SeqCst) || (!taken && begun.elapsed() < Duration::from_secs(1))
-}
-
-/// A pause holds the pictures back, also once the recording is stopped: what's on the screen then was not to
-/// be recorded. Only one that's stopped at once still takes its first picture.
-pub fn held(clock: &RecClock, stop: &AtomicBool, taken: bool) -> bool {
-    clock.paused() && (taken || !stop.load(Ordering::SeqCst))
-}
-
-/// However still the screen is, a fresh picture at least this often (in case a change wasn't
-/// reported, for example video drawn straight by the graphics card).
-pub const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
 
 /// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
 #[cfg(windows)]
@@ -2567,7 +2517,7 @@ pub mod tests {
     fn hdr_screenshot_during_a_recording() {
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::Common::*;
-        let Some((device, ctx)) = Duplicator::device(None, false) else { return };
+        let Some((device, ctx)) = crate::os::card::device(None, false) else { return };
         let (w, h) = (300u32, 200u32);
         // Half floats: 0x3C00 is 1.0; up to about 12 here, so far above white.
         let px: Vec<u16> = (0..w * h).flat_map(|i| [0x3000 + (i * 7 % 0x1A00) as u16, 0x3000 + (i * 13 % 0x1A00) as u16, 0x3000 + (i % 0x1A00) as u16, 0x3C00]).collect();
@@ -2588,7 +2538,7 @@ pub mod tests {
         let all = Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
         let part = Rect { x: 40, y: 30, w: 120, h: 77 };
         // The recording converts it its own way first.
-        let latest = gpu_texture(&device, w, h, false).unwrap();
+        let latest = crate::os::card::texture(&device, w, h, false).unwrap();
         let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
         assert!(painter.tone(&screen, &bx, &latest, crate::gpu::Tone::new(HdrMode::Bright, true, 200.0, 1000.0)));
         let tone = crate::gpu::Tone::new(HdrMode::Auto, false, 200.0, 1000.0);

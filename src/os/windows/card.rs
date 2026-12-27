@@ -70,3 +70,36 @@ pub fn film(
     session.StartCapture()?;
     Ok((device, pool, session, size))
 }
+
+/// A graphics device of one's own. `video`: one that Windows' video pipeline can use too.
+pub fn device(adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>, video: bool) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+    use windows::Win32::Graphics::Direct3D11::*;
+    let (mut device, mut ctx) = (None, None);
+    let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+    let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
+    unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()? };
+    Some((device?, ctx?))
+}
+
+/// A picture-sized texture on the graphics card, `gdi`: one that Windows' older drawing can draw on.
+pub fn texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u32, h: u32, gdi: bool) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    let d = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: if gdi { D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 } else { 0 },
+    };
+    let mut t: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
+    t
+}

@@ -62,7 +62,7 @@ fn none() -> windows::core::Error {
 
 impl Device {
     fn new() -> Result<Device> {
-        let (device, ctx) = crate::rec_native::graphics().ok_or_else(none)?;
+        let (device, ctx) = crate::os::card::device(None, false).ok_or_else(none)?;
         let code = code()?;
         unsafe {
             // Windows brings the pictures from its own threads.
