@@ -433,9 +433,17 @@ impl Sink {
 pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
     // A graphics card makes only so many videos at once (NVIDIA's 12, of all programs together), and
     // refuses one more, mostly only at its first pictures. The processor's encoder then makes the file.
-    let make = |card| transcode_on(card, from, to, kind, width, start, end, sound, edit);
-    match make(true) {
-        Err(Fault::Writer(why)) => make(false).map_err(|_| edit.look.goes_on().err().unwrap_or(why)),
+    // (A writer whose card is gone can hold its file for long: the first try has a name of its own.)
+    let first = to.with_file_name(format!("{}{:x}.{}", crate::imgtools::MADE, crate::naming::random_u64(), crate::plaintext::extension(to)));
+    let make = |card, to: &std::path::Path| transcode_on(card, from, to, kind, width, start, end, sound, edit);
+    let made = make(true, &first).and_then(|made| {
+        let moved = crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(&first, to));
+        // (Another program that only reads it can hold it for longer.)
+        moved.or_else(|_| std::fs::copy(&first, to).map(drop)).map(|()| made).map_err(|e| e.to_string().into())
+    });
+    let _ = std::fs::remove_file(&first);
+    match made {
+        Err(Fault::Writer(why)) => make(false, to).map_err(|_| edit.look.goes_on().err().unwrap_or(why)),
         done => done.map_err(|(Fault::Writer(why) | Fault::Other(why))| why),
     }
 }

@@ -125,7 +125,7 @@ const RULES: &[Rule] = &[
             ("mf/linux/mod.rs", 1, "a recording, written while it goes on"),
             ("mf/linux/remux.rs", 1, "a place that `make_beside` gives"),
             ("mf/linux/transcode.rs", 1, "a place that `make_beside` gives"),
-            ("mf/windows.rs", 1, "a place that `make_beside` gives"),
+            ("mf/windows.rs", 2, "a place that `make_beside` gives"),
             ("mf/windows/live.rs", 1, "a recording, written while it goes on"),
             ("movefiles.rs", 1, "under another name first"),
             ("mp4meta.rs", 3, "changes some bytes in a file that was made just now"),
