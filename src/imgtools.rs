@@ -105,8 +105,14 @@ pub fn make_beside<T>(src: &Path, what: &str, ext: &str, look: &crate::movie::Lo
     let place = |file: &Path| {
         let _only = crate::os::files::Placing::start(src);
         let to = beside(src, what, ext);
-        std::fs::rename(file, &to).map(|()| to)
+        crate::savefile::when_free(crate::savefile::LONG_WAIT, crate::os::files::used, || std::fs::rename(file, &to)).map(|()| to)
     };
+    // (Said before the work, which can take an hour.)
+    let folder = src.parent().unwrap_or(Path::new(""));
+    if let Err(e) = std::fs::File::create_new(&near) {
+        return Err(format!("Nothing can be saved in {}: {e}. Copy the file to another folder first.", folder.display()));
+    }
+    let _ = std::fs::remove_file(&near);
     look.saved(0, 1);
     let done = make(&made).and_then(|said| {
         look.goes_on()?;
