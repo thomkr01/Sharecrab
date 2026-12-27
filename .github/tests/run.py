@@ -1,6 +1,7 @@
 """Builds Sharecrab without warnings and runs all tests: python .github/tests/run.py <h264|webm>.
 
 "webm" is the build without the H.264 encoder (--no-default-features). Run from the repository folder."""
+import json
 import os
 import pathlib
 import re
@@ -28,6 +29,8 @@ ALONE = ["rec_native::", "mf::", "replay::", "tasks::tests::clip", "sys::windows
 FAULTS = ["correctness", "suspicious", "significant_drop_in_scrutinee", "if_let_mutex", "await_holding_lock", "await_holding_refcell_ref"]
 FEATURES = ["--no-default-features"] if KIND == "webm" else []
 os.environ["CARGO_BUILD_WARNINGS"] = "deny"
+# The lines of cargo are read too (by_package).
+os.environ["CARGO_TERM_COLOR"] = "never"
 # Without debug data and increments the build is faster and the folder smaller.
 os.environ["CARGO_INCREMENTAL"] = "0"
 os.environ["CARGO_PROFILE_DEV_DEBUG"] = "0"
@@ -53,7 +56,8 @@ def clippy(*args):
 
 
 def cargo(*args, read=False, keep=False):
-    """Runs cargo and stops on a failure. `read` gives the output back, `keep` also shows it."""
+    """Runs cargo and stops on a failure. `read` gives the output back, `keep` also shows it. With both,
+    what cargo itself says (which program of tests runs now) is in the output too, in its place."""
     command = ["cargo", *args]
     print(">", " ".join(command), flush=True)
     if not read and not keep:
@@ -61,12 +65,15 @@ def cargo(*args, read=False, keep=False):
             sys.exit("Failed: " + " ".join(command))
         return ""
     lines = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as process:
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as process:
         for line in process.stdout:
             lines.append(line)
             if keep:
                 print(line, end="", flush=True)
     if process.returncode:
+        # (What was only read says why it failed.)
+        if not keep:
+            print("".join(lines), end="", flush=True)
         sys.exit("Failed: " + " ".join(command))
     return "".join(lines)
 
@@ -124,43 +131,95 @@ def left_out():
     return rules
 
 
-def names(output):
-    return [line.removesuffix(": test") for line in output.splitlines() if line.endswith(": test")]
+def programs(select):
+    """The package of each program of tests that `select` builds, and of each library (for its doctests)."""
+    command = ["cargo", *select, "--no-run", "--message-format=json"]
+    print(">", " ".join(command), flush=True)
+    done = subprocess.run(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        sys.exit("Failed: " + " ".join(command))
+    owners = {}
+    for message in map(json.loads, done.stdout.splitlines()):
+        if message.get("reason") != "compiler-artifact":
+            continue
+        # ("path+file:///…/crates/cores#sharecrab-cores@0.1.0", or without the name where the folder has it.)
+        folder, _, after = message["package_id"].partition("#")
+        package = after.partition("@")[0] if "@" in after else folder.rstrip("/").rsplit("/", 1)[-1]
+        if message["executable"] and message["profile"]["test"]:
+            owners[pathlib.Path(message["executable"]).name] = package
+        if "lib" in message["target"]["kind"]:
+            owners[message["target"]["name"]] = package
+    return owners
 
 
-def test(package, rules, found, report):
-    """Runs the tests of one package, without those that `rules` leaves out."""
-    select = ["test", "--locked", "-p", package, "--no-fail-fast", *(FEATURES if package == APP else [])]
+def by_package(output, owners):
+    """The lines of a test run, each with the package whose tests it comes from."""
+    package = None
+    for line in output.splitlines():
+        if start := re.match(r"\s+(?:Running .* \((.*)\)|Doc-tests (\S+))$", line):
+            program = pathlib.Path(start[1]).name if start[1] else start[2]
+            if program not in owners:
+                sys.exit(f"run.py doesn't know whose tests these are: {line.strip()}")
+            package = owners[program]
+        elif package:
+            yield package, line
+
+
+def names(output, owners):
+    return [(package, line.removesuffix(": test")) for package, line in by_package(output, owners) if line.endswith(": test")]
+
+
+def test(packages, rules, report):
+    """Runs the tests of the packages, without those that `rules` leaves out."""
+    # All in one command: cargo chooses the features of the libraries for the packages that it is given.
+    # One command for each package built many libraries again, in another way than the program has them.
+    select = ["test", "--locked", *(a for package in packages for a in ("-p", package)), "--no-fail-fast", *FEATURES]
     build(*select, "--no-run")
-    every = names(cargo(*select, "--", "--list", read=True))
-    ignored = set(names(cargo(*select, "--", "--list", "--ignored", read=True)))
+    owners = programs(select)
+    every = names(cargo(*select, "--", "--list", read=True), owners)
+    if missing := set(packages) - {package for package, _ in every}:
+        sys.exit(f"No test was listed for {sorted(missing)}")
+    ignored = set(names(cargo(*select, "--", "--list", "--ignored", read=True), owners))
     skip = []
-    for name in sorted(rules.keys() & set(every)):
-        found.add(name)
-        if name not in ignored:
-            # (--skip takes a part of a name, so it must not be a part of a second one.)
-            if sum(name in other for other in every) != 1:
+    for name in sorted(rules.keys() & {name for _, name in every}):
+        of = [(package, other) for package, other in every if name in other]
+        # (--skip takes a part of a name, so it must not be a part of a second one, in no package.)
+        package = next(p for p, other in every if other == name)
+        if (package, name) not in ignored:
+            if len(of) != 1:
                 sys.exit(f"left-out.txt: {name} is also a part of another test's name")
             skip += ["--skip", name]
             report.append(f"{package}: {name}: {rules[name]}")
-    if SYSTEM == "windows" and package == APP:
+    if SYSTEM == "windows":
         runs = [[*skip, *(a for part in ALONE for a in ("--skip", part))], ["--test-threads=1", *skip, *ALONE]]
     else:
         runs = [skip]
-    passed = 0
+    passed = dict.fromkeys(packages, 0)
+    ran = set()
     for run in runs:
-        output = cargo(*select, "--", *run, keep=True)
-        passed += sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", output, re.M))
-        # A test that the code ignores: its reason is in the code or in left-out.txt.
-        for name, why in re.findall(r"^test (\S+)(?: - should panic)? \.\.\. ignored(?:, (.*))?$", output, re.M):
-            why = why.strip() or rules.get(name)
-            if not why:
-                sys.exit(f"{name} is ignored without a reason. Give one: #[ignore = \"why\"]")
-            line = f"{package}: {name}: {why}"
-            if line not in report:
-                report.append(line)
-    print(f"{package}: {passed} tests passed", flush=True)
-    return passed
+        for package, line in by_package(cargo(*select, "--", *run, keep=True), owners):
+            if result := re.match(r"test result: ok\. (\d+) passed", line):
+                passed[package] += int(result[1])
+            # A test that the code ignores: its reason is in the code or in left-out.txt.
+            elif skipped := re.match(r"test (\S+)(?: - should panic)? \.\.\. ignored(?:, (.*))?$", line):
+                ran.add((package, skipped[1]))
+                name, why = skipped[1], (skipped[2] or "").strip() or rules.get(skipped[1])
+                if not why:
+                    sys.exit(f"{name} is ignored without a reason. Give one: #[ignore = \"why\"]")
+                entry = f"{package}: {name}: {why}"
+                if entry not in report:
+                    report.append(entry)
+    # Each listed test has to be in the result: a line of cargo or of a test can break another one in two.
+    left = skip[1::2]
+    for package, number in passed.items():
+        wanted = sum(p == package and name not in left and (p, name) not in ignored for p, name in every)
+        if number != wanted:
+            sys.exit(f"{package}: {number} tests passed, but {wanted} were listed to run")
+    if unseen := ignored - ran:
+        sys.exit(f"Ignored tests that the run didn't name: {sorted(unseen)}")
+    for package, number in passed.items():
+        print(f"{package}: {number} tests passed", flush=True)
+    return sum(passed.values()), {name for _, name in every}
 
 
 def main():
@@ -199,8 +258,12 @@ def run():
         os.environ["SHARECRAB_PROGRAM"] = str((target / "debug" / (APP + ".exe")).resolve())
         build("build", "--locked", "-p", "sharecrab-setup")
         clippy("-p", "sharecrab-setup")
-    found, report = set(), []
-    passed = sum(test(package, rules, found, report) for package in [APP, *PARTS])
+    # Each part with only its own features, its tests included: a feature that its Cargo.toml lacks stops the
+    # run here. The tests below are built with the features of the program. (A check makes no program.)
+    for part in PARTS:
+        build("check", "--locked", "--all-targets", "-p", part)
+    report = []
+    passed, found = test([APP, *PARTS], rules, report)
     cargo("test", "--locked", "--manifest-path", "crates/libdeflater/Cargo.toml")
 
     if rules.keys() - found:
