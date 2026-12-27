@@ -81,7 +81,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("viewer/files.rs", 2, "iPhone photos, which cost a licence on Linux"),
     ("viewer/look.rs", 1, "pictures that stay on the graphics card"),
     ("viewer/program.rs", 1, "where a window goes back to, which only its place on Windows asks"),
-    ("viewer/video.rs", 6, "pictures that stay on the graphics card"),
+    ("viewer/video.rs", 8, "pictures that stay on the graphics card"),
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 

@@ -1587,6 +1587,11 @@ impl Fitted {
         self.small.as_ref().unwrap_or(&self.full)
     }
 
+    /// What it takes in memory at its full size.
+    pub fn bytes(&self) -> u64 {
+        (0..self.full.frame_count()).filter_map(|n| self.full.as_bytes(n)).map(|b| b.len() as u64).sum()
+    }
+
     /// Whether it was made for the room there is now.
     pub fn fits(&self, room: &Room) -> bool {
         self.small.as_ref().map(|s| pixels_of(s, 0)) == room.smaller(self.size())

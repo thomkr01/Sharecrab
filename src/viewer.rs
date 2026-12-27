@@ -6,6 +6,7 @@ mod alarm;
 mod editing;
 mod files;
 mod look;
+mod near;
 mod photo;
 mod program;
 mod video;
@@ -134,8 +135,8 @@ pub struct Viewer {
     look: Zoomed,
     /// Where the picture was pressed.
     pressed: crate::icons::geo::Pos2,
-    /// Lets go of the decoder when the video has stood still for a while.
-    rests: Option<gpui::Task<()>>,
+    /// Lets go of the decoder when the video has stood still for a while: with how many pictures were shown.
+    rests: Option<(usize, gpui::Task<()>)>,
     /// What is read of the chosen picture and those beside it.
     pictures: ahead::Pictures,
     /// Draws the video when its next picture is due.
@@ -383,10 +384,12 @@ impl Viewer {
             video.keep_awake();
         }
         let still = |view: &Self| matches!(&view.media, Media::Video(v) if (view.edit.is_some() || v.large()) && view.scrub.is_none() && v.stands_still() && !v.waiting && !v.closed);
+        // (A step to a picture that is there already begins the time anew.)
+        let shown = if let Media::Video(v) = &self.media { v.pictures } else { 0 };
         if !still(self) {
             self.rests = None;
-        } else if self.rests.is_none() {
-            self.rests = Some(cx.spawn_in(window, async move |this, cx| {
+        } else if self.rests.as_ref().is_none_or(|(before, _)| *before != shown) {
+            self.rests = Some((shown, cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(STAYS).await;
                 let _ = this.update(cx, |view, _| {
                     if let (true, Media::Video(video)) = (still(view), &mut view.media) {
@@ -394,7 +397,7 @@ impl Viewer {
                         video.close();
                     }
                 });
-            }));
+            })));
         }
     }
 
@@ -525,8 +528,8 @@ impl Viewer {
                 "delete" | "backspace" if plain => self.edit_action(Act::Delete),
                 "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action(Act::Undo),
                 "y" | "z" if k.modifiers.control => self.edit_action(Act::Redo),
-                "left" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { -10. } else { -1. }),
-                "right" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { 10. } else { 1. }),
+                "left" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { -10. } else { -1. }, e.is_held),
+                "right" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { 10. } else { 1. }, e.is_held),
                 _ => {}
             }
             cx.notify();

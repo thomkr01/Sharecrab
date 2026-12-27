@@ -78,7 +78,7 @@ impl Viewer {
         }
         if !video.waiting {
             if let Some(t) = edit.want.take() {
-                video.step(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.));
+                video.step(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.), edit.step);
                 window.request_animation_frame();
             }
         }
@@ -100,16 +100,20 @@ impl Viewer {
         end
     }
 
-    /// One picture back or forward; with `pictures` larger, more of them.
-    pub(super) fn edit_step(&mut self, pictures: f64) {
+    /// One picture back or forward; with `pictures` larger, more of them. `held`: by a key that is held down.
+    pub(super) fn edit_step(&mut self, pictures: f64, held: bool) {
         let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
         if edit.saving {
+            return;
+        }
+        // (Each picture is shown: the next step comes after the one before has arrived.)
+        if held && (video.waiting || edit.want.is_some()) {
             return;
         }
         if !video.stands_still() {
             video.play_pause();
         }
-        // (Made when the jump before has arrived, so a held key doesn't keep starting over.)
+        // (Made when the jump before has arrived, so quick presses don't keep starting over.)
         edit.want = Some(edit.step_by(pictures));
     }
 

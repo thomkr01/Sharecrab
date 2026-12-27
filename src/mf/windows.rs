@@ -706,7 +706,12 @@ impl CardFrames {
             t.GetDesc(&mut d);
             (d.Width, d.Height) == (like.Width, like.Height)
         };
-        self.used.retain(|(t, _)| same(t));
+        // (After steps back many are free at once: only as many stay as come and go while it plays.)
+        let mut spare = 0;
+        self.used.retain(|(t, by)| {
+            spare += usize::from(by.strong_count() == 0);
+            same(t) && (by.strong_count() > 0 || spare <= 4)
+        });
         let free = self.used.iter().position(|(_, by)| by.strong_count() == 0);
         let at = match free {
             Some(at) => at,

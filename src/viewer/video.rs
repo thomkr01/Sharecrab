@@ -1,6 +1,7 @@
 //! A video or GIF that plays: its decoder, its clock, its sound and the picture that is shown.
 
 use super::files::is_gif;
+use super::near::{Near, Takes};
 use crate::colours::LIMIT;
 use crate::cutlist::Levels;
 use crate::faults::{self, Code};
@@ -19,7 +20,7 @@ use image::{AnimationDecoder, Frame, ImageDecoder};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ enum Part {
 }
 
 /// A picture of a video.
+#[derive(Clone)]
 pub(super) enum Shown {
     /// With its size in the file: it can have been made smaller for the window.
     Memory(Fitted, (u32, u32)),
@@ -59,12 +61,32 @@ impl Shown {
         }
     }
 
+    /// Only what is drawn of it.
+    fn drawn(&self) -> Shown {
+        match self {
+            Shown::Memory(p, whole) => Shown::Memory(Fitted::plain(p.drawn().clone()), *whole),
+            #[cfg(windows)]
+            Shown::Card(p) => Shown::Card(p.clone()),
+        }
+    }
+
     /// It was made for a smaller window than there is now.
     fn too_small(&self, room: &Room) -> bool {
         match self {
             Shown::Memory(p, whole) => p.size().0 < room.smaller(*whole).unwrap_or(*whole).0,
             #[cfg(windows)]
             Shown::Card(_) => false,
+        }
+    }
+}
+
+impl Takes for Shown {
+    fn bytes(&self) -> u64 {
+        match self {
+            Shown::Memory(p, _) => p.bytes(),
+            // (A brightness for each pixel, and two colours for each four.)
+            #[cfg(windows)]
+            Shown::Card(_) => u64::from(self.size().0) * u64::from(self.size().1) * 3 / 2,
         }
     }
 }
@@ -100,7 +122,13 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Mess
                 Ok((pts, part))
             }
         };
-        if ready.send(message).is_err() {
+        // (How far it is on the way to its place is only worth telling when somebody looks: the decoder doesn't
+        // wait for that.)
+        let gone = match message {
+            Ok((_, Part::Progress)) => matches!(ready.try_send(message), Err(TrySendError::Disconnected(_))),
+            _ => ready.send(message).is_err(),
+        };
+        if gone {
             return;
         }
     }
@@ -282,7 +310,7 @@ const EARLY: f64 = 0.12;
 /// come at the same time as one: a hair too late would be the whole time of a picture.)
 const SOON: f64 = 0.002;
 /// Times are rounded: a picture this near to a time counts as on it.
-const SAME: f64 = 0.001;
+pub(super) const SAME: f64 = 0.001;
 /// Reading on to a picture this far ahead is quicker than a jump. (Each on the way is made ready to be drawn,
 /// which a jump leaves out.)
 const AHEAD: f64 = 0.1;
@@ -330,6 +358,12 @@ pub(super) struct Video {
     pub(super) waiting: bool,
     /// That picture is read on for from the one shown: the last one that came on the way.
     onward: bool,
+    /// The time of the last picture that came.
+    read: f64,
+    /// The last step went back, with how long a picture mostly stays.
+    back: Option<f64>,
+    /// Those around the one shown, for steps.
+    near: Near<Shown>,
     passed: Option<(Shown, f64)>,
     /// Its decoder is gone: playing on opens another.
     pub(super) closed: bool,
@@ -378,6 +412,9 @@ impl Video {
             paused: false,
             waiting: false,
             onward: false,
+            read: offset,
+            back: None,
+            near: Near::default(),
             passed: None,
             closed: false,
             opens: true,
@@ -414,14 +451,66 @@ impl Video {
         (next.paused, next.waiting) = (!play, !play);
         *self = next;
     }
-    /// It stands still: show the picture at `time`. The next few after the one shown are
-    /// decoded already.
-    pub(super) fn step(&mut self, time: f64) {
-        let next = self.paused && !self.ended && !self.closed && !self.waiting && self.pictures > 0;
-        if !next || time < self.at || time - self.at > AHEAD {
-            return self.seek(time, false);
+    /// It stands still: show the picture at `time`, where a picture mostly stays for `each`. Those near the one
+    /// shown are here already, or are the next ones to be decoded.
+    pub(super) fn step(&mut self, time: f64, each: f64) {
+        let back = (time < self.at - SAME).then_some(each);
+        if !self.paused || self.ended || self.closed || self.waiting || self.pictures == 0 {
+            self.seek(time, false);
+        } else if let Some((at, picture)) = self.near.at(time) {
+            self.picture(picture, at);
+            self.offset = time;
+        } else {
+            // (While earlier ones come, one of those is meant.)
+            let comes = match self.near.fills() {
+                Some(from) => back.is_some() && time >= from,
+                None => time >= self.read && time - self.read <= AHEAD,
+            };
+            if comes {
+                (self.offset, self.waiting, self.onward) = (time, true, true);
+            } else {
+                self.seek(time, false);
+            }
         }
-        (self.offset, self.waiting, self.onward) = (time, true, true);
+        self.back = back;
+        self.look_back();
+    }
+    /// After a step back the ones before it are decoded, for the next steps. (The first step comes sooner without
+    /// them.)
+    fn look_back(&mut self) {
+        let Some(each) = self.back.filter(|_| self.paused && !self.ended && !self.closed && !self.waiting) else { return };
+        if let (true, Some(shown)) = (self.near.is_empty(), &self.frame) {
+            self.near.put(self.at, shown.drawn(), self.at, false);
+        }
+        if let Some(from) = self.near.before(self.offset, each) {
+            if self.source.goes(from, &self.view, &self.slow) {
+                self.pending.clear();
+                self.near.come(from);
+            }
+        }
+    }
+    /// Pictures around the one shown are being decoded, for the next steps.
+    fn fills(&self) -> bool {
+        self.paused && !self.waiting && self.near.fills().is_some()
+    }
+    /// What came for that is kept. (Its sound isn't heard: playing on starts at its own place.)
+    fn fill(&mut self) {
+        self.look_back();
+        while self.fills() && self.near.has_room(self.at) {
+            match self.pending.pop_front().map_or_else(|| self.source.made.rx.try_recv(), Ok) {
+                Ok(Ok((pts, Part::Picture(p)))) => {
+                    self.near.put(pts, p.drawn(), self.at, false);
+                    self.read = pts;
+                }
+                Ok(Ok(_)) => {}
+                Err(TryRecvError::Empty) => return,
+                // (A step to where it fails says so.)
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    self.near.stop();
+                    self.back = None;
+                }
+            }
+        }
     }
     /// Its time line is pressed at `to`: it stands still while that's held.
     pub(super) fn hold(&mut self, to: f64) -> Scrub {
@@ -522,6 +611,7 @@ impl Video {
     pub(super) fn close(&mut self) {
         self.source.end();
         self.pending.clear();
+        self.near = Near::default();
         self.closed = true;
         if let Some(speaker) = &self.speaker {
             speaker.empty();
@@ -544,7 +634,8 @@ impl Video {
         if self.ended {
             return self.seek(0., true);
         }
-        if self.paused && self.closed {
+        // (After steps the decoder isn't where the picture is.)
+        if self.paused && (self.closed || !self.near.is_empty()) {
             return self.seek(self.time(), true);
         }
         self.paused = !self.paused;
@@ -584,7 +675,9 @@ impl Video {
     }
     /// Take the pictures that were shown off the graphics card.
     fn clear(&mut self, window: &mut Window) {
-        for old in self.old.drain(..) {
+        let shown = self.frame.as_ref().and_then(Shown::uploaded);
+        // (A step back and forward can bring the same one again.)
+        for old in self.old.drain(..).filter(|old| shown.as_ref().is_none_or(|s| !Arc::ptr_eq(s, old))) {
             let _ = window.drop_image(old);
         }
     }
@@ -622,12 +715,25 @@ impl Video {
     /// latest when it's at `stop`. None: with the next picture of the screen, which is asked for here, or
     /// not by itself.
     pub(super) fn tick(&mut self, stop: Option<f64>, window: &mut Window) -> Option<Instant> {
-        if !self.follows_card(window) || self.stays() {
+        let next = self.goes_on(stop, window);
+        // (Also when it stands still: a step can have shown a picture that was here already.)
+        self.clear(window);
+        next
+    }
+    fn goes_on(&mut self, stop: Option<f64>, window: &mut Window) -> Option<Instant> {
+        if !self.follows_card(window) {
+            return None;
+        }
+        self.fill();
+        if self.fills() && self.near.has_room(self.at) {
+            window.request_animation_frame();
+        }
+        if self.stays() {
             return None;
         }
         self.looks();
         // (After a step the pictures up to its time are still wanted.)
-        self.view.is_at(if self.onward { self.at } else { self.time() });
+        self.view.is_at(self.near.fills().unwrap_or(if self.onward { self.at } else { self.time() }));
         for _ in 0..128 {
             let Some((pts, part)) = self.next() else { break };
             // (The one after a kept piece isn't shown before its time.)
@@ -639,7 +745,8 @@ impl Video {
                 break;
             }
         }
-        self.clear(window);
+        // (Before the next step asks for them.)
+        self.look_back();
         let rests = self.rests_for(stop);
         if rests.is_none() {
             window.request_animation_frame();
@@ -712,7 +819,10 @@ impl Video {
             Ok(Ok(made)) => return Some(made),
             Ok(Err(e)) => self.fails(e),
             // (The picture before the end is the one.)
-            Err(TryRecvError::Disconnected) if self.waiting && self.onward => self.arrives(),
+            Err(TryRecvError::Disconnected) if self.waiting && self.onward => {
+                self.arrives();
+                self.near.stop();
+            }
             Err(TryRecvError::Disconnected) => self.stops(FINISHED.into()),
             Err(TryRecvError::Empty) => {}
         }
@@ -738,6 +848,7 @@ impl Video {
         self.started = None;
         self.ended = true;
         self.waiting = false;
+        self.near.stop();
         self.status = status;
     }
     /// Show or play this once it's due. False: nothing after it is due either.
@@ -781,6 +892,7 @@ impl Video {
             Part::Picture(frame) => {
                 self.keep_pace(self.time() - pts);
                 self.picture(frame, pts);
+                self.read = pts;
             }
             Part::Sound(audio) if !self.muted => self.hear(audio, pts),
             Part::Sound(_) | Part::Progress | Part::SilentTrack => {}
@@ -790,12 +902,15 @@ impl Video {
     /// Paused after a jump: the first picture is shown, and the sound before it isn't played. False: it came.
     fn waits_for_picture(&mut self, pts: f64, part: Part) -> bool {
         match part {
-            Part::Picture(_) if self.onward && pts > self.offset + SAME => {
+            // (A video can begin with nothing: its first picture is the one then.)
+            Part::Picture(_) if self.onward && pts > self.offset + SAME && (self.near.fills().is_none() || self.near.last_at(self.offset).is_some()) => {
                 self.pending.push_front(Ok((pts, part)));
                 self.arrives();
                 return false;
             }
             Part::Picture(frame) if self.onward => {
+                self.near.put(pts, frame.drawn(), self.offset, true);
+                self.read = pts;
                 self.passed = Some((frame, pts));
                 if pts >= self.offset - SAME {
                     self.arrives();
@@ -804,7 +919,7 @@ impl Video {
             }
             Part::Picture(frame) => {
                 self.picture(frame, pts);
-                self.waiting = false;
+                (self.waiting, self.read) = (false, pts);
                 if self.ended {
                     self.view.rest();
                     self.close();
@@ -827,7 +942,9 @@ impl Video {
     }
     /// The picture that was waited for is there, or the one shown stays.
     fn arrives(&mut self) {
-        if let Some((frame, pts)) = self.passed.take() {
+        // (None came on the way: it can be here from before.)
+        let kept = || self.near.last_at(self.offset).map(|(pts, frame)| (frame, pts)).filter(|(_, pts)| *pts != self.at);
+        if let Some((frame, pts)) = self.passed.take().or_else(kept) {
             self.picture(frame, pts);
         }
         (self.waiting, self.onward) = (false, false);
@@ -1051,7 +1168,8 @@ mod tests {
     /// Shows what is due until the picture that is waited for is there.
     fn arrives(v: &mut Video) {
         until("the picture", || {
-            while v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
+            v.fill();
+            while v.waiting && v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
             assert!(!v.ended, "{} at {}", v.status, v.offset);
             !v.waiting
         });
@@ -1060,6 +1178,7 @@ mod tests {
     /// Steps and jumps show the picture of their time, and that takes no new player.
     #[test]
     fn steps_and_jumps_keep_the_player() {
+        const EACH: f64 = 1. / 30.;
         use crate::testvideos::*;
         let _s = crate::mf::Session::start().unwrap();
         let file = temp("steps");
@@ -1076,7 +1195,7 @@ mod tests {
             let first = v.source.begins.clone();
             for n in [1, 2, 3, 13, 12, 50, 59, 58, 0, 20, 21, 21] {
                 let to = n as f64 / 30.;
-                v.step(to);
+                v.step(to, EACH);
                 arrives(&mut v);
                 let Some(Shown::Memory(p, _)) = &v.frame else { panic!("no picture") };
                 let shade = p.drawn().as_bytes(0).unwrap()[0];
@@ -1084,7 +1203,7 @@ mod tests {
                 assert_eq!((v.time(), v.paused, v.ended), (to, true, false));
             }
             // Between two pictures the earlier one stays.
-            v.step(21.5 / 30.);
+            v.step(21.5 / 30., EACH);
             arrives(&mut v);
             assert!((v.at - 21. / 30.).abs() < 0.002, "{}", v.at);
             for (play, to) in [(true, 1.), (true, 0.2), (false, 1.5)] {
@@ -1099,15 +1218,96 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &v.source.begins), "a new player was opened");
             // Closed, or played for something else, it gets a new one.
             v.close();
-            v.step(1.);
+            v.step(1., EACH);
             arrives(&mut v);
             assert!(!Arc::ptr_eq(&first, &v.source.begins) && !v.closed);
             let second = v.source.begins.clone();
             v.view.levels = Some(Default::default());
-            v.step(0.5);
+            v.step(0.5, EACH);
             arrives(&mut v);
             assert!(!Arc::ptr_eq(&second, &v.source.begins));
         }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// The playhead is between two pictures, and those before come slowly: the earlier one is shown each time.
+    #[test]
+    fn steps_between_pictures_show_the_earlier_one() {
+        use crate::testvideos::*;
+        const EACH: f64 = 1. / 30.;
+        let _s = crate::mf::Session::start().unwrap();
+        let file = temp("between");
+        let shades: Vec<[[u8; 3]; 1]> = (0..60).map(|n| [[40 + n * 3; 3]]).collect();
+        let looks: Vec<Look> = shades.iter().map(|s| Look { colours: s, ..HD }).collect();
+        exact_pictures(&file, 320, 240, Kind { sound: true, starts: 20, ..PLAIN }, &looks);
+        for few in 0..4 {
+            let mut v = Video::open_at(file.clone(), 0., &Room::default(), Arc::default(), None, Some(Default::default()));
+            v.muted = true;
+            (v.paused, v.waiting) = (true, true);
+            arrives(&mut v);
+            for n in (5..55).rev().chain(6..55).chain((40..54).rev()) {
+                v.step((f64::from(n) + 0.4) * EACH, EACH);
+                until("the picture", || {
+                    while v.waiting && v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
+                    !v.waiting
+                });
+                let shade = v.frame.as_ref().and_then(Shown::uploaded).unwrap().as_bytes(0).unwrap()[0];
+                assert!(shade.abs_diff(shades[n as usize][0][0]) <= 1, "{n} with {few}: {shade}");
+                // Only a few of those before are there until the next step.
+                v.look_back();
+                for _ in 0..few {
+                    let Some((pts, Part::Picture(p))) = v.fills().then(|| v.next()).flatten() else { break };
+                    v.near.put(pts, p.drawn(), v.at, false);
+                    v.read = pts;
+                }
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// Steps back show each picture at once, and playing goes on from the last one of them.
+    #[test]
+    fn steps_back_need_no_wait() {
+        use crate::testvideos::*;
+        const EACH: f64 = 1. / 30.;
+        let _s = crate::mf::Session::start().unwrap();
+        let file = temp("back");
+        let shades: Vec<[[u8; 3]; 1]> = (0..60).map(|n| [[40 + n * 3; 3]]).collect();
+        let looks: Vec<Look> = shades.iter().map(|s| Look { colours: s, ..HD }).collect();
+        exact_pictures(&file, 320, 240, Kind { sound: true, starts: 20, ..PLAIN }, &looks);
+        let mut v = Video::open_at(file.clone(), 0., &Room::default(), Arc::default(), None, Some(Default::default()));
+        v.muted = true;
+        (v.paused, v.waiting) = (true, true);
+        arrives(&mut v);
+        v.step(57. * EACH, EACH);
+        arrives(&mut v);
+        for n in (3..57).rev() {
+            v.step(f64::from(n) * EACH, EACH);
+            assert!(n == 56 || !v.waiting, "{n} had to wait");
+            arrives(&mut v);
+            let shade = v.frame.as_ref().and_then(Shown::uploaded).unwrap().as_bytes(0).unwrap()[0];
+            assert!(shade.abs_diff(shades[n as usize][0][0]) <= 1, "{n}: {shade}");
+            // (Those before it come as far as there's room.)
+            until("the ones before", || {
+                v.fill();
+                !v.fills() || !v.near.has_room(v.at)
+            });
+        }
+        // Forwards again, also past what is kept.
+        for n in 4..50 {
+            v.step(f64::from(n) * EACH, EACH);
+            arrives(&mut v);
+            assert!((v.at - f64::from(n) * EACH).abs() < 0.002, "{} is not picture {n}", v.at);
+        }
+        v.step(30. * EACH, EACH);
+        arrives(&mut v);
+        v.play_pause();
+        assert!(v.near.is_empty() && !v.paused);
+        until("the first picture from there", || {
+            while v.next().is_some_and(|(pts, part)| v.take(pts, part)) {}
+            v.pictures > 0
+        });
+        assert!((v.at - 1.).abs() < 0.05, "{}", v.at);
         std::fs::remove_file(file).unwrap();
     }
 
