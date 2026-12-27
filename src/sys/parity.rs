@@ -44,7 +44,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("mixfirst.rs", 1, "only the reader on Linux makes its own list of tracks, which can lack a damaged one"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),
     ("mp4file.rs", 3, "Windows only makes recordings and replay of very large screens with it, and has its own writer for the rest"),
-    ("mp4meta.rs", 11, "Windows reads MP4 files that are written in parts itself"),
+    ("mp4meta.rs", 12, "Windows reads MP4 files that are written in parts itself, and refuses a file that another program has open"),
     ("mp4read.rs", 4, "Windows only looks through recordings with it, and has its own reader for the rest"),
     ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
     ("playback.rs", 5, "pictures that stay on the graphics card"),

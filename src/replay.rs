@@ -819,7 +819,10 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
     own::write(clip, &parts, &whole)?;
     // Nothing about this PC or the time in the file. (Sharecrab's own WebM has nothing of that.)
     if !WEBM_ONLY {
-        crate::mp4meta::clean_file(&whole)?;
+        // (Without that the clip is still worth more than none.)
+        if let Err(e) = crate::mp4meta::clean_file(&whole) {
+            crate::applog::line(&format!("A replay's file details not cleared: {e}"));
+        }
     }
     let name = name.to_string_lossy();
     let mut to = folder.join(format!("{name}.{RECORDED}"));
@@ -828,7 +831,7 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
         to = folder.join(format!("{name} ({n}).{RECORDED}"));
         n += 1;
     }
-    std::fs::rename(&whole, &to).map_err(|e| e.to_string())?;
+    crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(&whole, &to)).map_err(|e| e.to_string())?;
     Ok(to)
 }
 

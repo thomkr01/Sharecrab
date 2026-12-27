@@ -590,7 +590,9 @@ pub fn clean_bytes(d: &mut [u8]) -> usize {
 /// Clean an MP4 file in place (its `moov` box only is read and rewritten).
 pub fn clean_file(path: &Path) -> Result<usize, String> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
+    // (A virus scanner can still have a new file.)
+    let open = || std::fs::OpenOptions::new().read(true).write(true).open(path);
+    let mut f = crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, open).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     // Walk the top-level boxes (the media data can be gigabytes): the writer's version box
     // becomes padding, and the moov box is cleaned.
@@ -807,4 +809,18 @@ mod real_file {
         assert!(n > 0);
         assert_eq!(std::fs::metadata(&p).unwrap().len(), before);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_a_scanner_reads_is_cleaned_after_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::env::temp_dir().join(format!("sharecrab-scanned-{:x}.mp4", crate::naming::random_u64()));
+    std::fs::write(&file, b"\0\0\0\x08moov").unwrap();
+    let other = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let reads = crate::savefile::tests::let_go_later(other);
+    let done = clean_file(&file);
+    reads.join().unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(!done.is_err_and(|e| e.contains("os error 32")));
 }
