@@ -151,7 +151,7 @@ impl App {
             looked: Default::default(),
             watches_shown: false,
             thumbs: Thumbs::new(shared.wake.clone()),
-            saved_region: s.last_region,
+            saved_regions: (s.last_region, s.custom_region),
             unwritten: None,
             shared,
             rx: tasks::Events::new(rx),
@@ -539,10 +539,10 @@ impl App {
             None => self.look_for_files(cx),
         }
         self.silent_update(cx);
-        // The helper thread can change the last region; kept lazily.
+        // The helper thread can change the last and the fixed region; kept lazily.
         let s = self.shared.settings();
-        if self.shot.is_none() && s.last_region != self.saved_region {
-            self.saved_region = s.last_region;
+        if self.shot.is_none() && (s.last_region, s.custom_region) != self.saved_regions {
+            self.saved_regions = (s.last_region, s.custom_region);
             s.save();
         }
         cx.notify();

@@ -268,8 +268,8 @@ pub struct App {
     filter: String,
     shot: Option<PathBuf>,
     hwnd: isize,
-    /// The settings' last region as last saved (the helper thread can change it).
-    saved_region: Option<[i32; 4]>,
+    /// The settings' last and fixed region as last saved (the helper thread can change them).
+    saved_regions: (Option<[i32; 4]>, Option<[i32; 4]>),
     /// The settings changed while the person still drags: written a moment later (`keeping`).
     unwritten: Option<gpui::Task<()>>,
     upload_test: Option<pages::Tested>,
