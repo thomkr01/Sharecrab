@@ -1010,7 +1010,7 @@ impl Duplicator {
         }
     }
 
-    /// Let Windows give its next picture `ms` after the last one.
+    /// Let Windows give its next picture `ms` after the last one. (By itself it does that after about 16.)
     fn pace(&mut self, ms: u32) {
         self.apart = ms;
         if let Source::Window(WindowPictures { film, .. }) = &self.from {
@@ -1685,14 +1685,15 @@ fn capture_loop(
     let len = w * h * 4;
     let mut cam_seq = 0u64;
     let (mut ring_was, mut ring_drawn) = (None, None);
+    let ready = |mut d: Duplicator| {
+        (d.hdr, d.game) = (extras.hdr, game);
+        d.pace((500 / fps.max(1)).min(16));
+        d
+    };
     // Straight from the graphics card when the area is on one monitor; the older screen copy
     // (GDI) otherwise, and as a fallback.
-    let mut dupe = Duplicator::open(area, extras.window, false);
+    let mut dupe = Duplicator::open(area, extras.window, false).map(ready);
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
-    if let Some(d) = dupe.as_mut() {
-        d.hdr = extras.hdr;
-        d.game = game;
-    }
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
     let (mut only_driver, mut driver_gave) = (false, false);
@@ -1724,10 +1725,7 @@ fn capture_loop(
                     Some(w) => Duplicator::of_window(w, area, false),
                     None => Duplicator::open(area, None, false),
                 };
-                if let Some(mut d) = new {
-                    (d.hdr, d.game) = (extras.hdr, game);
-                    (dupe, back) = (Some(d), true);
-                }
+                (back, dupe) = (new.is_some(), new.map(ready).or(dupe));
             }
             lost = (!back).then(Instant::now);
         }
