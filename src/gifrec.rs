@@ -83,6 +83,8 @@ pub struct GifRecorder {
     pub short: bool,
     /// Why it's shorter.
     pub cut: Option<String>,
+    /// How often it plays. `Finite(0)`: the file doesn't say it, and then it's once.
+    pub repeat: gif::Repeat,
     /// The most bytes a file can take (a full drive in tests).
     most: u64,
     store: Option<std::thread::JoinHandle<Stored>>,
@@ -260,6 +262,7 @@ impl GifRecorder {
             colours,
             short: false,
             cut: None,
+            repeat: gif::Repeat::Infinite,
             most,
             store: Some(store),
             to_store: Some(tx),
@@ -587,7 +590,9 @@ impl GifRecorder {
         let file = Room { file: std::fs::File::create(out).map_err(|e| e.to_string())?, left: self.most };
         let side = |long: usize| u16::try_from(long).map_err(|_| format!("a GIF holds at most 65535×65535 pixels, this one has {}×{}", self.w, self.h));
         let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), side(self.w)?, side(self.h)?, &table(first)).map_err(|e| e.to_string())?;
-        enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
+        if self.repeat != gif::Repeat::Finite(0) {
+            enc.set_repeat(self.repeat).map_err(|e| e.to_string())?;
+        }
         let mappers: Vec<Mapper> = palettes.iter().map(|p| Mapper::new(p, dither)).collect();
         let mut src = std::fs::File::open(&self.kept.path).map_err(|e| e.to_string())?;
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);

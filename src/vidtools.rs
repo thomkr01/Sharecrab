@@ -258,6 +258,8 @@ fn due_after(next: i64, t: i64, step: i64) -> i64 {
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
 pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let frames = crate::imgtools::gif(from)?.into_frames();
+    let read = std::fs::File::open(from).map_err(|e| e.to_string())?;
+    let repeat = gif::DecodeOptions::new().read_info(std::io::BufReader::new(read)).map_err(|e| e.to_string())?.repeat();
     let (start, end) = ((start * S) as i64, if end > start { (end * S) as i64 } else { i64::MAX });
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let (mut at, mut all, mut kept, mut last) = (0i64, 0, 0, 0i64);
@@ -284,6 +286,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
         kept += 1;
     }
     let mut rec = rec.ok_or("nothing of the GIF is in that time")?;
+    rec.repeat = repeat;
     rec.finish(to, last, false)?;
     Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
@@ -304,6 +307,27 @@ mod tests {
         drop(made);
         assert!(gif_trim(&from, &to, 0., 0.).unwrap().starts_with("3 of 3"));
         [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
+
+    /// It plays as often as before.
+    #[test]
+    fn a_trimmed_gif_plays_as_often() {
+        for repeat in [gif::Repeat::Finite(0), gif::Repeat::Finite(3), gif::Repeat::Infinite] {
+            let from = std::env::temp_dir().join(format!("sharecrab-often-{}.gif", crate::naming::random_u64()));
+            let to = from.with_extension("trimmed.gif");
+            let mut made = gif::Encoder::new(std::fs::File::create(&from).unwrap(), 8, 8, &[0, 0, 0, 255, 255, 255]).unwrap();
+            if repeat != gif::Repeat::Finite(0) {
+                made.set_repeat(repeat).unwrap();
+            }
+            for colour in 0..2 {
+                made.write_frame(&gif::Frame { width: 8, height: 8, delay: 10, buffer: vec![colour; 64].into(), ..Default::default() }).unwrap();
+            }
+            drop(made);
+            gif_trim(&from, &to, 0., 0.).unwrap();
+            let is = gif::DecodeOptions::new().read_info(std::fs::File::open(&to).unwrap()).unwrap().repeat();
+            assert_eq!(is, repeat);
+            [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
     }
 
     /// What is see-through in a GIF is so in a part of it: from its first picture on, where a picture takes one away,
