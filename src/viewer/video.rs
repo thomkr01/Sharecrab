@@ -90,9 +90,11 @@ fn stream_gif(path: &Path, most: u64, mut emit: impl FnMut(f64, Output) -> bool)
     };
     // (Another kind of picture that only has the name of a GIF. And one too large to play: its first picture is
     // shown, as in the editor.)
-    if crate::picturefiles::inside(path) != Some(image::ImageFormat::Gif) || gif(path)?.total_bytes() > most {
+    let is_gif = crate::picturefiles::inside(path) == Some(image::ImageFormat::Gif);
+    if !is_gif || gif(path)?.total_bytes() > most {
         emit(0., picture(crate::picturefiles::still(path)?));
-        return Ok(());
+        let moves = is_gif && gif(path)?.into_frames().nth(1).is_some();
+        return if moves { Err("This GIF is too large to play here: this is its first picture".into()) } else { Ok(()) };
     }
     let mut pts = 0.;
     let mut loops = 0u32;
@@ -917,6 +919,24 @@ impl Video {
 mod tests {
     use super::*;
     use crate::replay::tests::until;
+
+    /// A GIF that is too large to play says so beside its first picture. One of a single picture has nothing to say.
+    #[test]
+    fn a_gif_too_large_to_play_says_so() {
+        let file = std::env::temp_dir().join(format!("sharecrab-large-{:x}.gif", crate::naming::random_u64()));
+        for (count, says) in [(1, false), (2, true)] {
+            let mut to = image::codecs::gif::GifEncoder::new(std::fs::File::create(&file).unwrap());
+            (0..count).for_each(|n| to.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(8, 4, image::Rgba([n * 200, 0, 0, 255])))).unwrap());
+            drop(to);
+            let mut pictures = 0;
+            let done = stream_gif(&file, 1, |_, _| {
+                pictures += 1;
+                true
+            });
+            assert_eq!((pictures, done.is_err()), (1, says));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
 
     /// A PNG with the name of a GIF is shown all the same.
     #[test]
