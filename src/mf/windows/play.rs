@@ -41,8 +41,16 @@ impl Kept {
         let (device, gpu) = gpu.unzip();
         let _rest = device.map(|device| Rest(view.clone(), device));
         let mut kept = Kept { open: open(path, gpu, card)?, _rest, _session };
-        let done = play_with(&mut kept.open, view, path, start, false, emit)?;
-        Ok((done, kept))
+        let done = play_with(&mut kept.open, view, path, start, false, emit).inspect_err(|_| kept.leaves_rest());
+        Ok((done?, kept))
+    }
+
+    /// A decoder that doesn't answer can hold its device: nobody waits for that.
+    fn leaves_rest(&mut self) {
+        if self.open.reader.stuck {
+            let rest = self._rest.take();
+            std::thread::spawn(move || drop(rest));
+        }
     }
 
     /// For the next place. In an MKV only the first jump of a reader is sure to be right, see `Stills::read`,
@@ -78,11 +86,7 @@ pub fn play_on(view: &View, path: &Path, start: f64, kept: &mut Option<Kept>, mu
             Ok(false) => outgrown = true,
             Err(e) => {
                 stuck = open.open.reader.stuck;
-                if stuck {
-                    // (The decoder can hold its device: nobody waits for that.)
-                    let rest = open._rest.take();
-                    std::thread::spawn(move || drop(rest));
-                }
+                open.leaves_rest();
                 // (It's opened once more, on another device.)
                 if !stuck || shown.get().is_some() {
                     return Err(e);
