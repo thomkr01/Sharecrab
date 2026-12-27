@@ -629,7 +629,7 @@ impl App {
     /// Messages that were there long enough go, and the windows are drawn again shortly for what still changes.
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.toasts.retain(|t| !t.is_over());
-        if (!self.toasts.is_empty() || self.recording || self.moving.is_some()) && !self.ticking {
+        if (!self.toasts.is_empty() || self.moving.is_some()) && !self.ticking {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
