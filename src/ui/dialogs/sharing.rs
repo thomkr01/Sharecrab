@@ -133,7 +133,7 @@ impl App {
                     window: String::new(),
                     more: Default::default(),
                 };
-                shared.send(Event::Captured(item.clone()));
+                shared.send(Event::Captured(item.clone(), None));
                 tasks::start_upload(shared, item);
             }
             Err(e) => faults::report(Code::Pack, e),

@@ -342,7 +342,7 @@ pub fn save_replay(shared: Arc<Shared>, savers: Savers, info: NameInfo) -> std::
         // One message for all: the one of the main screen's clip, which comes last and so stands first in the history.
         for (n, clip) in clips.saved.iter().enumerate().rev() {
             let item = made(&clip.path, Kind::Video, history::REPLAY, (clip.width, clip.height), info.window());
-            shared.send(if n == 0 { Event::Captured(item) } else { Event::Added(item) });
+            shared.send(if n == 0 { Event::Captured(item, None) } else { Event::Added(item) });
         }
         tell_missing(&shared, &clips);
     })
@@ -456,7 +456,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         };
         drop(over);
         let clip = (item.width, item.height);
-        shared.send(Event::Captured(item));
+        shared.send(Event::Captured(item, None));
         // The exact copy takes a little longer; the recording itself is ready already.
         let job = exact_job.lock().ok().and_then(|mut j| j.take());
         if let Some(path) = rec.exact {
@@ -469,7 +469,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                     }
                     let item = made(&path, Kind::Gif, "Screen recording (exact copy)", clip, rec.window);
                     files.push((path, Some(item.id)));
-                    shared.send(Event::Captured(item));
+                    shared.send(Event::Captured(item, None));
                 }
                 Err(e) => faults::report(Code::RecordCopy, e),
             }

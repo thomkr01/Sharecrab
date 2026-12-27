@@ -218,7 +218,7 @@ fn finish(host: bool) {
 /// next start.)
 fn keep_what_came(shared: &Arc<Shared>, event: Event) {
     match event {
-        Event::Captured(item) | Event::Added(item) | Event::BrokeOff(item) => _ = crate::history::append(&item),
+        Event::Captured(item, _) | Event::Added(item) | Event::BrokeOff(item) => _ = crate::history::append(&item),
         Event::Uploaded { mut item, url, key, .. } => {
             item.uploaded(url, key);
             crate::history::append(&item);

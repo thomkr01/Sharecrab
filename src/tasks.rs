@@ -21,7 +21,8 @@ pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
 pub use uploads::{start_upload, start_upload_all, start_upload_with};
 
 pub enum Event {
-    Captured(Item),
+    /// With the picture, when its preview is shown and it's at hand.
+    Captured(Item, Option<RgbaImage>),
     /// A file that was there already, to be uploaded: it goes into the history, and nothing is said.
     Added(Item),
     /// A recording that broke off, and was finished at this start.
@@ -185,7 +186,7 @@ impl Shared {
         // The local log keeps what happened; nothing leaves this PC.
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
-            Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
+            Event::Captured(it, _) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
             Event::BrokeOff(it) => crate::applog::line(&format!("{} finished after it broke off: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
@@ -1075,7 +1076,9 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     }
     // Squeezing waits when the file may be deleted after uploading.
     let (id, squeeze) = (item.id, s.shrink_png && st.save && ext == "png" && !(st.upload && st.delete_after));
-    shared.send(Event::Captured(item));
+    // (Another format can show its see-through parts in another way: that one is read from its file.)
+    let as_saved = s.toast_preview && (ext == "png" || crate::pngfile::opaque(&img));
+    shared.send(Event::Captured(item, as_saved.then_some(img)));
     if squeeze {
         crate::squeeze::later(shared, id, &path);
     }
@@ -1105,7 +1108,7 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
                     window: String::new(),
                     more: Default::default(),
                 };
-                shared.send(Event::Captured(item.clone()));
+                shared.send(Event::Captured(item.clone(), None));
                 start_upload(shared, item);
             }
             Err((code, e)) => faults::report(code, e),
@@ -1210,7 +1213,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (shared, rx) = shared(Settings::default());
         assert!(after_capture_with(&shared, RgbaImage::new(4, 4), NameInfo::default(), false, "Region", Steps { actions: true, ..Default::default() }));
-        let item = rx.try_iter().find_map(|e| if let Event::Captured(i) = e { Some(i) } else { None }).unwrap();
+        let item = rx.try_iter().find_map(|e| if let Event::Captured(i, _) = e { Some(i) } else { None }).unwrap();
         let file = Path::new(&item.path);
         assert!(file.exists() && file.ancestors().skip(1).filter(|f| f.is_dir()).any(|f| f.metadata().unwrap().permissions().mode() & 0o077 == 0), "{file:?}");
         std::fs::remove_file(file).unwrap();

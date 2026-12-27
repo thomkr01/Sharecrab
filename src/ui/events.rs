@@ -8,14 +8,14 @@ impl App {
         faults::stand_in(Code::Program);
         while let Some(e) = self.rx.next() {
             match e {
-                Event::Captured(item) => {
+                Event::Captured(item, picture) => {
                     let s = self.shared.settings();
                     // A picture: its toast in the corner (instead of the notification).
                     let toasted = s.toast_preview && item.kind == Kind::Image;
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
                         faults::spawn(Code::Background, move || {
-                            if let Ok((img, _)) = crate::picturefiles::small(&path, u32::MAX) {
+                            if let Some(img) = picture.or_else(|| Some(crate::picturefiles::small(&path, u32::MAX).ok()?.0)) {
                                 crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
                             }
                         });
