@@ -540,6 +540,7 @@ impl Editor {
     /// Retype a text that's already placed.
     fn edit_text(&mut self, i: usize) {
         self.commit_typing();
+        self.sel_snapped = false;
         if let Some(Shape { kind: Kind::Text(text), place: Place::Spot { pos, .. }, style }) = self.shapes.get(i).cloned() {
             self.style = Style { color: style.color, size: style.size, back: style.back, ..self.style };
             self.typing = Some((pos, text));
@@ -2703,6 +2704,26 @@ mod tests {
         assert!(e.typing.is_some());
         e.set_color(Color32::from_rgb(1, 2, 3));
         assert!(e.shapes[0] == was);
+    }
+
+    /// The colour of a text that is typed again is a step of its own, also right after another shape's.
+    #[test]
+    fn one_undo_takes_back_one_colour() {
+        let mut e = white(400, 300);
+        for (y, words) in [(40.0, "one"), (90.0, "two")] {
+            let text = e.text(pos2(20.0, y), words.into());
+            e.add_for_test(text);
+        }
+        let blue = Color32::from_rgb(0, 0, 250);
+        e.selected = vec![0];
+        e.set_color(blue);
+        e.set_tool(Tool::Text);
+        e.edit_text(1);
+        e.set_color(Color32::from_rgb(250, 0, 0));
+        e.commit_typing();
+        e.undo();
+        assert_eq!((e.shapes[0].style.color, e.shapes[1].style.color == blue), (blue, false));
+        assert_ne!(e.shapes[1].style.color, Color32::from_rgb(250, 0, 0));
     }
 
     /// Whatever tool is taken and used while a text is typed, its words are in the picture.
