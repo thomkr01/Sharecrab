@@ -808,8 +808,11 @@ fn clipboard_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
 }
 
 /// BITMAPINFOHEADER + 24-bit bottom-up rows (each padded to 4 bytes): the classic CF_DIB.
+/// It has no see-through parts: they are on white, as in a JPEG.
 #[cfg(any(windows, test))]
 fn dib24(img: &RgbaImage) -> Vec<u8> {
+    let on_white = (!crate::pngfile::opaque(img)).then(|| crate::imgtools::flatten(img, image::Rgba([255; 4])));
+    let img = on_white.as_ref().unwrap_or(img);
     let (w, h) = (img.width() as usize, img.height() as usize);
     let stride = (w * 3 + 3) & !3;
     // (The rows end with nothing up to a multiple of four bytes.)

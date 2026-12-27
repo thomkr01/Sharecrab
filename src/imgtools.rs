@@ -252,7 +252,7 @@ fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
     }
 }
 
-fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
+pub fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
     let mut out = img.clone();
     crate::cores::rows(&mut out, 4, |_, some| {
         for p in some.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] < 255) {
