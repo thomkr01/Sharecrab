@@ -68,7 +68,9 @@ fn edit(path: &Path) {
     if let Some(app) = HERE.get() {
         app.send(crate::tasks::Event::EditFile(path.to_path_buf()));
     } else if let Ok(exe) = crate::sys::files::program_now() {
-        let _ = crate::tasks::Started::new(std::process::Command::new(exe).arg("--edit").arg(path));
+        if crate::tasks::Started::new(std::process::Command::new(exe).arg("--edit").arg(path)).is_err() {
+            faults::say("Couldn't open the editor.".into());
+        }
     }
 }
 
@@ -332,18 +334,11 @@ impl Viewer {
         let (path, owner) = (self.path.clone(), crate::sys::window::hwnd_of(window));
         let job = faults::background(cx.background_executor(), Code::Delete, {
             let path = path.clone();
-            move || {
-                // (Only what this one meets.)
-                let _ = faults::untold();
-                recycle(&[&path], owner).0 == [true]
-            }
+            move || recycle(&[&path], owner).0 == [true]
         });
         cx.spawn_in(window, async move |this, cx| {
             let gone = job.await.unwrap_or(false);
             let _ = this.update_in(cx, |view, window, cx| {
-                if let Some(code) = faults::untold().filter(|_| !gone) {
-                    view.say(faults::says(code), window, cx);
-                }
                 if gone && view.path == path {
                     view.path = neighbour(&path, true).unwrap_or(path);
                     view.load(window, cx);

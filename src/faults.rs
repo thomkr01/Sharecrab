@@ -209,18 +209,9 @@ pub fn told(code: Code) {
     tell(Fault { code, why: String::new() });
 }
 
-/// The last fault that no window could show: in the viewer, which says it itself.
-static UNTOLD: crate::locks::Mutex<Option<Code>> = crate::locks::Mutex::new(None);
-
-pub fn untold() -> Option<Code> {
-    UNTOLD.lock().ok()?.take()
-}
-
 fn tell(fault: Fault) {
     if let Some(tell) = TELL.get() {
         tell(Told::Fault(fault));
-    } else if let Ok(mut untold) = UNTOLD.lock() {
-        *untold = Some(fault.code);
     }
 }
 

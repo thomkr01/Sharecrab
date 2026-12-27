@@ -58,6 +58,18 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
             window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
             ..Default::default()
         };
+        // (What doesn't work is said in the viewer itself: nobody else shows it.)
+        let (to, said) = async_channel::unbounded();
+        crate::faults::tell_through(move |told| {
+            let says = match told {
+                crate::faults::Told::Fault(fault) => crate::faults::says(fault.code),
+                crate::faults::Told::Says(says) => {
+                    crate::applog::line(&format!("Error: {says}"));
+                    says
+                }
+            };
+            let _ = to.try_send(says);
+        });
         let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
             cx.new(|cx| {
                 cx.on_app_quit(Viewer::cut_off).detach();
@@ -75,6 +87,11 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
                 }
                 (None, Ok(new)) => crate::sys::window::show_sized(new, SIZE),
                 _ => {}
+            }
+            while let Ok(says) = said.recv().await {
+                if made.update(cx, |view, window, cx| view.say(says, window, cx)).is_err() {
+                    break;
+                }
             }
         })
         .detach();
