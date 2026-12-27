@@ -186,3 +186,21 @@ fn tools_save_them_as_a_kind_that_can_be_written() {
         assert!(crate::imgtools::metadata(&copy.0).iter().any(|m| m.1 == "96 × 64"));
     }
 }
+
+/// Little room for the result doesn't make a picture poorer: it is the same one, or none.
+#[test]
+fn little_room_does_not_change_a_picture() {
+    let mut tried = 0;
+    for folder in ["avif", "jxl"] {
+        for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/test").join(folder)).unwrap() {
+            let path = file.unwrap().path();
+            let Some(kind) = kind(&path) else { continue };
+            let read = |limit| kind.frames(&path, 1, limit).map(|f| f[0].buffer().clone());
+            let Ok(whole) = read(LIMIT) else { continue };
+            let (w, h) = whole.dimensions();
+            assert!(read(w as u64 * h as u64 * 4).is_ok_and(|small| small == whole), "{}", path.display());
+            tried += 1;
+        }
+    }
+    assert!(tried > 5);
+}

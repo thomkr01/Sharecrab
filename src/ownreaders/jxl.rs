@@ -57,7 +57,7 @@ pub fn read(mut file: &[u8], to: &mut Frames) -> Result<(), String> {
     let grey = own.channels() == 1;
     let light = matches!(own.transfer_function(), Some(JxlTransferFunction::PQ | JxlTransferFunction::HLG | JxlTransferFunction::Linear));
     // More than 8 bits a colour take more room. Where that is too much, fewer have to do.
-    let has_room = |bytes: u64| size.0 as u64 * size.1 as u64 <= to.left / bytes;
+    let has_room = |bytes| crate::colours::room_to_read(size.0 as u64 * size.1 as u64, bytes);
     let numbers = match about.bit_depth {
         JxlBitDepth::Float { .. } if light && has_room(16) => Numbers::Float,
         JxlBitDepth::Int { bits_per_sample: ..=8 } if !light => Numbers::Eight,

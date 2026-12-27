@@ -66,10 +66,10 @@ mod own {
         // (In one piece, an HDR photo takes twice the room while it's read.)
         let tiles = tile_rows(&parts, &about);
         // (Light values take three times the room. Above 33 megapixels an HDR photo is read as any other.)
-        if light && all <= if tiles.is_some() { most / 16 } else { most / 32 } {
+        if light && crate::colours::room_to_read(all, if tiles.is_some() { 16 } else { 32 }) {
             // (Whole rows of tiles, so that most are unpacked once.)
             let strip = tiles.map_or(about.height, |rows| (STRIP / about.width / rows).max(1) * rows);
-            return Ok((light_values(file, (about.width, about.height), strip, primaries, most / 16).map_err(not_read)?.into(), None));
+            return Ok((light_values(file, (about.width, about.height), strip, primaries, crate::colours::LIMIT / 16).map_err(not_read)?.into(), None));
         }
         let how = Options::new().with_max_pixels(most / 4);
         let (got, colours) = if light {

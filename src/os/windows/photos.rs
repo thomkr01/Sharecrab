@@ -21,6 +21,10 @@ pub fn needs_a_part(said: &str) -> bool {
     [NO_FILE_PART, NO_PICTURE_PART].contains(&said)
 }
 
+/// The most pixels that are read as light values, 512 MB of them. (Whatever `most` is: a photo looks the same wherever
+/// it is read.)
+const LIGHT: u64 = (512 << 20) / 16;
+
 /// The main picture of a photo, upright, and the colours it's in when it says so. An HDR photo comes
 /// as light values, where 1 is white. `most`: the bytes its pixels may take.
 pub fn read(path: &Path, most: u64) -> Result<(DynamicImage, Option<ColorProfile>), String> {
@@ -40,7 +44,7 @@ pub fn read(path: &Path, most: u64) -> Result<(DynamicImage, Option<ColorProfile
             return Err("Image exceeds the decoded size limit".into());
         }
         // (Light values take four times the room. Above 33 megapixels an HDR photo is read as any other.)
-        let light = picture.GetPixelFormat().is_ok_and(|f| f == GUID_WICPixelFormat64bppRGBAHalf) && all <= most / 16;
+        let light = picture.GetPixelFormat().is_ok_and(|f| f == GUID_WICPixelFormat64bppRGBAHalf) && all <= LIGHT;
         let colours = colours(&windows, &picture);
         let pixels = windows.CreateFormatConverter().map_err(said)?;
         let kind = if light { GUID_WICPixelFormat128bppRGBAFloat } else { GUID_WICPixelFormat32bppRGBA };

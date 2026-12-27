@@ -34,7 +34,7 @@ pub fn read(mut file: Vec<u8>, to: &mut Frames) -> Result<(), String> {
         return Ok(());
     }
     // More than 8 bits a colour take twice the room. Where that is too much, 8 have to do.
-    let img = if about.bit_depth > 8 && size.0 as u64 * size.1 as u64 <= to.left / 8 {
+    let img = if about.bit_depth > 8 && crate::colours::room_to_read(size.0 as u64 * size.1 as u64, 8) {
         deep(heifer::decode_with_options(file, &how).map_err(said)?)?
     } else {
         let img = heifer::decode_rgba8(file, &how).map_err(said)?;

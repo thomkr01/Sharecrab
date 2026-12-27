@@ -6,6 +6,12 @@ use moxcms::ColorProfile;
 /// The most a decoded picture may take that Sharecrab reads by itself.
 pub const LIMIT: u64 = 512 * 1024 * 1024;
 
+/// Whether so many pixels may take so many bytes each while they are read. (How much room there is for the finished
+/// picture doesn't count: a file looks the same wherever it is read.)
+pub fn room_to_read(pixels: u64, bytes: u64) -> bool {
+    pixels <= LIMIT / bytes
+}
+
 /// The most pixels of a picture that a person opens. The picture tools make none that has more.
 pub const LARGEST: u64 = 400_000_000;
 
