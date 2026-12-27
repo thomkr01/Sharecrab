@@ -324,17 +324,20 @@ impl CutList {
     }
 
     pub fn undo(&mut self) -> bool {
+        let drags = self.held.is_some();
         self.let_go();
-        let Some(before) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(&mut self.now, before));
-        true
+        let before = self.undo.pop().map(|before| self.redo.push(std::mem::replace(&mut self.now, before)));
+        // (What is dragged after this is one step again.)
+        self.held = drags.then(|| self.now.clone());
+        before.is_some()
     }
 
     pub fn redo(&mut self) -> bool {
+        let drags = self.held.is_some();
         self.let_go();
-        let Some(after) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(&mut self.now, after));
-        true
+        let after = self.redo.pop().map(|after| self.undo.push(std::mem::replace(&mut self.now, after)));
+        self.held = drags.then(|| self.now.clone());
+        after.is_some()
     }
 
     fn change(&mut self, change: impl FnOnce(&mut State)) {
@@ -353,6 +356,18 @@ mod tests {
 
     fn times(l: &CutList) -> Vec<(f64, f64)> {
         l.kept().iter().map(|p| (p.from, p.to)).collect()
+    }
+
+    #[test]
+    fn undo_in_the_middle_of_a_drag_leaves_one_step() {
+        let mut l = CutList::new(10., 0);
+        l.hold();
+        l.trim_start(1.);
+        assert!(l.undo());
+        [2., 3., 4.].into_iter().for_each(|at| l.trim_start(at));
+        l.let_go();
+        assert!(l.undo());
+        assert_eq!(times(&l), [(0., 10.)]);
     }
 
     #[test]
