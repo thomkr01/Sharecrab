@@ -84,7 +84,8 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 if delete_after {
                     let path = Path::new(&item.path);
                     crate::squeeze::forget(path);
-                    match Index::new().change(&[path], || std::fs::remove_file(path)) {
+                    let delete = || if way.still_there(path)? { std::fs::remove_file(path) } else { Err(std::io::Error::other("another file was saved at its place meanwhile")) };
+                    match Index::new().change(&[path], delete) {
                         Ok(()) => {
                             shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name())));
                             shared.send(Event::FileGone);

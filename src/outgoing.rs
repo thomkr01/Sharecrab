@@ -27,6 +27,8 @@ pub struct Way {
     of: AtomicU64,
     /// Why its file can't go up, or not any more.
     broke: std::sync::OnceLock<String>,
+    /// How its file was when it went: size and time.
+    was: Mutex<Option<(u64, SystemTime)>>,
     state: Mutex<State>,
 }
 
@@ -40,7 +42,7 @@ enum State {
 
 impl Way {
     pub fn new() -> Arc<Way> {
-        Arc::new(Way { stops: STOPS.load(SeqCst), sent: AtomicU64::new(0), of: AtomicU64::new(0), broke: Default::default(), state: Mutex::new(State::Waits) })
+        Arc::new(Way { stops: STOPS.load(SeqCst), sent: AtomicU64::new(0), of: AtomicU64::new(0), broke: Default::default(), was: Mutex::new(None), state: Mutex::new(State::Waits) })
     }
 
     pub fn stopped(&self) -> bool {
@@ -55,6 +57,12 @@ impl Way {
     /// The file itself can't go up, whatever the network and the host do.
     pub fn breaks(&self, why: String) -> String {
         self.broke.get_or_init(|| why).clone()
+    }
+
+    /// Whether the file that went up is still the one at its place. Another program can have saved a new one there.
+    pub fn still_there(&self, path: &Path) -> std::io::Result<bool> {
+        let now = path.metadata()?;
+        Ok(*self.was.lock().unwrap_or_else(|e| e.into_inner()) == Some((now.len(), now.modified()?)))
     }
 
     pub fn file_broke(&self) -> bool {
@@ -171,6 +179,7 @@ impl Outgoing {
     pub fn as_it_is_now(self) -> Result<Outgoing, String> {
         let about = self.file.metadata().map_err(|e| e.to_string())?;
         self.way.of.store(about.len(), SeqCst);
+        *self.way.was.lock().unwrap_or_else(|e| e.into_inner()) = about.modified().ok().map(|time| (about.len(), time));
         Ok(Outgoing { long: about.len(), changed: about.modified().ok(), ..self })
     }
 
@@ -296,6 +305,26 @@ pub mod tests {
     }
 
     /// Three run, the others follow in order, and the first that runs says how many wait.
+    /// Another program saved a new file at the place of the one that goes up, or wrote into it afterwards.
+    #[test]
+    fn a_new_file_at_its_place_is_seen() {
+        with_file(b"old", |path| {
+            let way = Way::new();
+            let file = Outgoing::open(path, &way).unwrap().as_it_is_now().unwrap();
+            assert!(way.still_there(path).unwrap());
+            let new = path.with_extension("new");
+            std::fs::write(&new, "new").unwrap();
+            File::options().write(true).open(&new).unwrap().set_modified(file.changed.unwrap() + Duration::from_secs(5)).unwrap();
+            std::fs::rename(&new, path).unwrap();
+            assert!(!way.still_there(path).unwrap());
+            // (It still has the old one.)
+            let mut sent = String::new();
+            file.all().unwrap().read_to_string(&mut sent).unwrap();
+            assert_eq!(sent, "old");
+            assert!(way.still_there(&new).is_err());
+        });
+    }
+
     #[test]
     fn uploads_take_turns() {
         let _alone = line_alone();
