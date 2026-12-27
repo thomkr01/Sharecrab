@@ -187,6 +187,11 @@ fn holes_of(img: &image::RgbaImage) -> Option<Arc<Vec<u8>>> {
     holes.iter().any(|h| *h != 0).then(|| Arc::new(holes))
 }
 
+/// Said before the first picture is kept: they take gigabytes.
+pub fn exact_fits(w: usize, h: usize) -> Result<(), String> {
+    if w > 16_383 || h > 16_383 { Err("too big for an exact copy (16,383 pixels a side)".into()) } else { Ok(()) }
+}
+
 impl GifRecorder {
     pub fn new(w: u32, h: u32) -> Result<GifRecorder, String> {
         Self::with(w, h, true, u64::MAX, Kept::new(), None)
@@ -443,9 +448,7 @@ impl GifRecorder {
         if self.frames.is_empty() {
             return Err("nothing was recorded".into());
         }
-        if self.w > 16_383 || self.h > 16_383 {
-            return Err("too big for an exact copy (16,383 pixels a side)".into());
-        }
+        exact_fits(self.w, self.h)?;
         let e = |e: std::io::Error| e.to_string();
         let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(out).map_err(e)?);
         let u24 = |v: usize| [v as u8, (v >> 8) as u8, (v >> 16) as u8];

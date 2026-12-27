@@ -184,6 +184,7 @@ impl Exact {
             .name("exact-copy".into())
             .spawn(move || {
                 crate::faults::part_of(crate::faults::Code::RecordCopy);
+                gifrec::exact_fits(w as usize, h as usize)?;
                 let mut end = 0;
                 for f in rx {
                     end = f.time;
