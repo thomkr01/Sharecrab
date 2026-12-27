@@ -404,12 +404,19 @@ fn planes<T: nanocodec::common::Sample + Into<u32>>(p: &ShownPicture<'_, T>, mea
         ChromaFormat::Yuv440 => (2, 1),
         _ => (1, 1),
     };
+    // (Row by row: one number after the other takes about twenty times as long.)
+    let whole = |index| {
+        let plane = p.plane(index);
+        let mut out = Vec::with_capacity(plane.width() * plane.height());
+        plane.rows().for_each(|row| out.extend_from_slice(row));
+        out
+    };
     let colour = |index| {
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let plane = p.plane(index);
         if (across, down) == (1, 1) {
-            return plane.rows().flatten().copied().collect();
+            return whole(index);
         }
+        let plane = p.plane(index);
         let mut out = Vec::with_capacity(cw * ch);
         for row in 0..ch {
             let rows = [plane.row(row * down), plane.row((row * down + down - 1).min(plane.height() - 1))];
@@ -420,7 +427,7 @@ fn planes<T: nanocodec::common::Sample + Into<u32>>(p: &ShownPicture<'_, T>, mea
         }
         out
     };
-    [p.plane(PlaneIndex::Y).rows().flatten().copied().collect(), colour(PlaneIndex::U), colour(PlaneIndex::V)]
+    [whole(PlaneIndex::Y), colour(PlaneIndex::U), colour(PlaneIndex::V)]
 }
 
 /// The pictures of a file.
