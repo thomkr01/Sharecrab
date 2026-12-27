@@ -311,7 +311,7 @@ impl Tool {
     }
 
     pub(crate) fn one_file(self) -> bool {
-        matches!(self.facts().takes, Takes::Video | Takes::Gif | Takes::File)
+        matches!(self.facts().takes, Takes::Video | Takes::Gif | Takes::File | Takes::Folder)
     }
 
     /// Works without choosing files.
