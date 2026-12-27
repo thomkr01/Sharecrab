@@ -167,9 +167,22 @@ fn close_running(exe: &Path) -> Result<(), String> {
     }
     let viewer = || if takeover::viewer_open(exe) { Err("Close Sharecrab's viewer first, then try again.".to_string()) } else { Ok(()) };
     viewer()?;
+    // (On its way out it hides its window. One that shows then asks what to do with a capture, which would be lost.)
+    let asks = || crate::updates::held(crate::updates::FINISHING) && open_window(exe).is_some();
+    let answer_first = || Err("Sharecrab asks you something in its window. Answer that first, then try again.".to_string());
+    if asks() {
+        return answer_first();
+    }
     crate::native::ask_to_exit(&running);
     let since = std::time::Instant::now();
+    let mut asked = since;
     while since.elapsed().as_secs() < finishing_takes(exe) && !copies_of(exe).is_empty() {
+        // (For a moment the window can still be there.)
+        if !asks() {
+            asked = std::time::Instant::now();
+        } else if asked.elapsed().as_secs() >= 3 {
+            return answer_first();
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // (Also one that was opened since. The copy that was asked is gone by now, so the next start works.)
