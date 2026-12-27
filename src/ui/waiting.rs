@@ -338,7 +338,7 @@ impl App {
             self.failure.clear();
         // (During a capture the window can be away for a moment.)
         } else if !self.failure.is_empty() && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
-            let says = std::mem::take(&mut self.failure).join("\n");
+            let says = told_together(&std::mem::take(&mut self.failure));
             // The same again and again, as by auto capture: once a minute.
             if !self.failure_told.as_ref().is_some_and(|(told, at)| *told == says && at.elapsed().as_secs() < 60) {
                 crate::native::failure(&says);
@@ -355,8 +355,22 @@ fn with_the_last(all: &mut Vec<String>, says: &str) {
     all.drain(..all.len().saturating_sub(3));
 }
 
+/// In one message, each with its share of the 255 letters that Windows shows.
+fn told_together(all: &[String]) -> String {
+    let share = (255 / all.len().max(1)).saturating_sub(2);
+    let cut = |says: &String| {
+        let mut left = share;
+        let fits: String = says.chars().take_while(|c| left.checked_sub(c.len_utf16()).inspect(|l| left = *l).is_some()).collect();
+        if all.len() > 1 && fits.len() < says.len() { fits + "\u{2026}" } else { says.clone() }
+    };
+    all.iter().map(cut).collect::<Vec<_>>().join("\n")
+}
+
 #[test]
 fn several_failures_are_told_together() {
+    let told = told_together(&["a".repeat(200), "b".repeat(200), "c".repeat(200)]);
+    assert!(told.encode_utf16().count() <= 255 && ["a", "b", "c"].iter().all(|x| told.contains(&x.repeat(80))), "{told}");
+    assert_eq!(told_together(&["a".repeat(300)]).len(), 300);
     let mut all = Vec::new();
     ["one", "two\nlines", "one", "three", "four"].iter().for_each(|says| with_the_last(&mut all, says));
     assert_eq!(all, ["one", "three", "four"]);
