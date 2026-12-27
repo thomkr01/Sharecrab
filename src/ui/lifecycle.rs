@@ -49,6 +49,7 @@ impl App {
         if self.shot.is_some() {
             return cx.quit();
         }
+        self.keep_style(cx);
         self.shared.settings().save();
         if self.at_work() {
             crate::updates::only_setup(crate::updates::FINISHING);
@@ -95,6 +96,7 @@ impl App {
         self.handle_events(cx);
         self.save_all(cx);
         self.give_up_delayed(cx);
+        self.keep_style(cx);
         self.shared.settings().save();
         loop {
             finish(true);

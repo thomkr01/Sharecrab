@@ -184,8 +184,16 @@ impl App {
         }
     }
 
+    /// The colour or size that was chosen last is kept now, and not only once it rests.
+    pub(super) fn keep_style(&mut self, cx: &mut Context<Self>) {
+        if let Some(style) = self.editor.as_ref().and_then(|ed| ed.update(cx, |ed, _| ed.style_left())) {
+            self.edit(cx, move |s| s.editor_style = Some(style));
+        }
+    }
+
     /// The editor goes, with its pictures on the graphics card.
     pub(super) fn drop_editor(&mut self, cx: &mut Context<Self>) {
+        self.keep_style(cx);
         if let Some(old) = self.editor.take() {
             old.update(cx, |ed, cx| ed.free(cx));
         }

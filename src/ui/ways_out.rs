@@ -93,6 +93,38 @@ fn no_way_out_loses_anything() {
     }
 }
 
+/// A colour is chosen, and at once the picture is closed, Sharecrab ends, or the next picture opens.
+#[test]
+fn the_last_colour_is_kept_on_every_way() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::the_last_colour_is_kept_on_every_way").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        let editor = || crate::editor::Editor::new(image::RgbaImage::new(4, 4), None, None);
+        let ways: [fn(&mut App, &mut Context<App>); 4] = [
+            |app, cx| _ = app.editor_closing(cx),
+            |app, cx| app.close_editor(cx),
+            |app, cx| _ = app.next_editor(cx),
+            |app, cx| app.quit(cx),
+        ];
+        for (n, way) in (1..).zip(ways) {
+            app.put_editor(editor(), cx);
+            app.next_editors = Default::default();
+            if n == 3 {
+                app.next_editors.push_back(editor());
+            }
+            let style = crate::kinds::EditorStyle { color: [n, 2, 3, 255], line: 5.0, text: 30.0, back: false };
+            app.editor.clone().unwrap().update(cx, |ed, cx| {
+                ed.set_style(style);
+                ed.style_chosen(cx);
+            });
+            way(app, cx);
+            assert_eq!(app.shared.settings().editor_style.map(|s| s.color), Some([n, 2, 3, 255]));
+            assert_eq!(Settings::load().editor_style.map(|s| s.color), Some([n, 2, 3, 255]));
+        }
+    });
+}
+
 /// The PC shuts down, or the setup ends Sharecrab: there is no time for a question.
 #[test]
 fn without_a_question_all_is_saved() {

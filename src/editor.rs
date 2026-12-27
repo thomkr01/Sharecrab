@@ -4,6 +4,7 @@
 //! resolution with the same font as on screen.
 
 mod hide;
+mod kept;
 mod look;
 mod paint;
 mod pen;
@@ -194,9 +195,6 @@ enum Handle {
 const TEXT_SIZES: RangeInclusive<f32> = 10.0..=120.0;
 const LINE_WIDTHS: RangeInclusive<f32> = 1.0..=24.0;
 
-/// Not changed for so long, a colour or size is kept.
-const STYLE_RESTS: std::time::Duration = std::time::Duration::from_millis(300);
-
 /// How far above the selection the turning grip sits (screen points).
 const ROTATE_REACH: f32 = 26.0;
 
@@ -271,16 +269,6 @@ impl Editor {
     #[cfg(all(test, target_os = "linux"))]
     pub fn edited(self) -> Editor {
         Editor { changed: true, ..self }
-    }
-
-    /// What was drawn with last.
-    pub fn set_style(&mut self, EditorStyle { color: [r, g, b, a], line, text, back }: EditorStyle) {
-        let within = |v: f32, sizes: RangeInclusive<f32>| v.clamp(*sizes.start(), *sizes.end());
-        self.style = Style { color: Color32::from_rgba_unmultiplied(r, g, b, a), width: within(line, LINE_WIDTHS), size: within(text, TEXT_SIZES), back, ..self.style };
-    }
-
-    fn style_now(&self) -> EditorStyle {
-        EditorStyle { color: self.style.color.to_srgba_unmultiplied(), line: self.style.width, text: self.style.size, back: self.style.back }
     }
 
     /// Edits that aren't saved yet (a text still being typed counts).
@@ -1608,11 +1596,7 @@ impl Editor {
         move |v, _, cx| {
             ed.update(cx, |e, cx| {
                 f(e, v);
-                // Told once it rests: a slider that is dragged changes it all the time.
-                e.style_rests = Some(cx.spawn(async move |e, cx| {
-                    cx.background_executor().timer(STYLE_RESTS).await;
-                    let _ = e.update(cx, |e, cx| cx.emit(Outcome::Style(e.style_now())));
-                }));
+                e.style_chosen(cx);
                 cx.notify();
             })
         }

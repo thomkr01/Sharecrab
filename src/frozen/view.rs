@@ -46,7 +46,11 @@ impl Frozen {
             if super::NOW.open().is_some_and(|view| view.entity_id() == me) {
                 f.screen_went(cx);
             }
-            f.editor.update(cx, |e, cx| e.free(cx));
+            let style = f.editor.update(cx, |e, cx| {
+                e.free(cx);
+                e.style_left()
+            });
+            style.into_iter().for_each(|style| f.keep(|s| s.editor_style = Some(style)));
         })
         .detach();
         let area = Area::new(area, capture::Rect { x: 0, y: 0, w, h });
