@@ -95,20 +95,30 @@ fn record(it: &Item) -> Rec {
         host,
         path: it.path.clone(),
         copy: false,
+        file: 0,
     }
 }
 
 /// Every item, with second copies of the same capture marked.
 fn records(items: &[Item]) -> Vec<Rec> {
-    let mut seen = std::collections::HashSet::new();
+    let (mut seen, mut files) = (std::collections::HashSet::new(), HashMap::new());
     items
         .iter()
         .map(|it| {
             let mut r = record(it);
             r.copy = it.bytes > 0 && !seen.insert((it.file_name().to_lowercase(), it.unix, it.bytes));
+            let many = files.len();
+            r.file = *files.entry(crate::os::files::one_name(std::path::Path::new(&it.path))).or_insert(many);
             r
         })
         .collect()
+}
+
+/// The second entries of files that are uploaded twice, without their space: a file takes it once.
+fn second_entries(all: &[&Rec]) -> HashMap<usize, Rec> {
+    let mut files = std::collections::HashSet::new();
+    let second = all.iter().enumerate().filter(|(_, r)| !files.insert(r.file));
+    second.map(|(n, r)| (n, Rec { bytes: 0, ..(*r).clone() })).collect()
 }
 
 /// Totals by name, biggest first; beyond `most`, the rest is added up as one.
@@ -903,7 +913,10 @@ impl View {
             return n.clone();
         }
         let k = &self.key;
-        let look = Look { recs: self.recs.iter().filter(|r| k.filter.keeps(r)).collect(), by_space: k.by_space, span: k.span, range: k.filter.range, today: k.today };
+        let mut recs: Vec<&Rec> = self.recs.iter().filter(|r| k.filter.keeps(r)).collect();
+        let second = second_entries(&recs);
+        second.iter().for_each(|(n, r)| recs[*n] = r);
+        let look = Look { recs, by_space: k.by_space, span: k.span, range: k.filter.range, today: k.today };
         let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).collect();
         let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program is known when its name is in the file name.".to_string()];
         if !copies.is_empty() {
@@ -1192,6 +1205,16 @@ fn streaks(list: impl Iterator<Item = i64>, today: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_uploaded_twice_takes_its_space_once() {
+        let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"File\",\"path\":\"/a.pdf\",\"unix\":{},\"bytes\":9}}\n", 1_700_000_000 + id);
+        let all = records(&crate::history::parse(&(line(1) + &line(2))));
+        let second = second_entries(&all.iter().collect::<Vec<_>>());
+        assert_eq!((all.len(), second.len(), second[&1].bytes), (2, 1, 0));
+        // One that a filter leaves alone has its space.
+        assert!(all[1].bytes == 9 && second_entries(&[&all[1]]).is_empty());
+    }
 
     #[test]
     fn programs_from_names() {

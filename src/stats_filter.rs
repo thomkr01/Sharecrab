@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// What the page needs of one history item.
+#[derive(Clone)]
 pub struct Rec {
     /// Days since 1970 (local time), None when the time isn't known.
     pub day: Option<i64>,
@@ -23,6 +24,8 @@ pub struct Rec {
     /// The same capture (name, time and size) is in the history already, in another folder: its
     /// file takes space too, but it's one capture.
     pub copy: bool,
+    /// The number of its file: entries of the same one have the same.
+    pub file: usize,
 }
 
 pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
@@ -454,7 +457,7 @@ mod tests {
     use super::*;
 
     fn rec(program: &str, day: Option<i64>, hour: usize, bytes: u64) -> Rec {
-        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), copy: false }
+        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), copy: false, file: 0 }
     }
 
     #[test]
