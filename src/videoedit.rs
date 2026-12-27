@@ -219,6 +219,12 @@ impl VideoEdit {
         if done {
             self.selected = None;
             self.changed();
+            // (What it stood in can be gone now.)
+            let at = self.list.source_of(self.list.line_of(self.head));
+            if (at - self.head).abs() > 1e-6 {
+                self.head = at;
+                self.want = Some(at);
+            }
         }
     }
 
@@ -600,6 +606,20 @@ mod tests {
         // A step is one picture.
         e.head = 5.;
         assert!((e.step_by(1.) - 5.05).abs() < 1e-9 && (e.step_by(-2.) - 4.95).abs() < 1e-9);
+    }
+
+    /// Redo of a deleted piece takes the playhead out of it, as deleting it does.
+    #[test]
+    fn redo_takes_the_playhead_along() {
+        let mut e = VideoEdit::new("a.mp4".into(), 10., 1, 16. / 9., 1. / 30.);
+        e.head = 4.;
+        e.split();
+        e.selected = Some((0, None));
+        assert!(e.delete());
+        e.undo(false);
+        (e.head, e.want) = (2., None);
+        e.undo(true);
+        assert_eq!((e.head, e.want), (4., Some(4.)));
     }
 
     #[test]
