@@ -741,13 +741,18 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     // The program files (this program may be one of them when run from there: it goes later).
     let me = std::env::current_exe().ok();
     // Setup owns only its executable. Leave any user-supplied tools or media alone.
-    if !me.as_ref().is_some_and(|m| same_path(m, &p.exe())) {
+    let gone = if me.as_ref().is_some_and(|m| same_path(m, &p.exe())) {
+        Ok(())
+    } else {
         // (Windows can hold a program for a moment after it ended.)
-        let _ = sharecrab_swap::insist(|| std::fs::remove_file(p.exe()));
-    }
+        sharecrab_swap::insist(|| std::fs::remove_file(p.exe()))
+    };
     let _ = Swap::new(&p.exe()).finish();
     let _ = std::fs::remove_dir(&p.dir);
-    done.push(format!("Program removed from {}", p.dir.display()));
+    done.push(match gone {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => format!("The program couldn't be deleted ({e}). Delete this folder yourself: {}", p.dir.display()),
+        _ => format!("Program removed from {}", p.dir.display()),
+    });
     let cache = crate::updates::folder();
     crate::updates::remove_downloads(&cache);
     let _ = std::fs::remove_dir(&cache);
