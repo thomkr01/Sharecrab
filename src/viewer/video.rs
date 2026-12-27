@@ -269,10 +269,9 @@ pub(super) const SAME: f64 = 0.001;
 /// Reading on to a picture this far ahead is quicker than a jump. (Each on the way is made ready to be drawn,
 /// which a jump leaves out.)
 const AHEAD: f64 = 0.1;
-/// While it plays it's drawn at least this often: its time line goes on where a picture stays for long.
-const LINE: f64 = 1. / 30.;
-/// A GIF has none. (After a gap of 0.1 s the window is taken for hidden, see `looks`.)
-const NO_LINE: f64 = 0.05;
+/// While it plays it's drawn at least this often: its time line goes on where a picture stays for long. (Longer than
+/// a picture of most videos, or each would be drawn twice. After a gap of 0.1 s the window is taken for hidden, see `looks`.)
+const REST: f64 = 0.05;
 /// In place of the first picture until it's there.
 pub(super) const LOADING: &str = "Loading…";
 /// After the last one.
@@ -712,9 +711,8 @@ impl Video {
     /// How long nothing new is to be seen. None: that isn't known, or not worth a rest.
     fn rests_for(&mut self, stop: Option<f64>) -> Option<Duration> {
         self.started?;
-        let most = if is_gif(&self.path) { NO_LINE } else { LINE };
         let next = self.nothing_until()?.min(stop.unwrap_or(f64::MAX));
-        let long = (next - self.time()).min(most) - SOON;
+        let long = (next - self.time()).min(REST) - SOON;
         (long > 0.).then(|| Duration::from_secs_f64(long))
     }
     /// No picture is shown before this time. None: what comes next isn't there yet.
@@ -723,7 +721,7 @@ impl Video {
         for i in 0.. {
             if i == self.pending.len() {
                 // (Sound comes up to 0.1 s before the picture it's heard with, see `Waiting::with`.)
-                if last.is_some_and(|t| t - 0.1 > self.time() + NO_LINE) {
+                if last.is_some_and(|t| t - 0.1 > self.time() + REST) {
                     break;
                 }
                 match self.source.made.rx.try_recv() {
@@ -1314,11 +1312,17 @@ mod tests {
         // (Some time goes by meanwhile, so none is longer than this.)
         let about = |is: Option<f64>, most: f64| is.is_some_and(|is| is <= most && is > most / 2.);
         assert!(about(rests("none.mp4", None, vec![sound(5.13), picture(5.02), picture(5.03)]), 0.018));
-        assert!(about(rests("none.mp4", None, vec![picture(9.)]), LINE - SOON));
-        assert!(about(rests("none.gif", None, vec![picture(9.)]), NO_LINE - SOON));
+        assert!(about(rests("none.mp4", None, vec![picture(9.)]), REST - SOON));
+        assert!(about(rests("none.gif", None, vec![picture(9.)]), REST - SOON));
+        // The next draw is the one of the next picture.
+        for a_second in [24., 25., 30., 60.] {
+            let stays = 1. / a_second;
+            let rest = rests("none.mp4", None, vec![picture(5. + stays)]).unwrap();
+            assert!(rest <= stays - SOON && rest > stays - SOON - 0.005, "{a_second}: {rest}");
+        }
         assert!(about(rests("none.mp4", Some(5.02), vec![picture(9.)]), 0.018));
         // Sound alone: no picture comes before it.
-        assert!(about(rests("none.mp4", None, vec![sound(5.2), sound(5.3)]), LINE - SOON));
+        assert!(about(rests("none.mp4", None, vec![sound(5.2), sound(5.3)]), REST - SOON));
         for now in [vec![], vec![picture(5.)], vec![sound(5.05)], vec![Err("broken".into())]] {
             assert_eq!(rests("none.mp4", None, now), None);
         }
