@@ -1307,24 +1307,23 @@ mod tests {
             let long = v.rests_for(stop).map(|d| d.as_secs_f64());
             // Nothing is lost by looking.
             assert_eq!(v.pending.len(), many);
-            long
+            (long, v.time() - 5.)
         };
-        // (Some time goes by meanwhile, so none is longer than this.)
-        let about = |is: Option<f64>, most: f64| is.is_some_and(|is| is <= most && is > most / 2.);
+        // (Some time goes by meanwhile, a lot on a busy computer: so much shorter it can be.)
+        let about = |(is, went): (Option<f64>, f64), most: f64| is.map_or(went >= most, |is| (most - went - 1e-6..=most + 1e-6).contains(&is));
         assert!(about(rests("none.mp4", None, vec![sound(5.13), picture(5.02), picture(5.03)]), 0.018));
         assert!(about(rests("none.mp4", None, vec![picture(9.)]), REST - SOON));
         assert!(about(rests("none.gif", None, vec![picture(9.)]), REST - SOON));
         // The next draw is the one of the next picture.
         for a_second in [24., 25., 30., 60.] {
             let stays = 1. / a_second;
-            let rest = rests("none.mp4", None, vec![picture(5. + stays)]).unwrap();
-            assert!(rest <= stays - SOON && rest > stays - SOON - 0.005, "{a_second}: {rest}");
+            assert!(about(rests("none.mp4", None, vec![picture(5. + stays)]), stays - SOON), "{a_second}");
         }
         assert!(about(rests("none.mp4", Some(5.02), vec![picture(9.)]), 0.018));
         // Sound alone: no picture comes before it.
         assert!(about(rests("none.mp4", None, vec![sound(5.2), sound(5.3)]), REST - SOON));
         for now in [vec![], vec![picture(5.)], vec![sound(5.05)], vec![Err("broken".into())]] {
-            assert_eq!(rests("none.mp4", None, now), None);
+            assert_eq!(rests("none.mp4", None, now).0, None);
         }
     }
 
