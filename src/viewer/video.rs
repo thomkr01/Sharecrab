@@ -204,7 +204,7 @@ impl Source {
                 }
                 drop(now);
                 if gif {
-                    return;
+                    break;
                 }
                 next = match orders.recv_timeout(STAYS) {
                     Ok(order) => Some(order),
@@ -212,10 +212,13 @@ impl Source {
                     // (The video ran out: its decoder isn't kept for longer.)
                     Err(RecvTimeoutError::Timeout) => {
                         kept = None;
+                        crate::os::pc::give_memory_back();
                         orders.recv().ok()
                     }
                 };
             }
+            drop(kept);
+            crate::os::pc::give_memory_back();
         });
         Source { made, go: Some(go).filter(|_| !gif), view: view.clone(), begins }
     }
@@ -549,10 +552,9 @@ impl Video {
     }
     /// Let go of the decoder: a large video's takes hundreds of megabytes. What's shown stays.
     pub(super) fn close(&mut self) {
+        // (The decoder's thread gives back what is free when it ends: these go first.)
+        (self.pending, self.near, self.closed) = (VecDeque::new(), Near::default(), true);
         self.source.end();
-        self.pending.clear();
-        self.near = Near::default();
-        self.closed = true;
         if let Some(speaker) = &self.speaker {
             speaker.empty();
             self.keep_awake();

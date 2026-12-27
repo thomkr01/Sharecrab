@@ -30,6 +30,17 @@ fn shown_at(time: SystemTime) -> Stamp {
     }
 }
 
+/// The memory that was let go is the system's again: the C library keeps small pieces of it for later. (For
+/// the end of work that took much, not on the windows' thread: it takes some milliseconds, and another thread that
+/// asks for memory then can wait for as long.)
+pub fn give_memory_back() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: it takes no pointers, and any thread may call it at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// It has a battery, and no mains power.
 pub fn on_battery() -> bool {
     supplies_on_battery(Path::new("/sys/class/power_supply"))

@@ -58,6 +58,9 @@ fn stamp(t: SYSTEMTIME) -> Stamp {
     }
 }
 
+/// Windows' own memory manager gives most of it back by itself.
+pub fn give_memory_back() {}
+
 pub fn on_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };

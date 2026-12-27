@@ -37,6 +37,17 @@ pub struct Frames {
     before: i64,
     /// How it was opened: the file, whether with the graphics card, and for which size.
     opened: (PathBuf, bool, Room),
+    /// (The last field: the decoder is gone by then.)
+    _after: AfterUse,
+}
+
+/// Gives freed memory back to the system when it goes.
+struct AfterUse;
+
+impl Drop for AfterUse {
+    fn drop(&mut self) {
+        crate::os::pc::give_memory_back();
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,7 +81,7 @@ impl Frames {
     }
 
     fn on(path: &std::path::Path, card: bool, room: &Room) -> Result<Frames, String> {
-        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, earlier: None, before: i64::MIN, opened: (path.into(), card, room.clone()) })
+        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, earlier: None, before: i64::MIN, opened: (path.into(), card, room.clone()), _after: AfterUse })
     }
 
     /// The picture that is on the screen at `at` seconds, as a player that jumps there shows it: a video can
