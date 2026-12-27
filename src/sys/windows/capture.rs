@@ -418,28 +418,27 @@ pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaIm
             draw_cursor(mem, wr.left, wr.top);
         }
         GdiFlush();
-        let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
-        let mut px = src.to_vec();
-        SelectObject(mem, old);
-        DeleteObject(dib as _);
-        DeleteDC(mem);
-        ReleaseDC(null_mut(), screen);
-        if !ok {
-            return None;
-        }
-        for p in px.chunks_exact_mut(4) {
-            p.swap(0, 2);
-            p[3] = 255;
-        }
-        let whole = RgbaImage::from_raw(w as u32, h as u32, px)?;
         // Only the visible frame (the invisible resize borders, or a maximised window's
         // edges past its screen, left out).
         let (x0, y0) = ((frame.x - wr.left).clamp(0, w), (frame.y - wr.top).clamp(0, h));
         let (cw, ch) = (frame.w.min(w - x0), frame.h.min(h - y0));
-        if cw <= 0 || ch <= 0 {
-            return None;
-        }
-        let img = image::imageops::crop_imm(&whole, x0 as u32, y0 as u32, cw as u32, ch as u32).to_image();
+        let img = (ok && cw > 0 && ch > 0).then(|| {
+            let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let (across, row) = (w as usize * 4, cw as usize * 4);
+            let from = y0 as usize * across + x0 as usize * 4;
+            let mut out = vec![0; row * ch as usize];
+            crate::cores::rows(&mut out, row, |first, lines| {
+                for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
+                    crate::cores::copy_swapped(&src[from + y * across..][..row], line);
+                }
+            });
+            RgbaImage::from_raw(cw as u32, ch as u32, out)
+        });
+        SelectObject(mem, old);
+        DeleteObject(dib as _);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        let img = img??;
         // All black: the window didn't draw itself (a game, protected video).
         let dark = img.pixels().filter(|p| p[0] < 4 && p[1] < 4 && p[2] < 4).count();
         if dark * 100 >= img.pixels().len() * 98 {
