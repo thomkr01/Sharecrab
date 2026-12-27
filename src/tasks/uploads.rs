@@ -153,6 +153,8 @@ impl Several {
 
 /// Pack each folder, then upload the packages together with `items`.
 pub fn upload_packed(shared: &Arc<Shared>, folders: Vec<PathBuf>, mut items: Vec<Item>) {
+    // (Packing can take minutes: the files that wait for it stay where they are.)
+    let _used: Vec<InUse> = items.iter().map(|i| InUse::start(Path::new(&i.path))).collect();
     for folder in folders {
         shared.send(Event::Status(format!("Packing {}\u{2026}", folder.display())));
         match faults::run(Code::Pack, || crate::extras::zip_folder(&folder)) {
