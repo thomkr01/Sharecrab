@@ -210,17 +210,20 @@ fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
         text_box = text_box.color(pal().red);
     }
     let fav = kept.favorites.contains(&color);
+    let full = !fav && kept.favorites.len() >= MAX_FAVORITES;
+    let tip = match (fav, full) {
+        (true, _) => "Remove from favourites".to_string(),
+        (_, true) => format!("{MAX_FAVORITES} favourites at most. Right-click one to remove it."),
+        _ => "Add to favourites".to_string(),
+    };
     let star = {
         let (kept, keep) = (kept.clone(), keep.clone());
-        btn(if fav { "★" } else { "☆" }).id("star").tip(if fav { "Remove from favourites" } else { "Add to favourites" }).click(move |w, cx| {
+        btn(if fav { "★" } else { "☆" }).id("star").enabled(!full).tip(tip).click(move |w, cx| {
             let mut favorites = kept.favorites.clone();
             if fav {
                 favorites.retain(|c| *c != color);
             } else {
                 favorites.push(color);
-                if favorites.len() > MAX_FAVORITES {
-                    favorites.remove(0);
-                }
             }
             keep(kept.recent.clone(), favorites, w, cx);
         })
