@@ -306,15 +306,18 @@ fn a_part_with_vp9_is_copied() {
 #[test]
 fn a_start_after_the_end_is_said() {
     let _s = mf::Session::start().unwrap();
-    let (file, to) = (temp("short"), temp("after"));
-    exact_pictures(&file, 320, 240, PLAIN, &[HD; 30]);
-    assert_eq!(vidtools::trim(&file, &to, 60., 0.).unwrap_err(), crate::movie::ENDS_BEFORE);
-    assert_eq!(convert::after_the_end(&file, &to), crate::movie::ENDS_BEFORE);
-    for format in [MP4, convert::Format::Vp9, convert::Format::Gif] {
-        let why = convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap_err();
+    let (short, to) = (temp("short"), temp("after"));
+    exact_pictures(&short, 320, 240, PLAIN, &[HD; 30]);
+    // (And one that doesn't say how long it is.)
+    let unsaid = short.with_extension("mkv");
+    mkv_with(&unsaid, &stored(&short, &[]), 0., false);
+    for (file, format) in [&short, &unsaid].into_iter().flat_map(|f| [MP4, convert::Format::Vp9, convert::Format::Gif].map(|format| (f, format))) {
+        assert_eq!(vidtools::trim(file, &to, 60., 0.).unwrap_err(), crate::movie::ENDS_BEFORE);
+        assert_eq!(convert::after_the_end(file, &to), crate::movie::ENDS_BEFORE);
+        let why = convert::convert(file, &to, &convert::Options { format, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap_err();
         assert_eq!(why, crate::movie::ENDS_BEFORE);
     }
-    [file, to].iter().for_each(|f| drop(std::fs::remove_file(f)));
+    [short, unsaid, to].iter().for_each(|f| drop(std::fs::remove_file(f)));
 }
 
 /// A damaged file gives some of its sound a time months away: nothing of what's made of it, and

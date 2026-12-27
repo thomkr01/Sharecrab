@@ -1773,9 +1773,10 @@ pub(crate) unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
     Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
 }
 
-/// The same for the video at `path`, also of an MP4 in parts that doesn't say it.
+/// The same for the video at `path`, also of one that doesn't say it.
 unsafe fn length_of(reader: &IMFSourceReader, path: &std::path::Path) -> Option<i64> {
-    reader_length(reader).filter(|l| *l > 0).or_else(|| crate::mp4meta::length(path))
+    // (A WebM or MKV from a browser says it nowhere: it's read through.)
+    reader_length(reader).filter(|l| *l > 0).or_else(|| crate::mp4meta::length(path)).or_else(|| crate::matroska::length(path).map(|l| (l * 1e7) as i64))
 }
 
 /// Whether `remux` takes a track of an MKV that is coded so.
