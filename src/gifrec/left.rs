@@ -4,9 +4,9 @@
 use super::GifRecorder;
 use crate::area::Rect;
 use std::fs::File;
-use std::io::{BufReader, ErrorKind, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The temporary file of a recording.
@@ -27,9 +27,11 @@ impl Kept {
 const BEGINS: [u8; 4] = *b"gif1";
 const DONE: [u8; 4] = *b"done";
 const PICTURE: [u8; 4] = *b"pict";
-/// Bytes at the beginning, and before each picture.
+const ENDS: [u8; 4] = *b"ends";
+/// Bytes at the beginning, before each picture, and at the end.
 pub const HEAD: usize = 16;
 const PICTURE_HEAD: usize = 32;
+const END: usize = 12;
 
 /// `round`: how round a window's corners are, as in `GifRecorder`.
 pub fn head(w: u32, h: u32, round: f32) -> [u8; HEAD] {
@@ -87,14 +89,35 @@ fn place(head: &[u8; PICTURE_HEAD], (w, h): (u32, u32)) -> Option<(Rect, usize)>
     Some((rect, packed))
 }
 
+/// To say something about the pictures that are in it.
+fn opened(kept: &Path) -> std::io::Result<File> {
+    File::options().write(true).open(kept)
+}
+
 /// Its GIF is in its place. (The pictures stay, for the exact copy.)
 pub fn say_done(kept: &Path) -> std::io::Result<()> {
-    File::options().write(true).open(kept)?.write_all(&DONE)
+    opened(kept)?.write_all(&DONE)
 }
 
 pub fn is_done(kept: &Path) -> bool {
     let mut begins = [0; 4];
     File::open(kept).and_then(|mut f| f.read_exact(&mut begins)).is_ok() && begins == DONE
+}
+
+/// When the recording was stopped (100 ns), after its last whole picture. (Nothing comes after it.)
+pub fn say_end(kept: &Kept, end: i64) -> std::io::Result<()> {
+    let mut file = opened(&kept.path)?;
+    file.set_len(kept.stored.load(Ordering::Relaxed))?;
+    file.seek(SeekFrom::End(0))?;
+    file.write_all(&[&ENDS[..], &end.to_le_bytes()].concat())
+}
+
+/// None: it broke off before it was stopped.
+fn said_end(file: &mut (impl Read + Seek)) -> Option<i64> {
+    let mut last = [0; END];
+    file.seek(SeekFrom::End(-(END as i64))).ok()?;
+    file.read_exact(&mut last).ok()?;
+    (last[..4] == ENDS).then(|| i64::from_le_bytes(last[4..].try_into().unwrap_or_default()))
 }
 
 /// Makes the GIF of a recording that broke off, from its temporary file. How many pictures there were; without any
@@ -125,6 +148,7 @@ pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String>
         (end, pictures) = (time, pictures + 1);
     }
     if pictures > 0 {
+        end = said_end(&mut file).map_or(end, |said| said.max(end));
         if let Err(e) = rec.finish(out, end, dither).and_then(|_| reads(out)) {
             let _ = std::fs::remove_file(out);
             return Err(e);
@@ -143,6 +167,24 @@ fn reads(gif: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing moved any more for some seconds before the stop, and the GIF couldn't be written then.
+    #[test]
+    fn a_still_end_is_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-still-end-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, made, left) = (dir.join("whole.gif"), dir.join("made.gif"), dir.join("left.tmp"));
+        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0).unwrap();
+        (0..3).for_each(|i| rec.push(&[60 * i as u8; 800], i * 1_000_000).unwrap());
+        assert!(rec.finish(&dir.join("gone/film.gif"), 50_000_000, true).is_err());
+        std::fs::copy(&rec.kept.path, &left).unwrap();
+        assert_eq!(finish_left(&left, &made, true), Ok(3));
+        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0).unwrap();
+        (0..3).for_each(|i| rec.push(&[60 * i as u8; 800], i * 1_000_000).unwrap());
+        rec.finish(&whole, 50_000_000, true).unwrap();
+        assert!(std::fs::read(&whole).unwrap() == std::fs::read(&made).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A temporary file that ends anywhere gives the GIF of what is whole in it, and the same one as a recording
     /// that was stopped there.

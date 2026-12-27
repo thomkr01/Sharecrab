@@ -116,7 +116,7 @@ const RULES: &[Rule] = &[
             ("fetch.rs", 1, "a part of a download, which goes on in it"),
             ("gifrec.rs", 3, "a working file, and recordings, whose half ones are removed"),
             ("gifrec/apng.rs", 1, "an animated PNG, whose half one is removed"),
-            ("gifrec/left.rs", 1, "marks a working file whose GIF is made"),
+            ("gifrec/left.rs", 1, "marks a working file: when it was stopped, and that its GIF is made"),
             ("gifrec/room.rs", 1, "ends a GIF after its last whole picture"),
             ("imgtools.rs", 1, "`make_beside` itself: under another name first"),
             ("main.rs", 3, "how long a start took, and the reports of test builds"),

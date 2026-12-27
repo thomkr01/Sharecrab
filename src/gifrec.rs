@@ -556,6 +556,8 @@ impl GifRecorder {
         }
         self.close_scene();
         self.seal()?;
+        // (For the next start, should this not come to its end. Without it, a still end would be lost.)
+        let _ = left::say_end(&self.kept, end);
         let (palettes, of_scene) = choose_palettes(&self.scenes, &self.look)?;
         self.scenes = Vec::new();
         self.bins = Vec::new();
