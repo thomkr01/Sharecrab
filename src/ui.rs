@@ -170,7 +170,8 @@ pub struct App {
     recording: bool,
     hotkey_problems: Vec<String>,
     takeover: Option<Takeover>,
-    ocr: Option<OcrView>,
+    /// The first one is shown.
+    ocr: VecDeque<OcrView>,
     clip: Option<ClipView>,
     after_view: std::collections::VecDeque<AfterView>,
     /// The captures that wait in after-capture windows of their own.

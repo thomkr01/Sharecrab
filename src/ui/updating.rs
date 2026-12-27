@@ -44,7 +44,7 @@ impl App {
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
             // What was read or typed, and waits in the window.
-            || self.ocr.is_some()
+            || !self.ocr.is_empty()
             || self.clip.is_some()
             || self.text_upload.is_some()
             || self.link_upload.is_some()

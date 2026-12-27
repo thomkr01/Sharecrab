@@ -87,7 +87,8 @@ impl App {
         if in_a_game {
             crate::native::message(if copied { "Text copied" } else { title }, &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()));
         }
-        self.ocr = Some(OcrView { title, text, copied, link: 0 });
+        // (Behind one that is still open: words can be typed in it.)
+        self.ocr.push_back(OcrView { title, text, copied, link: 0 });
         if !in_a_game {
             self.bring_to_front(cx);
         }

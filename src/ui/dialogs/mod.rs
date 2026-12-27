@@ -28,7 +28,7 @@ impl App {
     /// Whether a question or result is open over the page (going back waits for it).
     pub(super) fn dialog_open(&self) -> bool {
         self.takeover.is_some()
-            || self.ocr.is_some()
+            || !self.ocr.is_empty()
             || self.clip.is_some()
             || !self.after_view.is_empty()
             || self.after_upload.is_some()

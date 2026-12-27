@@ -179,7 +179,7 @@ impl App {
             recording: false,
             hotkey_problems: Vec::new(),
             takeover: None,
-            ocr: None,
+            ocr: Default::default(),
             clip: None,
             after_view: Default::default(),
             reviews: Vec::new(),

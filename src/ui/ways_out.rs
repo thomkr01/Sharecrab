@@ -247,3 +247,16 @@ fn a_file_that_is_gone_is_said() {
         assert_eq!(app.toasts.len(), 1);
     });
 }
+
+/// A later text waits until the one before it is closed.
+#[test]
+fn a_later_text_waits_behind_the_first() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_later_text_waits_behind_the_first").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        app.show_text("Text from your screenshot", "one".into(), false, cx);
+        app.show_text("What the picture shows", "two".into(), false, cx);
+        assert_eq!(app.ocr.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    });
+}

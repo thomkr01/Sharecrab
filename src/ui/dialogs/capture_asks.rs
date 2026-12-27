@@ -259,29 +259,29 @@ impl App {
 
     /// The text that was read, ready to copy, search or translate.
     pub(super) fn ocr_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let v = self.ocr.as_ref()?;
+        let v = self.ocr.front()?;
         let lines = v.text.lines().count().max(1);
         let words = v.text.split_whitespace().count();
         let said = format!("{lines} line{} · {words} word{}{}", if lines == 1 { "" } else { "s" }, if words == 1 { "" } else { "s" }, if v.copied { " · already copied" } else { "" });
         let typed = App::with(cx, |app, t, _, _| {
-            if let Some(v) = app.ocr.as_mut() {
+            if let Some(v) = app.ocr.front_mut() {
                 v.text = t;
                 v.copied = false;
             }
         });
         let copy = App::on(cx, |app, _, _| {
-            if let Some(text) = app.ocr.as_ref().map(|v| v.text.clone()) {
+            if let Some(text) = app.ocr.front().map(|v| v.text.clone()) {
                 let copied = app.copy(&text, "Text copied");
-                app.ocr.as_mut().into_iter().for_each(|v| v.copied = copied);
+                app.ocr.iter_mut().take(1).for_each(|v| v.copied = copied);
             }
         });
         let pick = App::with(cx, |app, k, _, _| {
-            if let Some(v) = app.ocr.as_mut() {
+            if let Some(v) = app.ocr.front_mut() {
                 v.link = k;
             }
         });
         let open = App::on(cx, |app, _, _| {
-            if let Some(v) = &app.ocr {
+            if let Some(v) = app.ocr.front() {
                 tasks::open_url(&crate::ocr::service_url(crate::ocr::SERVICE_LINKS[v.link].1, &v.text));
             }
         });
@@ -292,6 +292,6 @@ impl App {
                 .child(dropdown("ocr-link", crate::ocr::SERVICE_LINKS.map(|l| l.0), Some(v.link), pick).width(160.0))
                 .child(btn("Open").click(open)),
         );
-        Some(dialog("ocr", v.title, 520.0, App::on(cx, |app, _, _| app.ocr = None), body).into_any_element())
+        Some(dialog("ocr", v.title, 520.0, App::on(cx, |app, _, _| _ = app.ocr.pop_front()), body).into_any_element())
     }
 }
