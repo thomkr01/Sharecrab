@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+mod apng;
 mod colours;
 mod left;
 mod room;
@@ -162,6 +163,12 @@ pub fn changed_rect(px: &[u8], shown: &[u8], w: usize, h: usize) -> Option<Rect>
         }
     }
     Some(Rect { x: left as i32, y: top as i32, w: (right - left + 1) as i32, h: (bottom - top + 1) as i32 })
+}
+
+/// Before picture `i` of so many is written: tells how far it is, and an error when it is cancelled.
+fn before_picture(look: &crate::movie::Look, all: usize, i: usize) -> Result<(), String> {
+    look.saved((all + i) as i64, 2 * all as i64);
+    look.goes_on()
 }
 
 /// A pixel that is less than this opaque isn't seen in a GIF.
@@ -410,9 +417,7 @@ impl GifRecorder {
 
     /// Before picture `i` is written.
     fn goes_on(&self, i: usize) -> Result<(), String> {
-        let all = self.frames.len();
-        self.look.saved((all + i) as i64, 2 * all as i64);
-        self.look.goes_on()
+        before_picture(&self.look, self.frames.len(), i)
     }
 
     /// The GIF is in its place: the next start needs nothing of the temporary file.
@@ -541,70 +546,6 @@ impl GifRecorder {
         file.flush().map_err(e)?;
         let mut f = file.into_inner().map_err(|e| e.to_string())?;
         f.seek(SeekFrom::Start(4)).and_then(|_| f.write_all(&((size - 8) as u32).to_le_bytes())).map_err(e)?;
-        Ok(self.frames.len() as u64)
-    }
-
-    /// Write an animated PNG (APNG): every colour exact, only the changed part of each picture
-    /// stored. Instead of `finish`.
-    pub fn finish_apng(&mut self, out: &Path, end: i64) -> Result<u64, String> {
-        if self.store.is_some() {
-            self.seal()?;
-        }
-        let r = self.write_apng(out, end);
-        if r.is_err() {
-            let _ = std::fs::remove_file(out);
-        }
-        r
-    }
-
-    fn write_apng(&self, out: &Path, end: i64) -> Result<u64, String> {
-        if self.frames.is_empty() {
-            return Err("no pictures".into());
-        }
-        let e = |e: std::io::Error| e.to_string();
-        let pe = |e: png::EncodingError| e.to_string();
-        let file = BufWriter::with_capacity(1 << 20, std::fs::File::create(out).map_err(e)?);
-        let mut enc = png::Encoder::new(file, self.w as u32, self.h as u32);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Balanced);
-        enc.set_animated(self.frames.len() as u32, 0).map_err(pe)?;
-        let mut wr = enc.write_header().map_err(pe)?;
-        let mut src = std::fs::File::open(&self.kept.path).map_err(e)?;
-        let mut picture = vec![0u8; self.w * self.h * 3];
-        let ms = |t: i64| (t + 5_000) / 10_000;
-        for (i, m) in self.frames.iter().enumerate() {
-            self.goes_on(i)?;
-            let mut packed = vec![0u8; m.len as usize];
-            src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(e)?;
-            let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
-            let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
-            let (x0, y0) = (m.rect.x as usize, m.rect.y as usize);
-            let mut px = Vec::with_capacity(rw * rh * 3);
-            for y in 0..rh {
-                for x in 0..rw {
-                    let p = &mut picture[((y0 + y) * self.w + x0 + x) * 3..][..3];
-                    let d = &delta[(y * rw + x) * 3..][..3];
-                    for c in 0..3 {
-                        p[c] ^= d[c];
-                    }
-                    px.extend_from_slice(&[p[2], p[1], p[0]]);
-                }
-            }
-            let until = self.frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
-            // (A picture that stands for more than a minute has its time in tenths of a second.)
-            let long = (ms(until) - ms(m.time)).max(1);
-            let (delay, part) = if long > 65_535 { ((ms(until) + 50) / 100 - (ms(m.time) + 50) / 100, 10) } else { (long, 1000) };
-            let delay = delay.min(65_535) as u16;
-            wr.reset_frame_position().map_err(pe)?;
-            wr.set_frame_dimension(rw as u32, rh as u32).map_err(pe)?;
-            wr.set_frame_position(x0 as u32, y0 as u32).map_err(pe)?;
-            wr.set_frame_delay(delay, part).map_err(pe)?;
-            wr.set_blend_op(png::BlendOp::Source).map_err(pe)?;
-            wr.set_dispose_op(png::DisposeOp::None).map_err(pe)?;
-            wr.write_image_data(&px).map_err(pe)?;
-        }
-        wr.finish().map_err(pe)?;
         Ok(self.frames.len() as u64)
     }
 
@@ -925,7 +866,7 @@ fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn record(frames: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
@@ -963,7 +904,7 @@ mod tests {
         v
     }
 
-    fn noise(x: u32, y: u32, s: u32) -> u8 {
+    pub fn noise(x: u32, y: u32, s: u32) -> u8 {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
     }
 

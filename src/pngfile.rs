@@ -54,7 +54,23 @@ fn opaque(img: &RgbaImage) -> bool {
     img.as_raw().chunks(1 << 14).all(|some| some.chunks_exact(4).fold(255, |all, p| all & p[3]) == 255)
 }
 
-fn chunk(to: &mut Vec<u8>, name: &[u8; 4], parts: &[&[u8]]) {
+/// The mark that a PNG begins with, and its first part, the header.
+pub const FIRST_PART: usize = 8 + 25;
+
+/// The parts of a PNG that was made here: name and content.
+pub fn chunks(file: &[u8]) -> impl Iterator<Item = (&[u8; 4], &[u8])> {
+    let mut rest = file.get(8..).unwrap_or_default();
+    std::iter::from_fn(move || {
+        let (long, after) = rest.split_first_chunk::<4>()?;
+        let (name, after) = after.split_first_chunk::<4>()?;
+        let (content, after) = after.split_at_checked(u32::from_be_bytes(*long) as usize)?;
+        rest = after.get(4..)?;
+        Some((name, content))
+    })
+}
+
+/// Adds such a part, with its check sum.
+pub fn chunk(to: &mut Vec<u8>, name: &[u8; 4], parts: &[&[u8]]) {
     // (A block is far smaller than what the number can hold.)
     to.extend((parts.iter().map(|p| p.len()).sum::<usize>() as u32).to_be_bytes());
     let mut crc = flate2::Crc::new();
