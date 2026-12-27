@@ -63,8 +63,14 @@ pub fn kind(file: &Path) -> Kind {
     }
 }
 
-/// Files with their size and time, and how many folders couldn't be opened.
-type Files = (Vec<(PathBuf, u64, std::time::SystemTime)>, usize);
+/// Files with their size and time, and the folders that couldn't be opened.
+type Files = (Vec<(PathBuf, u64, std::time::SystemTime)>, Vec<PathBuf>);
+
+/// "2 files such as X".
+pub fn such_as(what: &str, all: &[PathBuf]) -> String {
+    let first = all.first().map(|p| p.display().to_string()).unwrap_or_default();
+    if all.len() == 1 { format!("the {what} {first}") } else { format!("{} {what}s, such as {first},", all.len()) }
+}
 
 /// Media files under a folder.
 pub fn media_files(dir: &Path) -> Files {
@@ -78,7 +84,7 @@ fn media_in(dir: &Path, inside: bool) -> Files {
             return;
         }
         let Ok(rd) = std::fs::read_dir(d) else {
-            out.1 += 1;
+            out.1.push(d.into());
             return;
         };
         for e in rd.flatten() {
@@ -107,7 +113,8 @@ impl Location {
             None => media_files(&self.path),
             Some(folders) => folders.iter().map(|f| media_in(f, false)).fold(Files::default(), |mut all, (files, shut)| {
                 all.0.extend(files);
-                (all.0, all.1 + shut)
+                all.1.extend(shut);
+                all
             }),
         }
     }
@@ -287,11 +294,11 @@ fn in_bases(path: &str, bases: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Move a folder's pictures and videos into another, renaming whole subfolders when the target
-/// doesn't have them yet. Records (old, new) for every media file moved; returns failures.
-fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usize {
+/// doesn't have them yet. Records (old, new) for every media file moved; returns what stayed.
+fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> Vec<PathBuf> {
     let _ = std::fs::create_dir_all(dst);
-    let mut failed = 0;
-    let Ok(rd) = std::fs::read_dir(src) else { return src.exists() as usize };
+    let mut failed = Vec::new();
+    let Ok(rd) = std::fs::read_dir(src) else { return if src.exists() { vec![src.into()] } else { failed } };
     for e in rd.flatten() {
         let p = e.path();
         let target = dst.join(e.file_name());
@@ -306,11 +313,11 @@ fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usi
                     continue;
                 }
             }
-            failed += move_tree(&p, &target, moved);
+            failed.extend(move_tree(&p, &target, moved));
         } else if is_media(&p) {
             match moved_file(&p, target) {
                 Some(to) => moved.push((p, to)),
-                None => failed += 1,
+                None => failed.push(p),
             }
         }
     }
@@ -1000,7 +1007,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         let place_of = found.locations.iter().find(|l| l.path == *loc);
         let (listed, shut) = place_of.map_or_else(|| media_files(loc), Location::media);
         let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
-        let mut failed = 0usize;
+        let mut failed: Vec<PathBuf> = Vec::new();
         let mut renamed_whole = false;
         if !moving || !crate::os::files::one_drive(loc, &dest_base) {
             let new = |p: &Path| !p.strip_prefix(loc).is_ok_and(|rel| dest_base.join(rel).exists());
@@ -1031,7 +1038,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     moved.push((src.clone(), dest_base.join(rel)));
                 }
             } else {
-                failed += move_tree(loc, &dest_base, &mut moved);
+                failed.extend(move_tree(loc, &dest_base, &mut moved));
             }
             for (src, dst) in moved {
                 if let Some((len, modified)) = info.get(&src) {
@@ -1053,7 +1060,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 };
                 match done {
                     Some(dst) => pairs.push((src.clone(), dst, *len, *modified)),
-                    None => failed += 1,
+                    None => failed.push(src.clone()),
                 }
             }
         }
@@ -1108,11 +1115,11 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         }
         done.push(line);
         // (With a folder that moves whole they go along, or `failed` has them.)
-        if shut > 0 && !(moving && whole) {
-            skipped.push(format!("{shut} folder{} in {} couldn't be opened", crate::plaintext::s_of(shut), loc.display()));
+        if !shut.is_empty() && !(moving && whole) {
+            skipped.push(format!("{} couldn't be opened", such_as("folder", &shut)));
         }
-        if failed > 0 {
-            skipped.push(format!("{failed} file{} from {} couldn't be {verb}", crate::plaintext::s_of(failed), loc.display()));
+        if !failed.is_empty() {
+            skipped.push(format!("{} couldn't be {verb}", such_as("file", &failed)));
         }
         if moving {
             if renamed_whole {
