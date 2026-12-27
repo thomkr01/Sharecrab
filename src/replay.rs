@@ -192,8 +192,10 @@ impl Shelf {
         while let Some(last) = self.parts.back() {
             let second = self.parts.iter().enumerate().skip(1).find_map(|(i, p)| Some((i, p.key?)));
             let enough = second.is_some_and(|(_, key)| last.end - key >= self.length);
-            let own = bytes(&self.parts) + self.rest();
-            if !enough && own <= self.most && (self.queued || self.used() <= self.most + (self.most / 4).min(64 << 20)) {
+            // (All that is held is never less than the parts alone. Those are only counted when it matters: there are
+            // thousands of them.)
+            let fits = || self.used() <= self.most || bytes(&self.parts) + self.rest() <= self.most && (self.queued || self.used() <= self.most + (self.most / 4).min(64 << 20));
+            if !enough && fits() {
                 break;
             }
             self.parts.drain(..second.map_or(1, |s| s.0));
