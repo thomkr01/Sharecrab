@@ -337,12 +337,38 @@ fn gif(about: &mut About, left: &Gif) -> Result<Option<SystemTime>, String> {
     Ok((pictures > 0 || to.is_file()).then_some(when))
 }
 
+/// The longest file that holds only its beginning. (4.1 KB for an MP4, less for a WebM.)
+const BEGUN: u64 = 5000;
+
+/// Whether this video that broke off has no picture, so that no start can finish it. False: it can't be read now.
+fn without_picture(film: &Path) -> bool {
+    let short = film.metadata().is_ok_and(|m| m.len() < BEGUN);
+    if film.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm")) {
+        return short && matroska::picture_times(film, f64::MAX).is_none_or(|p| p.0.is_empty());
+    }
+    // (A longer one that gives no tracks can be on a drive that fails.)
+    let empty = |tracks: Vec<mp4read::Track>| tracks.iter().all(|t| t.sound || t.samples.is_empty());
+    std::fs::File::open(film).is_ok_and(|mut file| mp4file::is_open(&mut file) && mp4read::read(&mut file).map_or(short, empty))
+}
+
+/// The same. When it holds nothing else either, it's removed.
+pub fn is_nothing(film: &Path) -> bool {
+    let nothing = without_picture(film);
+    if nothing && film.metadata().is_ok_and(|m| m.len() < BEGUN) {
+        let _ = std::fs::remove_file(film);
+    }
+    nothing
+}
+
 fn film(film: &Path) -> Result<Option<SystemTime>, String> {
     let _in_use = InUse::start(film);
     let told = film.metadata().map_err(|e| e.to_string())?;
     let when = told.modified().map_err(|e| e.to_string())?;
     if told.len() == 0 {
         std::fs::remove_file(film).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    if is_nothing(film) && !film.exists() {
         return Ok(None);
     }
     if film.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm")) {

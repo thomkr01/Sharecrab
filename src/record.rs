@@ -401,6 +401,8 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             ))),
             Ok(_) => {}
             Err(e) => {
+                // (No start can finish a video without a picture.)
+                let note = note.filter(|_| rec.gif || !unfinished::is_nothing(&rec.begun));
                 let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, match (there, rec.gif) {
                     (true, true) if note.is_some() => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
@@ -519,23 +521,15 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A video whose end failed can be mended once its drive is back: its note stays, until the person throws the video away.
-#[test]
-fn a_video_that_could_not_be_finished_keeps_its_note() {
-    let dir = std::env::temp_dir().join(format!("sharecrab-broke-{:x}", naming::random_u64()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (target, notes) = (dir.join("clip.mp4"), dir.join("notes"));
-    std::fs::write(&target, b"half a video").unwrap();
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
-    let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), ..Default::default() }).ok();
-    assert!(note.is_some());
+/// A video whose end fails.
+#[cfg(test)]
+fn broken(target: &Path, note: Option<unfinished::Note>) -> Recording {
     let mut native = crate::rec_native::NativeRec::default();
     native.encoder = Some(std::thread::spawn(|| Err("broken on purpose".into())));
-    let rec = Recording {
+    Recording {
         native,
-        target: target.clone(),
-        begun: target.clone(),
+        target: target.into(),
+        begun: target.into(),
         gif: false,
         size: (64, 64),
         exact: None,
@@ -545,10 +539,31 @@ fn a_video_that_could_not_be_finished_keeps_its_note() {
         game: false,
         window: String::new(),
         note,
-    };
-    stop(shared, rec).join().unwrap();
+    }
+}
+
+/// A video whose end failed can be mended once its drive is back: its note stays, until the person throws the video
+/// away. One without a picture can't, and goes at once.
+#[test]
+fn a_video_that_could_not_be_finished_keeps_its_note() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-broke-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (target, notes) = (dir.join("clip.mp4"), dir.join("notes"));
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
     let left = || std::fs::read_dir(&notes).unwrap().count();
-    assert_eq!(left(), 1);
+    let stopped = || {
+        let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), ..Default::default() }).ok();
+        assert!(note.is_some());
+        stop(shared.clone(), broken(&target, note)).join().unwrap();
+        left()
+    };
+    let picture = crate::mp4file::Holds::Video { coded: b"avc1", config: Vec::new(), size: (64, 64) };
+    drop(crate::mp4file::Mp4::live(std::fs::File::create(&target).unwrap(), vec![picture], crate::mp4file::PART).unwrap());
+    assert!(target.metadata().unwrap().len() > 0);
+    assert_eq!((stopped(), target.exists()), (0, false));
+    std::fs::write(&target, b"half a video").unwrap();
+    assert_eq!((stopped(), target.exists()), (1, true));
     unfinished::forget_in(&notes, &dir.join("other.mp4"));
     assert_eq!(left(), 1);
     unfinished::forget_in(&notes, &target);
