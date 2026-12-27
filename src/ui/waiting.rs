@@ -259,7 +259,10 @@ impl App {
         for (file, id) in w.files.into_iter().flat_map(|f| f.files) {
             match self.change_picture(&file, || std::fs::remove_file(&file)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => self.toast(format!("Couldn't delete {}: {e}", file.display()), true),
-                _ => _ = self.remove_items(&id.into_iter().collect(), None, cx),
+                _ => {
+                    crate::unfinished::forget(&file);
+                    self.remove_items(&id.into_iter().collect(), None, cx);
+                }
             }
         }
         self.answered(w.then, cx);

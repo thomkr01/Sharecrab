@@ -249,6 +249,20 @@ pub fn give_up_all() {
     }
 }
 
+/// The person threw the pictures of this GIF away: its note goes too. (Else another GIF with its name would be taken for it.)
+pub fn forget(kept: &Path) {
+    forget_in(&folder(), kept);
+}
+
+fn forget_in(folder: &Path, kept: &Path) {
+    for note in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let about = std::fs::read(note.path()).ok().and_then(|text| serde_json::from_slice::<About>(&text).ok());
+        if about.and_then(|about| about.gif).is_some_and(|gif| Path::new(&gif.kept) == kept) {
+            let _ = std::fs::remove_file(note.path());
+        }
+    }
+}
+
 /// Room to finish it.
 fn has_room(about: &About) -> Result<(), String> {
     let film = Path::new(&about.path);
@@ -573,6 +587,25 @@ mod tests {
         assert!(matches!(look(&breaks_off(false)).unwrap(), Found::BrokeOff(..)));
         // (But not one that was thrown away.)
         assert!(!breaks_off(true).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only the note of the pictures that were thrown away goes.
+    #[test]
+    fn a_gif_that_was_thrown_away_has_no_note() {
+        let dir = own_folder("forget");
+        let notes = dir.join("notes");
+        let note = |kept: &Path| {
+            std::fs::write(kept, b"gif1").unwrap();
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+            let note = note_in(&notes, &About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
+            note.path.clone()
+        };
+        let (one, two) = (dir.join("one.tmp"), dir.join("two.tmp"));
+        let (of_one, of_two) = (note(&one), note(&two));
+        assert!(of_one.exists() && of_two.exists());
+        forget_in(&notes, &one);
+        assert!(!of_one.exists() && of_two.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
