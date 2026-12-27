@@ -67,15 +67,30 @@ pub fn play_on(view: &View, path: &Path, start: f64, kept: &mut Option<Kept>, mu
         }
         emit(t, out)
     };
-    let mut outgrown = false;
-    if let Some(mut open) = kept.take() {
-        if play_with(&mut open.open, view, path, start, true, &mut emit)? {
-            *kept = Some(open);
-            return Ok(());
+    let (mut outgrown, mut stuck) = (false, false);
+    // (One that could be kept can be one too many by now.)
+    if let Some(mut open) = kept.take().filter(|k| !unsafe { can_get_stuck(&k.open.reader, k.open.stream) }) {
+        match play_with(&mut open.open, view, path, start, true, &mut emit) {
+            Ok(true) => {
+                *kept = Some(open);
+                return Ok(());
+            }
+            Ok(false) => outgrown = true,
+            Err(e) => {
+                stuck = open.open.reader.stuck;
+                if stuck {
+                    // (The decoder can hold its device: nobody waits for that.)
+                    let rest = open._rest.take();
+                    std::thread::spawn(move || drop(rest));
+                }
+                // (It's opened once more, on another device.)
+                if !stuck || shown.get().is_some() {
+                    return Err(e);
+                }
+            }
         }
-        outgrown = true;
     }
-    if let Some(frames) = view.card.as_ref().filter(|_| !outgrown).and_then(CardFrames::new) {
+    if let Some(frames) = view.card.as_ref().filter(|_| !outgrown && !stuck).and_then(CardFrames::new) {
         let device = frames.device.clone();
         match manager_for(&device).and_then(|gpu| Kept::begin(view, path, start, Some((device, gpu)), Some(frames), &mut emit)) {
             Ok((true, open)) => {
@@ -135,5 +150,35 @@ fn a_decoder_that_can_get_stuck_is_not_kept() {
     let file = super::jump::short_clip();
     let (done, open) = Kept::begin(&Default::default(), &file, 0., None, None, &mut |_, _| true).unwrap();
     assert!(done && open.stays(&file).is_none());
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// A kept decoder that doesn't answer at the next place is left behind, and the video is opened once more there.
+#[test]
+fn a_kept_decoder_that_never_answers_is_opened_again() {
+    use crate::{reading::*, testvideos::*};
+    let _s = Session::start().unwrap();
+    let file = temp("silent");
+    exact_pictures(&file, 320, 240, PLAIN, &[HD; 70]);
+    let (view, mut kept) = (View::default(), None);
+    let first = |start: f64, kept: &mut Option<Kept>| {
+        let mut at = None;
+        play_on(&view, &file, start, kept, |t, out| {
+            at = Some(t).filter(|_| matches!(out, Output::Picture { .. })).or(at);
+            at.is_none()
+        })
+        .unwrap();
+        at.unwrap()
+    };
+    let right = first(1., &mut None);
+    first(0., &mut kept);
+    if kept.is_some() {
+        let silent = SILENT.lock().unwrap_or_else(|e| e.into_inner());
+        DEAF.set(1);
+        assert_eq!(first(1., &mut kept), right);
+        assert!(DEAF.get() == 0 && kept.is_some());
+        drop(silent);
+        all_answer();
+    }
     std::fs::remove_file(&file).unwrap();
 }

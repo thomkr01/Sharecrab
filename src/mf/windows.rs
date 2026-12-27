@@ -603,7 +603,7 @@ unsafe fn next_sample(reader: &mut Reader, seen: i64) -> Result<Option<(u32, u32
     match reader.read(MF_SOURCE_READER_ANY_STREAM.0 as u32) {
         Ok((_, flags, ..)) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
         Ok(read) => Ok(Some(read)),
-        Err(_) if ends_at(reader, seen) => Ok(None),
+        Err(_) if !reader.stuck && ends_at(reader, seen) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -2379,6 +2379,8 @@ pub struct Stills {
     used: bool,
     /// Where a jump should have led that hasn't been read from yet.
     jumped: Option<i64>,
+    /// Where another reader goes on: from where it jumps to, and from when its pictures are new.
+    next: (i64, i64),
     /// How it was opened.
     opened: (std::path::PathBuf, Option<IMFDXGIDeviceManager>, crate::icons::Room),
     _trim: Option<Trim>,
@@ -2437,7 +2439,7 @@ impl Stills {
             }
             let (late, _) = crate::mp4meta::starts_at(path);
             let length = reader_length(&reader).unwrap_or(i64::MAX);
-            Ok(Stills { reader, stream, pictures: pictures.into(), late, length, seen: 0, used: false, jumped: None, opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
+            Ok(Stills { reader, stream, pictures: pictures.into(), late, length, seen: 0, used: false, jumped: None, next: (0, i64::MIN), opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
         }
     }
 
@@ -2451,7 +2453,8 @@ impl Stills {
         // forward after that. Only another reader helps.
         // (Looking is only worth it when much would be read for nothing, or it's past the wanted time.)
         let at = read.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.1 + self.late);
-        let missed = at.is_none_or(|at| !(-10_000..=20_000_000).contains(&(to - at)))
+        let missed = !self.reader.stuck
+            && at.is_none_or(|at| !(-10_000..=20_000_000).contains(&(to - at)))
             && unsafe { self.reader.lands(self.stream, to) }.is_ok_and(|(right, sample)| {
                 sample.is_some() && at.is_none_or(|at| if at > to { right + 20_000 < at } else { right > at + 5_000_000 })
             });
@@ -2466,7 +2469,7 @@ impl Stills {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             // (What was read before another reader took over isn't given again.)
-            let mut from = i64::MIN;
+            let (mut from, mut again) = (i64::MIN, self.reader.stuck);
             loop {
                 let (_, flags, time, sample) = match self.reader.read(self.stream) {
                     Err(_) if self.reader.outgrown.is_some() => {
@@ -2474,6 +2477,22 @@ impl Stills {
                         self.opened.1 = None;
                         self.anew(from)?;
                         continue;
+                    }
+                    Err(_) if self.reader.stuck && !again => {
+                        again = true;
+                        self.leaves_trim();
+                        // (On its own device, since the decoder still has the other one.)
+                        let (device, gpu) = gpu_manager().unzip();
+                        self.opened.1 = gpu;
+                        self._trim = device.map(Trim);
+                        let (to, new) = self.next;
+                        from = from.max(new);
+                        self.anew(to)?;
+                        continue;
+                    }
+                    Err(e) if self.reader.stuck => {
+                        self.leaves_trim();
+                        return Err(e.to_string());
                     }
                     Err(_) if ends_at(&self.reader, self.seen) => return Ok(None),
                     read => read.map_err(e)?,
@@ -2484,6 +2503,9 @@ impl Stills {
                 }
                 if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                     self.pictures = self.pictures.again(&self.reader, self.stream).map_err(e)?.into();
+                }
+                if sample.is_some() {
+                    self.next = (time, time + 1);
                 }
                 if let Some(sample) = sample.filter(|_| time >= from) {
                     return Ok(Some((Still(sample, self.pictures.clone()), time - self.late)));

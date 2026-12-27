@@ -21,11 +21,66 @@ pub struct Reader {
     /// And now and then Windows ends the video there. Nothing more is read, and another reader has to go on
     /// from this time without the card.
     pub outgrown: Option<i64>,
+    /// The H.264 streams that the graphics card decodes, with where the last jump went until they give something.
+    h264: Vec<(u32, Option<i64>)>,
+    /// Windows' decoder doesn't answer any more. Whatever else this one is asked could wait for ever, too.
+    pub stuck: bool,
     /// The parts of an MP4 in parts, once they were looked for.
     parts: std::cell::OnceCell<Option<crate::mp4meta::Parts>>,
 }
 
 const RESIZED: u32 = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32;
+
+/// How long a decoder may take for a picture after a jump. Then the file is read once more without decoding, so
+/// that a slow drive has its time, and it gets as long again, or four times what that took.
+const LONG: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The decoders that never answered and were left behind.
+static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// So many were left behind that no more may be. (Tests that leave some behind run beside others.)
+pub fn many_left() -> bool {
+    LEFT.load(std::sync::atomic::Ordering::SeqCst) >= if cfg!(test) { 100 } else { 4 }
+}
+
+/// What reading gives: the stream, its flags, the time and the sample.
+type Read = (u32, u32, i64, Option<IMFSample>);
+
+/// For another thread. (Windows' readers and samples can be used from any.)
+struct Sent<T>(T);
+unsafe impl<T> Send for Sent<T> {}
+
+impl<T> Sent<T> {
+    fn get(self) -> T {
+        self.0
+    }
+}
+
+// How many of this thread's next reads after a jump aren't answered while `SILENT` is held.
+#[cfg(test)]
+thread_local!(pub static DEAF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+#[cfg(test)]
+pub static SILENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Until those that were left behind have all answered.
+#[cfg(test)]
+pub fn all_answer() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while LEFT.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        assert!(std::time::Instant::now() < end, "a decoder that was left behind doesn't end");
+        std::thread::yield_now();
+    }
+}
+
+fn silent() -> windows::core::Error {
+    windows::core::Error::new(MF_E_INVALIDREQUEST, "Windows' decoder doesn't answer.")
+}
+
+unsafe fn sample(reader: &IMFSourceReader, stream: u32) -> Result<Read> {
+    let (mut idx, mut flags, mut time, mut sample) = (0, 0, 0, None);
+    reader.ReadSample(stream, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+    Ok((idx, flags, time, sample))
+}
 
 /// The stream that is decoded here.
 struct Own {
@@ -133,18 +188,21 @@ impl Reader {
     /// Opens the video at `path`. Not with a graphics card that doesn't take its H.264.
     pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
-        let mut vp9 = Vec::new();
+        let (mut vp9, mut h264) = (Vec::new(), Vec::new());
         if let Ok(card) = attrs.GetUnknown::<IMFDXGIDeviceManager>(&MF_SOURCE_READER_D3D_MANAGER) {
             for (i, stored) in (0..).map_while(|i| reader.GetNativeMediaType(i, 0).ok().map(|t| (i, t))) {
                 let is = |kinds: &[windows::core::GUID]| stored.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|kind| kinds.contains(&kind));
                 if is(&[MFVideoFormat_VP90]) {
                     vp9.push((i, None));
-                } else if is(&[MFVideoFormat_H264, MFVideoFormat_H264_ES]) && stored.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|size| !takes(&card, size)) {
-                    return Err(MF_E_UNSUPPORTED_D3D_TYPE.into());
+                } else if is(&[MFVideoFormat_H264, MFVideoFormat_H264_ES]) {
+                    if stored.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|size| !takes(&card, size)) {
+                        return Err(MF_E_UNSUPPORTED_D3D_TYPE.into());
+                    }
+                    h264.push((i, None));
                 }
             }
         }
-        Ok(Reader { reader, path: path.into(), own: None, begun: false, vp9, outgrown: None, parts: Default::default() })
+        Ok(Reader { reader, path: path.into(), own: None, begun: false, vp9, outgrown: None, h264, stuck: false, parts: Default::default() })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -238,6 +296,9 @@ impl Reader {
         if let Err(why) = self.go(&self.reader, from) {
             return if !self.begun && crate::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
         }
+        for (stream, jumped) in &mut self.h264 {
+            *jumped = Some(from).filter(|_| self.reader.GetStreamSelection(*stream).is_ok_and(|s| s.as_bool()));
+        }
         let Some(old) = self.own.take() else { return Ok(from) };
         let size = old.size;
         let own = Own::new(old.stream, old.head).map_err(|why| windows::core::Error::new(MF_E_INVALID_STREAM_DATA, why))?;
@@ -246,15 +307,58 @@ impl Reader {
         Ok(from)
     }
 
+    /// `sample`, but not for ever. Once in some thousand jumps Windows' decoder of H.264 waits for itself on the
+    /// graphics card. Then it's left behind, with the thread that waits for it.
+    unsafe fn sample(&mut self, stream: u32) -> Result<Read> {
+        let Some((video, to)) = self.h264.iter().find_map(|(i, to)| Some((*i, (*to)?))) else {
+            return sample(&self.reader, stream);
+        };
+        // (Without room in it: what is sent was taken, or nobody waits any more.)
+        let (tell, told) = std::sync::mpsc::sync_channel(0);
+        let (reader, long) = (Sent(self.reader.clone()), LONG);
+        #[cfg(test)]
+        let (deaf, long) = if DEAF.get() > 0 { (DEAF.replace(DEAF.get() - 1) > 0, long / 20) } else { (false, long) };
+        std::thread::spawn(move || {
+            let (reader, _session) = (reader.get(), crate::mf::Session::start());
+            #[cfg(test)]
+            if deaf {
+                drop(SILENT.lock());
+            }
+            let read = Sent(sample(&reader, stream));
+            drop(reader);
+            // (It can still answer when it was left behind.)
+            if let Err(late) = tell.send(read) {
+                drop(late);
+                LEFT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let read = told.recv_timeout(long).or_else(|_| {
+            let looking = std::time::Instant::now();
+            let _ = self.lands(video, to);
+            told.recv_timeout(long.max(looking.elapsed() * 4))
+        });
+        let Ok(read) = read else {
+            self.stuck = true;
+            LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::applog::line("A video's decoder didn't answer and was left behind.");
+            return Err(silent());
+        };
+        let read = read.get()?;
+        self.h264.iter_mut().filter(|(i, _)| *i == read.0).for_each(|(_, to)| *to = None);
+        Ok(read)
+    }
+
     /// The next sample of `stream` (it can be any): its stream, flags and time.
-    pub unsafe fn read(&mut self, stream: u32) -> Result<(u32, u32, i64, Option<IMFSample>)> {
+    pub unsafe fn read(&mut self, stream: u32) -> Result<Read> {
         self.begun = true;
+        if self.stuck {
+            return Err(silent());
+        }
         loop {
             if let Some((time, flags, sample)) = self.own.as_mut().and_then(|o| o.ready.pop_front()) {
                 return Ok((self.own.as_ref().map_or(0, |o| o.stream), flags, time, Some(sample)));
             }
-            let (mut idx, mut flags, mut time, mut sample) = (0, 0, 0, None);
-            self.reader.ReadSample(stream, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+            let (idx, flags, time, sample) = self.sample(stream)?;
             let Some(own) = self.own.as_mut().filter(|o| o.stream == idx) else {
                 if let Some((_, last)) = self.vp9.iter_mut().find(|v| v.0 == idx) {
                     // (It's also said with the first picture of any video.)

@@ -1,12 +1,14 @@
 //! Going elsewhere in a video that is open.
 
 use super::*;
+use crate::reading::many_left;
 
 /// On the processor, a jump while Windows' decoder of H.264 works can make it wait for itself for ever: one in
-/// a few thousand did. One that wasn't read from never did.
+/// a few thousand did. One that wasn't read from never did. On the graphics card it's far rarer, so there it's
+/// only waited for no longer than makes sense, see `Reader::stuck`, until too many were left behind.
 pub(super) unsafe fn can_get_stuck(reader: &Reader, stream: u32) -> bool {
     let kind = reader.GetNativeMediaType(stream, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE));
-    reader.size_here().is_none() && kind.is_ok_and(|k| [MFVideoFormat_H264, MFVideoFormat_H264_ES].contains(&k)) && !decodes_on_card(reader, stream)
+    reader.size_here().is_none() && kind.is_ok_and(|k| [MFVideoFormat_H264, MFVideoFormat_H264_ES].contains(&k)) && (many_left() || !decodes_on_card(reader, stream))
 }
 
 /// Whether the graphics card decodes. It doesn't take every video, and then Windows' decoder does it on the
@@ -21,9 +23,12 @@ impl Stills {
         let to = (time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0));
         unsafe {
             let used = std::mem::replace(&mut self.used, true);
-            self.jumped = None;
+            (self.jumped, self.next) = (None, (to, i64::MIN));
+            if self.reader.stuck {
+                return Err("Windows' decoder doesn't answer.".into());
+            }
             if used && can_get_stuck(&self.reader, self.stream) {
-                // (When it's there: the card doesn't take this video.)
+                // (When it's there: the card doesn't take this video, or it got stuck too often.)
                 self.opened.1 = None;
                 let mut new = self.another()?;
                 // (Without an index it stays at the beginning. Then this one goes on.)
@@ -47,8 +52,14 @@ impl Stills {
         Stills::with(path, gpu.as_ref(), room, Session::start()?)
     }
 
+    /// Its device can be held by a decoder that doesn't answer: nobody waits for it.
+    pub(super) fn leaves_trim(&mut self) {
+        let trim = self._trim.take();
+        std::thread::spawn(move || drop(trim));
+    }
+
     fn becomes(&mut self, new: Stills) {
-        *self = Stills { used: true, _trim: self._trim.take(), ..new };
+        *self = Stills { used: true, next: self.next, _trim: self._trim.take(), ..new };
     }
 
     /// Another reader takes over, from the key picture at or before `to`.
@@ -56,6 +67,52 @@ impl Stills {
         self.becomes(self.another()?);
         self.reader.jump(to).map(|_| ()).map_err(|e| e.to_string())
     }
+}
+
+/// A decoder that doesn't answer after a jump is left behind, and the video is opened once more: it goes on
+/// where it was. When that one doesn't answer either, it's an error. The next video isn't touched by it.
+#[test]
+fn a_decoder_that_never_answers_is_left_behind() {
+    use crate::{reading::*, testvideos::*};
+    let _s = Session::start().unwrap();
+    let file = temp("silent");
+    exact_pictures(&file, 320, 240, PLAIN, &[HD; 70]);
+    let open = || Stills::open(&file, true, &Default::default()).unwrap();
+    let mut video = open();
+    if !unsafe { decodes_on_card(&video.reader, video.stream) } {
+        drop(video);
+        return std::fs::remove_file(&file).unwrap();
+    }
+    let to = video.length / 2;
+    video.jump(to).unwrap();
+    let right = video.read().unwrap().unwrap().1;
+    // (Until this is let go: when anything waits for a decoder, this test doesn't end.)
+    let silent = SILENT.lock().unwrap_or_else(|e| e.into_inner());
+    for (deaf, comes) in [(1, true), (2, false)] {
+        let mut video = open();
+        video.jump(to).unwrap();
+        DEAF.set(deaf);
+        let read = video.read();
+        assert_eq!((DEAF.get(), read.is_ok()), (0, comes));
+        match read {
+            Ok(picture) => assert_eq!(picture.unwrap().1, right),
+            Err(_) => assert!(video.jump(0).is_err() && video.read().is_err()),
+        }
+        // (Windows says that the file is in use, if anything.)
+        let to = file.with_extension("moved");
+        drop(video);
+        let moved = std::fs::rename(&file, &to);
+        match moved {
+            Ok(()) => std::fs::rename(&to, &file).unwrap(),
+            Err(e) => assert!(crate::os::files::used(&e), "{e}"),
+        }
+    }
+    video.jump(to).unwrap();
+    assert_eq!(video.read().unwrap().unwrap().1, right);
+    drop(video);
+    drop(silent);
+    all_answer();
+    std::fs::remove_file(&file).unwrap();
 }
 
 /// Three seconds of H.264, small enough that nothing else decodes it.
