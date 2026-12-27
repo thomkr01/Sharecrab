@@ -914,6 +914,9 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                         let (file, was) = (PathBuf::from(&r.path), key(&r.path));
                         let there = file.is_file();
                         let here = in_bases(&r.path, &copy).into_iter().find(|p| p.is_file());
+                        // (An import that was cut off had moved the file, but the history didn't get its new place.)
+                        let moved = if there || here.is_some() { None } else { in_bases(&r.path, &earlier).into_iter().find(|p| p.is_file()) };
+                        let here = here.or(moved.clone());
                         let same = |p: &PathBuf| {
                             let real = if there { Some(&file) } else { here.as_ref() };
                             real.is_none_or(|f| std::fs::canonicalize(p).ok() == std::fs::canonicalize(f).ok() || same_contents(p, f))
@@ -934,6 +937,10 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                             items.len() - 1
                         });
                         known.entry(was).or_insert(at);
+                        if let Some(p) = moved.filter(|p| !items[at].exists() && known.get(&key(&p.to_string_lossy())).is_none_or(|n| *n == at)) {
+                            let from = std::mem::replace(&mut items[at].path, p.to_string_lossy().into_owned());
+                            items[at].more.entry(SHAREX_PATH).or_insert_with(|| from.into());
+                        }
                         if let Some(p) = here {
                             known.entry(key(&p.to_string_lossy())).or_insert(at);
                         }
