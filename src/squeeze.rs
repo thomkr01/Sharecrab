@@ -82,10 +82,10 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<(u64, (u64, std::
         let _only = crate::os::files::Placing::start(path);
         let same = std::fs::read(path).is_ok_and(|now| now == png);
         checked();
-        same && std::fs::rename(&tmp, path).is_ok()
+        same && crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || std::fs::rename(&tmp, path)).is_ok()
     };
     if !placed {
-        let _ = std::fs::remove_file(&tmp);
+        forget(path);
         return None;
     }
     Some((out.len() as u64, (png.len() as u64, time)))
@@ -94,7 +94,16 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<(u64, (u64, std::
 /// What was left beside a picture when Sharecrab ended while it made it smaller: it still shows what is
 /// redacted or deleted now.
 pub fn forget(path: &Path) {
-    let _ = std::fs::remove_file(path.with_extension("png.tmp"));
+    // (A virus scanner can read a new file for a moment.)
+    let _ = crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || std::fs::remove_file(path.with_extension("png.tmp")));
+}
+
+/// Whether a file is what `squeeze_file` had until then: beside its picture, with the picture's own time or broken off.
+pub fn left_behind(file: &Path) -> bool {
+    let Some(picture) = file.file_name().and_then(|n| n.to_str()?.strip_suffix(".png.tmp")).map(|name| file.with_file_name(format!("{name}.png"))) else { return false };
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let broken = || std::fs::read(file).is_ok_and(|all| all.is_empty() || all.starts_with(b"\x89PNG") && !all.ends_with(b"IEND\xae\x42\x60\x82"));
+    time(&picture).is_some_and(|at| time(file) == Some(at) || broken())
 }
 
 #[cfg(test)]

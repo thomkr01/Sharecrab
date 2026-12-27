@@ -68,6 +68,10 @@ pub fn clean_half_saved(dir: &Path) {
     let mut from = Vec::new();
     for (name, f) in files() {
         let ours = name.strip_prefix("sharecrab-").and_then(|n| n.strip_suffix(".tmp")).is_some_and(|n| u64::from_str_radix(n, 16).is_ok());
+        if !ours && name.ends_with(".png.tmp") && time(&f).is_some_and(|t| t.elapsed().is_ok_and(|e| e > day)) && crate::squeeze::left_behind(&f.path()) {
+            let _ = std::fs::remove_file(f.path());
+            continue;
+        }
         if let Some(at) = time(&f).filter(|t| ours && t.elapsed().is_ok_and(|e| e > day)) {
             from.push(at);
             let _ = std::fs::remove_file(f.path());

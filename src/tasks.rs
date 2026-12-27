@@ -1433,9 +1433,12 @@ mod tests {
         assert!(needed.exists());
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         // Half saved in a folder for captures.
-        let gone = [file("a.png", 2), file("sharecrab-1f.tmp", 2), file("sharecrab-ab12.tmp", 5)];
-        let kept = [file("b.jpg", 2), file("sharecrab-2f.tmp", 0), file("c.png", 0), file("d.png", 3), file("sharecrab-notes.tmp", 2), file("e.txt", 2)];
+        let gone = [file("a.png", 2), file("sharecrab-1f.tmp", 2), file("sharecrab-ab12.tmp", 5), file("d.png.tmp", 4)];
+        // (Beside no picture, as another program made it, and one that is being made.)
+        let kept = [file("b.jpg", 2), file("e.png.tmp", 2), file("d copy.png", 3), file("d copy.png.tmp", 4), file("c.png.tmp", 0), file("sharecrab-2f.tmp", 0), file("c.png", 0), file("d.png", 3), file("sharecrab-notes.tmp", 2), file("e.txt", 2)];
         std::fs::write(&kept[0], "a picture").unwrap();
+        std::fs::write(&kept[3], "notes").unwrap();
+        std::fs::File::options().write(true).open(&kept[3]).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 24 * 3600)).unwrap();
         clean_half_saved(&temp);
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         std::fs::remove_dir_all(&temp).unwrap();
