@@ -421,15 +421,15 @@ impl Editor {
     /// Just these shapes on a see-through background, cut to their size.
     #[cfg_attr(test, allow(dead_code))]
     fn drawing_picture(&self, shapes: &[Shape]) -> Option<RgbaImage> {
-        let (w, h) = self.base.dimensions();
         let r = shapes.iter().map(Shape::outer_bounds).reduce(|a, b| a.union(b))?.intersect(self.area());
         if !r.is_finite() || r.width() < 1.0 || r.height() < 1.0 {
             return None;
         }
-        let all = render(&RgbaImage::new(w, h), shapes);
-        let (x0, y0) = (r.min.x.floor() as u32, r.min.y.floor() as u32);
-        let (x1, y1) = ((r.max.x.ceil() as u32).min(w), (r.max.y.ceil() as u32).min(h));
-        Some(image::imageops::crop_imm(&all, x0, y0, x1 - x0, y1 - y0).to_image())
+        // (Only that part is drawn: moved by whole pixels, it looks the same.)
+        let cut = Rect::from_min_max(pos2(r.min.x.floor(), r.min.y.floor()), pos2(r.max.x.ceil(), r.max.y.ceil())).intersect(self.area());
+        let mut shapes = shapes.to_vec();
+        shapes.iter_mut().for_each(|s| s.shift(-cut.min.to_vec2()));
+        Some(render(RgbaImage::new(cut.width() as u32, cut.height() as u32), &shapes))
     }
 
     /// Put copies of shapes in, moved by `d`, and select them.
@@ -1010,11 +1010,11 @@ impl Editor {
     pub fn flatten(&self) -> RgbaImage {
         let (base, from) = self.keep(&self.base);
         if from == Vec2::ZERO {
-            return render(&base, &self.shapes);
+            return render(base.into_owned(), &self.shapes);
         }
         let mut shapes = self.shapes.clone();
         shapes.iter_mut().for_each(|s| s.shift(-from));
-        render(&base, &shapes)
+        render(base.into_owned(), &shapes)
     }
 
     /// The part to be drawn on, in whole pixels of the picture.
@@ -1067,7 +1067,7 @@ impl Editor {
 
     /// Draws the shapes in first, so nothing drawn is lost, then cuts.
     fn crop(&mut self, area: Area) {
-        let flat = render(&self.base, &self.shapes);
+        let flat = render(RgbaImage::clone(&self.base), &self.shapes);
         self.new_base(Arc::new(crate::shrink::cut(&flat, area)), None);
         self.shapes.clear();
         self.drop_selection();
@@ -1801,7 +1801,7 @@ impl Editor {
         self.snapshot();
         let mut recipe = crate::photo_edit::Recipe::default();
         recipe.turn(t);
-        self.new_base(Arc::new(recipe.apply(render(&self.base, &self.shapes))), None);
+        self.new_base(Arc::new(recipe.apply(render(RgbaImage::clone(&self.base), &self.shapes))), None);
         self.shapes.clear();
         self.drop_selection();
     }
@@ -3356,6 +3356,19 @@ mod tests {
         let pic = e.drawing_picture(&[e.shapes[0].clone()]).unwrap();
         assert_eq!(pic.dimensions(), (54, 34), "the box with its line, cut to size");
         assert_eq!(pic.get_pixel(27, 17)[3], 0, "see-through inside");
+        // Each is the part of the whole drawing where it is, also at an edge and between the pixels.
+        let marks = Style { color: COLORS[0], width: 5.0, fill: false, ..STYLE };
+        let (w, h) = e.base.dimensions();
+        for shape in [e.shapes[0].clone(), Shape::new(Kind::Ellipse, pos2(31.25, 20.5), pos2(77.5, 61.75), marks), Shape::new(Kind::Arrow, pos2(-9.5, 12.0), pos2(40.25, 33.5), marks)] {
+            let r = shape.outer_bounds().intersect(e.area());
+            let (x, y) = (r.min.x.floor() as u32, r.min.y.floor() as u32);
+            let some = [shape];
+            let (got, all) = (e.drawing_picture(&some).unwrap(), render(RgbaImage::new(w, h), &some));
+            for (at_x, at_y, p) in got.enumerate_pixels() {
+                let right = all.get_pixel(x + at_x, y + at_y);
+                assert!(p.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 2), "{p:?} is not {right:?} at {at_x}, {at_y}");
+            }
+        }
     }
 
     /// Text is saved with the font and size the screen shows, and its box is where its letters are.
@@ -3451,7 +3464,7 @@ mod tests {
         }
         let drawn = |text: &str, angle: f32| {
             let pos = Pos2::new(60.0, 60.0);
-            let out = render(&RgbaImage::from_pixel(260, 200, image::Rgba([255; 4])), &[turned(words(text, pos, Color32::BLACK, 40.0), angle)]);
+            let out = render(RgbaImage::from_pixel(260, 200, image::Rgba([255; 4])), &[turned(words(text, pos, Color32::BLACK, 40.0), angle)]);
             let mut ink = Rect::NOTHING;
             for (x, y, _) in out.enumerate_pixels().filter(|p| p.2 .0[..3].iter().any(|c| *c < 128)) {
                 ink = ink.union(Rect::from_min_size(Pos2::new(x as f32, y as f32), vec2(1.0, 1.0)));
@@ -3521,7 +3534,7 @@ mod tests {
         }
         let drawn = |text: &str| {
             let pos = Pos2::new(10.0, 10.0);
-            let out = render(&RgbaImage::from_pixel(400, 100, image::Rgba([255; 4])), &[words(text, pos, Color32::BLACK, 40.0)]);
+            let out = render(RgbaImage::from_pixel(400, 100, image::Rgba([255; 4])), &[words(text, pos, Color32::BLACK, 40.0)]);
             let inked: Vec<u32> = (0..400).filter(|x| (0..100).any(|y| out.get_pixel(*x, y)[0] < 128)).collect();
             let (own, last) = (text_ink(pos, text, 40.0), inked[inked.len() - 1]);
             assert!((own.min.x - inked[0] as f32).abs() < 3.0 && (own.max.x - last as f32).abs() < 3.0, "{text}: {own:?}, drawn from {} to {last}", inked[0]);

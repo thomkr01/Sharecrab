@@ -95,7 +95,7 @@ fn all() -> Vec<(String, Shape)> {
 #[test]
 fn every_shape_is_drawn_as_before() {
     let ground = ground();
-    let sum = |s: &Shape| Sha256::digest(render(&ground, std::slice::from_ref(s)).as_raw()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
+    let sum = |s: &Shape| Sha256::digest(render(ground.clone(), std::slice::from_ref(s)).as_raw()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
     let now: Vec<(String, String)> = all().into_iter().filter(|(_, s)| cfg!(not(windows)) || s.can().size.is_none()).map(|(name, s)| (name, sum(&s))).collect();
     let known = |name: &str| SUMS.iter().find(|k| k.0 == name).map(|k| k.1);
     let other: Vec<String> = now.iter().filter(|(name, sum)| known(name) != Some(sum)).map(|(name, sum)| format!("(\"{name}\", \"{sum}\"),")).collect();

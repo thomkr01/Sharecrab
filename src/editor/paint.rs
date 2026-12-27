@@ -194,23 +194,19 @@ impl Surface for Pixmap {
     }
 }
 
-/// Draw the shapes into a copy of the picture at full resolution.
-pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
+/// Draw the shapes into the picture at full resolution.
+pub fn render(base: RgbaImage, shapes: &[Shape]) -> RgbaImage {
     let (w, h) = base.dimensions();
-    if shapes.is_empty() || w == 0 || h == 0 {
-        return base.clone();
-    }
+    let Some(size) = tiny_skia::IntSize::from_wh(w, h).filter(|_| !shapes.is_empty()) else { return base };
     // tiny-skia works in premultiplied colour.
-    let mut data = base.as_raw().clone();
+    let mut data = base.into_raw();
     cores::rows(&mut data, 4, |_, some| {
         for px in some.as_chunks_mut::<4>().0.iter_mut().filter(|px| px[3] < 255) {
             let a = px[3] as u32;
             px[..3].iter_mut().for_each(|c| *c = (*c as u32 * a / 255) as u8);
         }
     });
-    let Some(mut pm) = Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h).unwrap()) else {
-        return base.clone();
-    };
+    let mut pm = Pixmap::from_vec(data, size).expect("so many bytes make a picture of this size");
     for s in shapes {
         s.draw(&mut pm);
     }
@@ -222,7 +218,7 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
             px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
         }
     });
-    RgbaImage::from_raw(w, h, out).unwrap_or_else(|| base.clone())
+    RgbaImage::from_raw(w, h, out).expect("it has the size that it had")
 }
 
 #[cfg(test)]
@@ -236,7 +232,7 @@ mod tests {
         let half = Style { color: Color32::from_rgba_unmultiplied(200, 0, 0, 128), width: 4.0, fill: true, size: 20.0, back: false };
         let shape = Shape::new(Kind::Rect, Pos2::new(2.0, 2.0), Pos2::new(18.0, 18.0), half);
         let near = |got: image::Rgba<u8>, want: [u8; 4]| got.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
-        let on = |ground: [u8; 4]| render(&RgbaImage::from_pixel(20, 20, image::Rgba(ground)), std::slice::from_ref(&shape))[(10, 10)];
+        let on = |ground: [u8; 4]| render(RgbaImage::from_pixel(20, 20, image::Rgba(ground)), std::slice::from_ref(&shape))[(10, 10)];
         assert!(near(on([255; 4]), [227, 127, 127, 255]), "{:?}", on([255; 4]));
         assert!(near(on([0, 0, 0, 255]), [100, 0, 0, 255]), "{:?}", on([0, 0, 0, 255]));
         assert!(near(on([0; 4]), [200, 0, 0, 128]), "{:?}", on([0; 4]));
