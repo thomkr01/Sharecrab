@@ -44,7 +44,7 @@ fn one_of_two_programs_at_a_time() {
 
 /// When another copy is already running, return true; `wake`: it shows its window (only when the
 /// person started this one).
-pub fn signal_existing_instance(wake: bool) -> bool {
+pub fn signal_existing_instance(wake: bool) -> Result<bool, String> {
     unsafe {
         let name = wide(if cfg!(debug_assertions) { "Local\\SharecrabDevSingleInstance" } else { "Local\\SharecrabSingleInstance" });
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 1, name.as_ptr());
@@ -55,10 +55,10 @@ pub fn signal_existing_instance(wake: bool) -> bool {
                 AllowSetForegroundWindow(ASFW_ANY);
                 PostMessageW(h, WM_SHOW_MAIN, 0, 0);
             }
-            return true;
+            return Ok(true);
         }
         // Keep the mutex for the life of the process.
         let _ = m;
-        false
+        Ok(false)
     }
 }

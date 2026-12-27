@@ -172,7 +172,7 @@ static ONLY: Mutex<Option<instance::Running>> = Mutex::new(None);
 static HANDED_OVER: AtomicBool = AtomicBool::new(false);
 
 /// When another copy is already running, it gets this one's arguments, and this returns true.
-pub fn signal_existing_instance(_wake: bool) -> bool {
+pub fn signal_existing_instance(_wake: bool) -> Result<bool, String> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--edit") {
         if let Some(p) = args.get_mut(i + 1) {
@@ -185,12 +185,9 @@ pub fn signal_existing_instance(_wake: bool) -> bool {
     }) {
         Ok(Some(only)) => *lock(&ONLY) = Some(only),
         Ok(None) => HANDED_OVER.store(true, Ordering::SeqCst),
-        Err(e) => {
-            eprintln!("Sharecrab: {e:#}");
-            HANDED_OVER.store(true, Ordering::SeqCst);
-        }
+        Err(e) => return Err(format!("Sharecrab couldn't start: {e:#}.")),
     }
-    HANDED_OVER.load(Ordering::SeqCst)
+    Ok(HANDED_OVER.load(Ordering::SeqCst))
 }
 
 /// The running copy got the picture with the arguments (`signal_existing_instance`).
@@ -698,10 +695,10 @@ pub fn in_tray_menu() -> bool {
 /// The same menu at the pointer; once more closes it.
 pub fn show_tray_menu() {
     let Some(shared) = SHARED.get().filter(|_| super::offers(Action::TrayMenu)) else { return };
-    let menu = super::menu::soon();
     if IN_TRAY_MENU.swap(true, Ordering::SeqCst) {
         return super::menu::call_off();
     }
+    let menu = super::menu::soon();
     let (mut lines, mut does) = (Vec::new(), Vec::new());
     for group in tray_menu(shared) {
         if !lines.is_empty() {
@@ -1034,10 +1031,10 @@ pub fn quick_task_menu() -> Option<Steps> {
         // (From settings that came over from another desktop.)
         return SHARED.get().map(|s| Steps::from(&s.settings()));
     }
-    let menu = super::menu::soon();
     let tasks = tasks::quick_tasks();
     let lines = tasks.iter().map(|t| t.0).chain(["", "Cancel"]).map(Into::into).collect();
     let (tell, told) = channel();
+    let menu = super::menu::soon();
     window::later(move |cx| {
         cx.spawn(async move |cx| {
             let _ = tell.send(super::menu::choose(lines, super::over::last_pointed(), menu, cx).await);

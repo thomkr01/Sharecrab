@@ -404,7 +404,8 @@ fn main() -> Ended {
             return Err(says);
         }
     }
-    if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
+    let runs = if shot.is_none() && !bench { native::signal_existing_instance(!quiet_start) } else { Ok(false) };
+    if runs.inspect_err(|says| _ = sys::last_word(says))? {
         // That copy can still be starting: the picture or the command waits for it.
         let told = || edit.as_ref().is_none_or(|p| native::edit_in_running(p)) && asked.is_none_or(native::run_in_running);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
