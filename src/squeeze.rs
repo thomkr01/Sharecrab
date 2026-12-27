@@ -74,8 +74,8 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<(u64, (u64, std::
     let png = std::fs::read(path).ok()?;
     let out = smaller(&png)?;
     let tmp = path.with_extension("png.tmp");
-    // (With the capture's own time.)
-    let made = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out).and_then(|()| f.set_modified(time)));
+    // (With the capture's own time, and on the drive before it takes the place of a good file.)
+    let made = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out).and_then(|()| f.set_modified(time)).and_then(|()| f.sync_all()));
     let placed = made.is_ok() && {
         // Edited, renamed or replaced meanwhile? Then it's left alone: what was redacted may not come
         // back. Nor can that happen between this look and the rename.
