@@ -244,8 +244,13 @@ pub fn fitting(file: &Path) -> PathBuf {
 
 /// A file with this name, or with a number after it when that is taken.
 pub fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
+    free_with(dir, base, ext, |_| Vec::new())
+}
+
+/// The same for a file that others are made with: a name is free when `beside` it all of them are.
+pub fn free_with(dir: &Path, base: &str, ext: &str, beside: impl Fn(&Path) -> Vec<PathBuf>) -> PathBuf {
     let (mut path, mut n) = (named(dir, base, "", ext), 1);
-    while path.exists() {
+    while path.exists() || beside(&path).iter().any(|p| p.exists()) {
         path = named(dir, base, &format!(" ({n})"), ext);
         n += 1;
     }
@@ -373,4 +378,15 @@ mod tests {
         // A Japanese letter has three bytes.
         assert_eq!(expand(&"あ".repeat(90), &NameInfo::default(), 0), "あ".repeat(66));
     }
+}
+
+/// A recording doesn't write over the sounds of an earlier one whose video is gone.
+#[test]
+fn a_name_is_free_with_all_that_is_made_beside_it() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-beside-{:x}", random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("clip (microphone).wav"), b"an earlier one").unwrap();
+    let wav = |p: &Path| vec![p.with_file_name(format!("{} (microphone).wav", p.file_stem().unwrap().to_string_lossy()))];
+    assert_eq!(free_with(&dir, "clip", "mp4", wav), dir.join("clip (1).mp4"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

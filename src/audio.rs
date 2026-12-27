@@ -198,7 +198,9 @@ fn heard(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Resu
 }
 
 fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
-    let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)), mixed: false };
+    let no_file = |e| crate::faults::say(format!("The recording has no file of its own for {}: {e}", source.label()));
+    let wav = wav.and_then(|p| Wav::create(&p).map_err(no_file).ok());
+    let mut t = Track { track, clock, written: 0, tx, wav, mixed: false };
     // A source that can't be opened, or stops, still gives a track of the right length: silent.
     if let Err(e) = heard(&source, &mut t, volume, &stop) {
         // (A device that isn't there, or that the person doesn't allow, is no fault. One that broke off is told already.)
@@ -598,13 +600,13 @@ struct Wav {
 }
 
 impl Wav {
-    fn create(p: &std::path::Path) -> Option<Wav> {
+    fn create(p: &std::path::Path) -> std::io::Result<Wav> {
         use std::io::Write;
-        let file = std::fs::File::create(p).ok()?;
+        let file = std::fs::File::create(p)?;
         let _keeper = crate::keeper::Keeper::of(p);
         let mut file = std::io::BufWriter::new(file);
-        file.write_all(&header(0)).ok()?;
-        Some(Wav { file, bytes: 0, said: 0, _keeper })
+        file.write_all(&header(0))?;
+        Ok(Wav { file, bytes: 0, said: 0, _keeper })
     }
 
     fn write(&mut self, samples: &[f32]) {

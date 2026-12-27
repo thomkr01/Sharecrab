@@ -149,8 +149,13 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let info = NameInfo { width: w as u32, height: h as u32, ..info };
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
     let ext = if gif { "gif" } else { crate::movie::RECORDED };
-    let target = crate::tasks::new_path(&s, &info, false, ext);
     let plan = crate::audio::AudioPlan::of(&s);
+    // Lossless pictures of a game would be gigabytes a minute.
+    let copied = s.exact_copy && !game;
+    let copy_of = |target: &Path| target.with_extension("webp");
+    let sounds_of = |target: &Path| if gif { Vec::new() } else { crate::audio::wav_paths(&plan, &target.with_extension("")) };
+    // (An earlier recording whose video is gone can have left its sounds.)
+    let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let sound: Vec<&str> = plan.sources().iter().map(|x| x.label()).collect();
     // The camera first, so the recording starts with its picture; without one it goes on.
     let camera = crate::webcam::CamPlan::of(&s).and_then(|p| {
@@ -171,9 +176,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             }
         }
     });
-    // Lossless pictures of a game would be gigabytes a minute.
-    let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
-    let sounds = if gif { Vec::new() } else { crate::audio::wav_paths(&plan, &target.with_extension("")) };
+    let (exact, sounds) = (copied.then(|| copy_of(&target)), sounds_of(&target));
     let kept = crate::gifrec::Kept::new();
     let begun = if gif { kept.path.clone() } else { target.clone() };
     let window_name = info.window();

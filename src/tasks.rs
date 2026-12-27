@@ -628,6 +628,11 @@ fn file_name(pattern: &str, info: &NameInfo) -> String {
 }
 
 pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) -> PathBuf {
+    new_path_with(s, info, window_capture, ext, |_| Vec::new())
+}
+
+/// The same for a file that others are made with: they are free too.
+pub fn new_path_with(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str, beside: impl Fn(&Path) -> Vec<PathBuf>) -> PathBuf {
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, info.at));
     let _ = std::fs::create_dir_all(&dir);
     // TaskHelpers.GetFileName: the active-window pattern is used when a window title is known.
@@ -636,7 +641,7 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
     } else {
         &s.name_pattern
     };
-    free_path(&dir, &naming::with_room(&dir, &file_name(pattern, info)), ext)
+    naming::free_with(&dir, &naming::with_room(&dir, &file_name(pattern, info)), ext, beside)
 }
 
 /// Paths for files of these sizes that belong together: only the size in the name differs, not a random part or
