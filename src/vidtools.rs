@@ -267,9 +267,8 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
     for f in frames {
         let f = f.map_err(|e| e.to_string())?;
         all += 1;
-        let (n, d) = f.delay().numer_denom_ms();
-        // (As the viewer plays it: none is over at once.)
-        let len = ((n as i64 * 10_000) / d.max(1) as i64).max(100_000);
+        // (As the viewer plays it.)
+        let len = (crate::pace::stays(&f).as_micros() * 10) as i64;
         let (from_t, to_t) = (at, at + len);
         at = to_t;
         if to_t <= start || from_t >= end {

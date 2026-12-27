@@ -110,11 +110,11 @@ fn stream_gif(path: &Path, most: u64, mut emit: impl FnMut(f64, Output) -> bool)
         let mut count = 0;
         for frame in decoder.into_frames() {
             let frame = frame.map_err(|e| e.to_string())?;
-            let (num, den) = frame.delay().numer_denom_ms();
+            let stays = crate::pace::stays(&frame);
             if !emit(pts, picture(frame.into_buffer())) {
                 return Ok(());
             }
-            pts += (num as f64 / den as f64 / 1000.).max(0.01);
+            pts += stays.as_secs_f64();
             count += 1;
         }
         if count == 0 {

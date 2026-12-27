@@ -126,6 +126,7 @@ mod namecount;
 mod naming;
 mod netmon;
 mod newer;
+mod pace;
 mod photos;
 mod picturefiles;
 mod plaintext;

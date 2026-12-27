@@ -1387,7 +1387,7 @@ pub struct Pic {
 /// Pictures for GPUI. Their pixels are blue, green, red already.
 pub fn frames_to_show(frames: Vec<image::Frame>) -> Arc<RenderImage> {
     Arc::new(RenderImage::from_frames(frames.into_iter().filter_map(|f| {
-        let (delay, pixels) = (f.delay().into(), f.into_buffer());
+        let (delay, pixels) = (crate::pace::stays(&f), f.into_buffer());
         let (w, h) = pixels.dimensions();
         gpui::ImageFrame::from_bgra(w, h, pixels.into_raw(), delay).ok()
     })))
