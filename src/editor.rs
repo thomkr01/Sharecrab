@@ -1437,9 +1437,11 @@ impl Editor {
     fn end_drag(&mut self, p: Pos2) {
         let live = self.live.take();
         self.hand = None;
+        // (Also when another tool was chosen meanwhile, or its frame would go on following the pointer.)
+        let from = self.drag_start.take();
         if self.tool == Tool::Select {
             self.end_select_drag(3.0 / self.look.view.1);
-        } else if let Some(a) = self.drag_start.take() {
+        } else if let Some(a) = from {
             let b = self.to_img(p);
             if self.tool.changes() {
                 self.raster_op(self.tool, a, b);
@@ -2330,6 +2332,16 @@ mod tests {
         e.selected = vec![0];
         e.delete_selected();
         assert!(!e.unsaved());
+    }
+
+    #[test]
+    fn a_drawing_that_is_left_leaves_no_frame() {
+        let mut e = white(400, 300);
+        e.set_tool(Tool::Rect);
+        e.begin_drag(pos2(20.0, 20.0), Modifiers::default());
+        e.set_tool(Tool::Select);
+        e.end_drag(pos2(90.0, 90.0));
+        assert!(e.drag_start.is_none());
     }
 
     /// Tests that copy drawings take turns (the copied drawings are one for the whole program).
