@@ -587,6 +587,8 @@ impl Video {
         self.paused = !self.paused;
         // After a jump the clock starts with the first picture.
         let waited = std::mem::take(&mut self.waiting);
+        // (A step that has no picture yet is over: from here on the clock counts again.)
+        (self.onward, self.passed) = (false, None);
         if self.paused {
             self.offset = self.time();
             self.started = None;
