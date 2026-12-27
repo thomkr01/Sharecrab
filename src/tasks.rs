@@ -802,23 +802,18 @@ fn clipboard_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
 fn dib24(img: &RgbaImage) -> Vec<u8> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let stride = (w * 3 + 3) & !3;
-    let mut out = Vec::with_capacity(40 + stride * h);
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(w as i32).to_le_bytes());
-    out.extend_from_slice(&(h as i32).to_le_bytes()); // positive: bottom-up (what Word expects)
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&24u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&((stride * h) as u32).to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]);
-    let src = img.as_raw();
-    let pad = stride - w * 3;
-    for y in (0..h).rev() {
-        for p in src[y * w * 4..][..w * 4].chunks_exact(4) {
-            out.extend_from_slice(&[p[2], p[1], p[0]]);
+    // (The rows end with nothing up to a multiple of four bytes.)
+    let mut out = vec![0; 40 + stride * h];
+    let (head, rows) = out.split_at_mut(40);
+    // Positive height: from the bottom up, what Word expects. One plane, 24 bits, not packed (BI_RGB).
+    let says = [40u32, w as u32, h as u32, 1 | 24 << 16, 0, (stride * h) as u32];
+    head.as_chunks_mut::<4>().0.iter_mut().zip(says).for_each(|(to, v)| *to = v.to_le_bytes());
+    crate::cores::rows(rows, stride, |first, rows| {
+        for (y, to) in rows.chunks_exact_mut(stride).enumerate() {
+            let from = &img.as_raw()[(h - 1 - first - y) * w * 4..][..w * 4];
+            to.as_chunks_mut::<3>().0.iter_mut().zip(from.as_chunks::<4>().0).for_each(|(to, p)| *to = [p[2], p[1], p[0]]);
         }
-        out.extend(std::iter::repeat_n(0u8, pad));
-    }
+    });
     out
 }
 
@@ -1590,6 +1585,8 @@ mod tests {
         let dib = dib24(&img);
         let (w, h) = (img.width() as usize, img.height() as usize);
         let stride = (w * 3 + 3) & !3;
+        let head = [40u32.to_le_bytes(), 321u32.to_le_bytes(), 123u32.to_le_bytes(), [1, 0, 24, 0], [0; 4], ((stride * h) as u32).to_le_bytes()].concat();
+        assert!(dib.starts_with(&head) && dib[head.len()..40].iter().all(|b| *b == 0));
         for y in 0..h {
             let row = &dib[40 + (h - 1 - y) * stride..][..w * 3];
             for x in 0..w {
