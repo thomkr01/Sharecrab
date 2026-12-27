@@ -275,9 +275,20 @@ fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
     cmd
 }
 
+/// What a start after the video's end says. (No ffmpeg may be started for that: there is none of this name.)
+#[cfg(test)]
+pub fn after_the_end(from: &Path, to: &Path) -> String {
+    let o = Options { format: Format::Av1, quality: 1, width: 0, start: 60., end: 0., fps: 10., sound: false, ffmpeg: Some("no-ffmpeg".into()), plain_colours: false };
+    with_ffmpeg(from, to, &o, &Default::default()).unwrap_err()
+}
+
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
     let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
+    // (Some builds of ffmpeg make an empty file of that, others never come to an end.)
+    if all > 0. && o.start >= all {
+        return Err(crate::movie::ENDS_BEFORE.into());
+    }
     let (tracks, layout) = if o.sound { (sounds_in(ff, from, look)?, Layout::of(from)) } else { (0, Layout::Together) };
     let sounds = sounds_of(tracks, layout);
     let part = if all > 0. { (if o.end > o.start { o.end.min(all) } else { all } - o.start) / all } else { 1. };

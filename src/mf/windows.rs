@@ -482,6 +482,9 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
         let mut mix = (audio.count() > tracks).then(|| crate::sound::Mixer::new(audio.count()).waiting(crate::sound::Mixer::APART));
         let mut kbps = 0;
         let length = length_of(&reader, from).unwrap_or(0);
+        if length > 0 && start >= length {
+            return Err(crate::movie::ENDS_BEFORE.to_string().into());
+        }
         let until = if end > start { end.min(length) } else { length };
         let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0);
         let mut writer = match kind {
@@ -1798,6 +1801,9 @@ fn remux_with(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64
     let e = |e: windows::core::Error| e.to_string();
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
+        if start > 0 && length_of(&reader, from).is_some_and(|length| length > 0 && start >= length) {
+            return Err(crate::movie::ENDS_BEFORE.into());
+        }
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 1).and_then(|()| attrs.as_ref().map_or(Ok(()), |a| unhurried(a))).map_err(e)?;
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, attrs.as_ref()).map_err(|e| format!("Couldn't create the file: {e}"))?;

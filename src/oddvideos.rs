@@ -308,9 +308,11 @@ fn a_start_after_the_end_is_said() {
     let _s = mf::Session::start().unwrap();
     let (file, to) = (temp("short"), temp("after"));
     exact_pictures(&file, 320, 240, PLAIN, &[HD; 30]);
-    vidtools::trim(&file, &to, 60., 0.).unwrap_err();
+    assert_eq!(vidtools::trim(&file, &to, 60., 0.).unwrap_err(), crate::movie::ENDS_BEFORE);
+    assert_eq!(convert::after_the_end(&file, &to), crate::movie::ENDS_BEFORE);
     for format in [MP4, convert::Format::Vp9, convert::Format::Gif] {
-        convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap_err();
+        let why = convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap_err();
+        assert_eq!(why, crate::movie::ENDS_BEFORE);
     }
     [file, to].iter().for_each(|f| drop(std::fs::remove_file(f)));
 }
