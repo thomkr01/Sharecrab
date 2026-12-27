@@ -591,7 +591,7 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
         }
         _ if has("--uninstall") => {
             // The installed program can't delete itself: a temp copy does the work.
-            if install::is_installed_copy() && install::uninstall_from_temp(args) {
+            if install::is_installed_copy() && sys::uninstallcopy::uninstall_from_temp(args) {
                 return Some(Ok(()));
             }
             let listed = || install::is_installed_copy() && autostart::reg::get_string(&install::Places::standard().uninstall_key, "DisplayVersion").is_some();
@@ -599,18 +599,18 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
             let done = if quiet { install::uninstall(&install::Places::standard(), false).map(drop) } else { wizard(install::Mode::Uninstall, shot) };
             // (No copy in the temp folder could be made, so this one did the work. It goes too, when it was uninstalled.)
             if was && !listed() {
-                install::remove_self_later();
+                sys::uninstallcopy::remove_self_later();
             }
             return Some(done);
         }
         _ if has("--uninstall-now") => {
             if quiet {
                 let result = install::uninstall(&install::Places::standard(), false);
-                install::remove_self_later();
+                sys::uninstallcopy::remove_self_later();
                 return Some(result.map(|_| ()).map_err(|e| e.to_string()));
             }
             let r = wizard(install::Mode::Uninstall, None);
-            install::remove_self_later();
+            sys::uninstallcopy::remove_self_later();
             return Some(r);
         }
         // A downloaded update puts its program beside the installed one, which runs on.
