@@ -787,25 +787,23 @@ pub fn import_previous() -> Vec<Item> {
             let custom = v.get("UseCustomScreenshotsPath").and_then(|b| b.as_bool()).unwrap_or(false);
             if let Some(p) = v.get("CustomScreenshotsPath").and_then(|p| p.as_str()) {
                 if custom && !p.is_empty() {
-                    root = PathBuf::from(p);
+                    root = crate::sharex_import::expand_env(p).into();
                 }
             }
         }
     }
-    let mut files = Vec::new();
-    collect(&root, 0, &mut files);
     let (mut own_id, mut clock) = (ids_beside(&[]), crate::naming::clock());
-    let mut items: Vec<Item> = files
+    let mut items: Vec<Item> = crate::sharex_import::media_files(&root)
+        .0
         .into_iter()
-        .filter_map(|(p, len, modified)| {
-            let kind = Some(Kind::of(&p)).filter(|k| *k != Kind::File)?;
+        .map(|(p, len, modified)| {
             let unix = modified
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            Some(Item {
+            Item {
                 id: own_id(unix),
-                kind,
+                kind: crate::sharex_import::kind(&p),
                 path: p.to_string_lossy().into_owned(),
                 time: clock(modified).text(),
                 unix,
@@ -817,31 +815,11 @@ pub fn import_previous() -> Vec<Item> {
                 bytes: len,
                 window: String::new(),
                 more: Default::default(),
-            })
+            }
         })
         .collect();
     items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-    items.truncate(5000);
     items
-}
-
-fn collect(dir: &std::path::Path, depth: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
-    if depth > 3 || out.len() > 20000 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let Ok(md) = e.metadata() else {
-            continue;
-        };
-        if md.is_dir() {
-            collect(&e.path(), depth + 1, out);
-        } else if md.is_file() {
-            out.push((e.path(), md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
-        }
-    }
 }
 
 /// What the person's clock showed at a time.

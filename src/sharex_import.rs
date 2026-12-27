@@ -46,7 +46,7 @@ pub struct Location {
     pub bytes: u64,
 }
 
-const MEDIA: [&str; 12] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "avif", "jxl", "mp4", "webm", "mkv", "tif"];
+const MEDIA: [&str; 17] = ["png", "apng", "jpg", "jpeg", "webp", "bmp", "gif", "avif", "jxl", "mp4", "webm", "mkv", "avi", "mov", "tif", "heic", "heif"];
 
 fn is_media(p: &Path) -> bool {
     p.extension()
@@ -55,41 +55,59 @@ fn is_media(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Media files under a folder (a few levels deep).
-fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    media_in(dir, 4)
+/// What one of ShareX's pictures or videos is, by its ending.
+pub fn kind(file: &Path) -> Kind {
+    match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "gif" => Kind::Gif,
+        "mp4" | "webm" | "mkv" | "avi" | "mov" => Kind::Video,
+        _ => Kind::Image,
+    }
 }
 
-/// Those in a folder, and in the folders inside it down to `deep`.
-fn media_in(dir: &Path, deep: u32) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    fn walk(d: &Path, deep: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
-        if out.len() > 1_000_000 {
+/// Files with their size and time, and how many folders couldn't be opened.
+type Files = (Vec<(PathBuf, u64, std::time::SystemTime)>, usize);
+
+/// Media files under a folder.
+pub fn media_files(dir: &Path) -> Files {
+    media_in(dir, true)
+}
+
+/// Those in a folder, and with `inside` also in all the folders in it. (Links are passed over.)
+fn media_in(dir: &Path, inside: bool) -> Files {
+    fn walk(d: &Path, inside: bool, out: &mut Files) {
+        if out.0.len() > 1_000_000 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(d) else { return };
+        let Ok(rd) = std::fs::read_dir(d) else {
+            out.1 += 1;
+            return;
+        };
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
             let p = e.path();
             if md.is_dir() {
-                if deep > 0 {
-                    walk(&p, deep - 1, out);
+                if inside {
+                    walk(&p, true, out);
                 }
             } else if md.is_file() && is_media(&p) {
-                out.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
+                out.0.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
     }
-    let mut out = Vec::new();
-    walk(dir, deep, &mut out);
+    let mut out = Files::default();
+    walk(dir, inside, &mut out);
     out
 }
 
 impl Location {
     /// The pictures and videos in it that can go along.
-    fn media(&self) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn media(&self) -> Files {
         match &self.only {
             None => media_files(&self.path),
-            Some(folders) => folders.iter().flat_map(|f| media_in(f, 0)).collect(),
+            Some(folders) => folders.iter().map(|f| media_in(f, false)).fold(Files::default(), |mut all, (files, shut)| {
+                all.0.extend(files);
+                (all.0, all.1 + shut)
+            }),
         }
     }
 }
@@ -179,7 +197,7 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
             // A folder that only the history names is the person's own, such as the desktop.
             let only = (why == "from history").then(|| named.iter().filter_map(|n| n.strip_prefix(&real).ok()).map(|n| path.join(n)).collect());
             let mut place = Location { path, why, only, files: 0, bytes: 0 };
-            let files = place.media();
+            let (files, _) = place.media();
             (place.files, place.bytes) = (files.len(), files.iter().map(|f| f.1).sum());
             place
         })
@@ -269,7 +287,7 @@ fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usi
         let target = dst.join(e.file_name());
         if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             if !target.exists() {
-                let inside = media_files(&p);
+                let (inside, _) = media_files(&p);
                 if std::fs::rename(&p, &target).is_ok() {
                     for (f, _, _) in inside {
                         let rel = f.strip_prefix(&p).unwrap_or(&f).to_path_buf();
@@ -466,7 +484,7 @@ pub fn find_local() -> Option<PathBuf> {
 }
 
 /// Replace %NAME% with environment values (unknown names stay as they are).
-fn expand_env(s: &str) -> String {
+pub fn expand_env(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('%') {
@@ -963,7 +981,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             target_root.join(&unique)
         };
         let place_of = found.locations.iter().find(|l| l.path == *loc);
-        let listed = place_of.map_or_else(|| media_files(loc), Location::media);
+        let (listed, shut) = place_of.map_or_else(|| media_files(loc), Location::media);
         let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut failed = 0usize;
         let mut renamed_whole = false;
@@ -1026,16 +1044,11 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 items[n].more.entry(SHAREX_PATH).or_insert_with(|| src_s.into());
             } else if ch.history {
                 let unix = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 known.insert(key(&src_s), items.len());
                 known.insert(key(&dst_s), items.len());
                 items.push(Item {
                     id: own_id(unix),
-                    kind: match ext.as_str() {
-                        "gif" => Kind::Gif,
-                        "mp4" | "webm" | "mkv" => Kind::Video,
-                        _ => Kind::Image,
-                    },
+                    kind: kind(&dst),
                     path: dst_s,
                     time: clock(modified).text(),
                     unix,
@@ -1069,6 +1082,10 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             line += &format!(" ({added} {} in the history and {} added)", were[0], were[1]);
         }
         done.push(line);
+        // (With a folder that moves whole they go along, or `failed` has them.)
+        if shut > 0 && !(moving && whole) {
+            skipped.push(format!("{shut} folder{} in {} couldn't be opened", crate::plaintext::s_of(shut), loc.display()));
+        }
         if failed > 0 {
             skipped.push(format!("{failed} file{} from {} couldn't be {verb}", crate::plaintext::s_of(failed), loc.display()));
         }

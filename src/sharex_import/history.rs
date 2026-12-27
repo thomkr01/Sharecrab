@@ -56,7 +56,7 @@ pub(super) fn read_history(file: &[u8]) -> Result<Vec<(Item, Option<String>)>, S
         let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let kind = match (kind.as_str(), ext.as_str()) {
             (_, "gif") => Kind::Gif,
-            (_, "mp4" | "webm" | "mkv") => Kind::Video,
+            (_, "mp4" | "webm" | "mkv" | "avi" | "mov") => Kind::Video,
             ("Image", _) => Kind::Image,
             _ => Kind::File,
         };
