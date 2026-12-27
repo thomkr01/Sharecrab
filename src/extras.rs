@@ -180,7 +180,7 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
         if let Some(folder) = next.take() {
             match std::fs::read_dir(&folder) {
                 Ok(list) => below.push((folder, list)),
-                Err(e) if folder != base && gone(&e) => {}
+                Err(e) if folder != base && (gone(&e) || crate::os::files::closed_link(&folder)) => {}
                 Err(e) => return why(&folder, e),
             }
         }
@@ -202,6 +202,7 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
         if is.is_dir() {
             match e.file_type().is_ok_and(|t| t.is_symlink()).then(|| leads_back(base, &p)) {
                 Some(Ok(true)) => {}
+                Some(Err(_)) if crate::os::files::closed_link(&p) => {}
                 Some(Err(e)) => return Some(Err(format!("Where {} leads to isn't known: {e}", p.display()))),
                 _ => next = Some(p),
             }

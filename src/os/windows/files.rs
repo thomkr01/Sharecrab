@@ -20,6 +20,14 @@ pub fn one_drive(a: &Path, b: &Path) -> bool {
     drive(a).is_some_and(|d| drive(b) == Some(d))
 }
 
+/// Whether it's one of the hidden links under old names that Windows keeps, such as "My Music" in Documents. Nobody may
+/// list them, and what they lead to is no part of the folder.
+pub fn closed_link(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM};
+    const OLD_NAME: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & OLD_NAME == OLD_NAME)
+}
+
 /// The drive of this path is there, or the shared folder.
 pub fn drive_there(path: &Path) -> bool {
     path.ancestors().last().is_some_and(Path::exists)

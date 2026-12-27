@@ -77,6 +77,11 @@ pub fn one_drive(a: &Path, b: &Path) -> bool {
     drive(a).is_some_and(|d| drive(b) == Some(d))
 }
 
+/// Whether it's a link that the system closes to everybody. Here there are none.
+pub fn closed_link(_path: &Path) -> bool {
+    false
+}
+
 /// The drive of this path is there. (One that isn't has no root that is missing here, as a letter is on
 /// Windows: at most its empty folder is left.)
 pub fn drive_there(path: &Path) -> bool {
