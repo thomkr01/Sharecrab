@@ -38,14 +38,48 @@ pub fn leaving() {
     LEAVING.store(true, Ordering::SeqCst);
 }
 
-/// Wait until the old one is gone, and with it its hotkeys and its name.
-pub fn wait_for_the_old(args: &[String]) {
+/// Wait until the old one is gone, and with it its hotkeys and its name. One that was asked to exit, and still finishes
+/// its work, has no window and no icon any more: it can't take over what this start is asked for. `quiet`: nobody looks.
+/// `command`: what was asked for only makes sense now. An error: it was too long for that.
+pub fn wait_for_the_old(args: &[String], quiet: bool, command: bool) -> Result<(), String> {
     if args.iter().any(|a| a == ARGUMENT) {
         let _ = AGAIN.set(Instant::now());
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
         // (Its input ends a moment before the rest of it is gone.)
         std::thread::sleep(Duration::from_millis(500));
     }
+    if command {
+        return if free_within(crate::updates::FINISHING, Duration::from_secs(8)) { Ok(()) } else { Err(format!("{} is still finishing its last work, such as an upload. Try again when that is done.", crate::APP_NAME)) };
+    }
+    if quiet || !free_within(crate::updates::FINISHING, Duration::from_secs(2)) {
+        let _says = (!quiet).then(|| crate::sys::Meanwhile::say(&format!("{0} is still finishing its last work, such as an upload. It starts by itself when that is done.", crate::APP_NAME)));
+        // (After that it hangs, and the start goes on as with any other that runs.)
+        free_within(crate::updates::FINISHING, Duration::from_secs(crate::updates::FINISHING_TAKES));
+    }
+    Ok(())
+}
+
+/// Wait until no program holds this name.
+fn free_within(name: &str, longest: Duration) -> bool {
+    let since = Instant::now();
+    while crate::updates::held(name) {
+        if since.elapsed() > longest {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+#[test]
+fn a_start_waits_for_the_one_that_still_finishes() {
+    let name = format!("SharecrabTest{:x}", crate::naming::random_u64());
+    let old = crate::os::once::Held::new(&name);
+    assert!(!free_within(&name, Duration::from_millis(50)));
+    drop(old);
+    assert!(free_within(&name, Duration::ZERO));
+    #[cfg(target_os = "linux")]
+    crate::os::once::forget(&name);
 }
 
 /// From here on every thread that breaks off is noticed (`faults::watch_over`), and Sharecrab starts again when it

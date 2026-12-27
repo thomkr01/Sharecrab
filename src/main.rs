@@ -398,7 +398,12 @@ fn main() -> Ended {
     // Started by the person: the running Sharecrab shows its window. Started for the tray, by
     // Windows or by an update: it stays out of sight (nothing may come up over a game).
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
-    rescue::wait_for_the_old(&args);
+    if shot.is_none() && !bench {
+        if let Err(says) = rescue::wait_for_the_old(&args, quiet_start && edit.is_none(), asked.is_some()) {
+            sys::last_word(&says);
+            return Err(says);
+        }
+    }
     if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
         // That copy can still be starting: the picture or the command waits for it.
         let told = || edit.as_ref().is_none_or(|p| native::edit_in_running(p)) && asked.is_none_or(native::run_in_running);

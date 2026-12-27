@@ -48,6 +48,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("sys/windows/bgremove.rs", 2, "both programs end the one that waits too long for the graphics card"),
     ("sys/windows/capture.rs", 1, "a window that is asked for its picture"),
     ("sys/windows/keyhook.rs", 1, "the keyboard hook's own thread, which writes in the log when Windows gives no hook"),
+    ("sys/windows/mod.rs", 1, "a message box while the program waits, before it has a window"),
     ("sys/windows/native.rs", 8, "the hotkeys' thread itself, and small waits"),
     ("sys/windows/opener.rs", 2, "waits for Windows to open something"),
     ("sys/windows/rulerbar.rs", 1, "the ruler bar's window"),

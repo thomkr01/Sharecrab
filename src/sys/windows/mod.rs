@@ -59,6 +59,41 @@ pub fn asked<T>(job: impl FnOnce() -> T) -> Option<T> {
     crate::faults::run(crate::faults::Code::Action, job)
 }
 
+/// A message while a program without a window waits. It goes when it is answered, or when this is dropped.
+pub struct Meanwhile {
+    thread: Option<u32>,
+    // (While this is kept, no other thread gets that number.)
+    shows: std::thread::JoinHandle<()>,
+}
+
+impl Meanwhile {
+    pub fn say(says: &str) -> Meanwhile {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_SETFOREGROUND};
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (says, name) = (wide(says), wide(crate::APP_NAME));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shows = std::thread::spawn(move || unsafe {
+            let _ = tx.send(windows_sys::Win32::System::Threading::GetCurrentThreadId());
+            MessageBoxW(std::ptr::null_mut(), says.as_ptr(), name.as_ptr(), MB_ICONINFORMATION | MB_SETFOREGROUND);
+        });
+        Meanwhile { thread: rx.recv_timeout(std::time::Duration::from_secs(1)).ok(), shows }
+    }
+}
+
+impl Drop for Meanwhile {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, PostMessageW, WM_CLOSE};
+        unsafe extern "system" fn close(window: HWND, _: LPARAM) -> i32 {
+            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            1
+        }
+        if let Some(thread) = self.thread.filter(|_| !self.shows.is_finished()) {
+            unsafe { EnumThreadWindows(thread, Some(close), 0) };
+        }
+    }
+}
+
 /// Said by a program that is about to end, until it's answered. Whether it was read.
 pub fn last_word(says: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};

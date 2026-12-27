@@ -195,6 +195,17 @@ pub fn start() {
     }
 }
 
+/// A message while a program without a window waits. It goes when this is dropped.
+pub struct Meanwhile {
+    _offer: Option<sharecrab_linux::notices::Offer>,
+}
+
+impl Meanwhile {
+    pub fn say(says: &str) -> Meanwhile {
+        Meanwhile { _offer: sharecrab_linux::notices::offer(crate::APP_NAME, says, &[], |_| {}).ok() }
+    }
+}
+
 /// Said by a program that is about to end. (The desktop keeps the message, or shows none.) Whether it was read.
 pub fn last_word(says: &str) -> bool {
     crate::native::failure(says);
