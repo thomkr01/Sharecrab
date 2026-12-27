@@ -404,9 +404,14 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, match (there, rec.gif) {
                     (true, true) if note.is_some() => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
+                    (_, false) if note.is_some() => "The recording couldn't be finished now. The next start of Sharecrab tries it again.",
                     (true, false) => "The recording couldn't be finished. What there is of it stays in the folder of the recordings.",
                     _ => "The recording couldn't be finished.",
                 });
+                // (Its drive can be gone for now. The next start finds out what there is to finish.)
+                if !rec.gif {
+                    note.map(unfinished::Note::stays);
+                }
                 return;
             }
         }
@@ -511,5 +516,42 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
     abort(shared, rec).join().unwrap();
     assert!(target.exists() && !begun.exists());
     assert_eq!(std::fs::read_dir(&notes).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A video whose end failed can be mended once its drive is back: its note stays, until the person throws the video away.
+#[test]
+fn a_video_that_could_not_be_finished_keeps_its_note() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-broke-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (target, notes) = (dir.join("clip.mp4"), dir.join("notes"));
+    std::fs::write(&target, b"half a video").unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), ..Default::default() }).ok();
+    assert!(note.is_some());
+    let mut native = crate::rec_native::NativeRec::default();
+    native.encoder = Some(std::thread::spawn(|| Err("broken on purpose".into())));
+    let rec = Recording {
+        native,
+        target: target.clone(),
+        begun: target.clone(),
+        gif: false,
+        size: (64, 64),
+        exact: None,
+        limit: 0,
+        full: Default::default(),
+        #[cfg(windows)]
+        game: false,
+        window: String::new(),
+        note,
+    };
+    stop(shared, rec).join().unwrap();
+    let left = || std::fs::read_dir(&notes).unwrap().count();
+    assert_eq!(left(), 1);
+    unfinished::forget_in(&notes, &dir.join("other.mp4"));
+    assert_eq!(left(), 1);
+    unfinished::forget_in(&notes, &target);
+    assert_eq!(left(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }

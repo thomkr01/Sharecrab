@@ -243,6 +243,7 @@ impl Exact {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct NativeRec {
     exact: ExactSlot,
     stop: Arc<AtomicBool>,
@@ -250,7 +251,7 @@ pub struct NativeRec {
     discard: Arc<AtomicBool>,
     pub clock: Arc<RecClock>,
     capture: Option<JoinHandle<()>>,
-    encoder: Option<JoinHandle<Result<Written, String>>>,
+    pub encoder: Option<JoinHandle<Result<Written, String>>>,
     dropped: Arc<AtomicU64>,
     #[cfg(windows)]
     unchanged: Arc<AtomicU64>,

@@ -106,7 +106,7 @@ impl Note {
     }
 
     /// It stays, for the next start.
-    fn stays(mut self) {
+    pub fn stays(mut self) {
         self.path = PathBuf::new();
     }
 }
@@ -265,15 +265,16 @@ pub fn give_up_all() {
     }
 }
 
-/// The person threw the pictures of this GIF away: its note goes too. (Else another GIF with its name would be taken for it.)
-pub fn forget(kept: &Path) {
-    forget_in(&folder(), kept);
+/// The person threw this video, or the pictures of this GIF, away: its note goes too. (Else another one with its name
+/// would be taken for it.)
+pub fn forget(thrown: &Path) {
+    forget_in(&folder(), thrown);
 }
 
-fn forget_in(folder: &Path, kept: &Path) {
+pub(crate) fn forget_in(folder: &Path, thrown: &Path) {
     for note in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let about = std::fs::read(note.path()).ok().and_then(|text| serde_json::from_slice::<About>(&text).ok());
-        if about.and_then(|about| about.gif).is_some_and(|gif| Path::new(&gif.kept) == kept) {
+        if about.is_some_and(|about| Path::new(about.gif.as_ref().map_or(&about.path, |gif| &gif.kept)) == thrown) {
             let _ = std::fs::remove_file(note.path());
         }
     }
