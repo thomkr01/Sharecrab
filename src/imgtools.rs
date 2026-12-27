@@ -615,7 +615,8 @@ pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
             let other = &got.as_raw()[(first + y) * got.width() as usize * 4..][..row];
             for (a, b) in line.as_chunks_mut::<4>().0.iter_mut().zip(other.as_chunks::<4>().0) {
                 let d = |k: usize| (a[k].abs_diff(b[k]) as u32 * 8).min(255) as u8;
-                *a = [d(0), d(1), d(2), 255];
+                // (How solid it is counts for all three.)
+                *a = [d(0).max(d(3)), d(1).max(d(3)), d(2).max(d(3)), 255];
             }
         }
     });
@@ -1394,7 +1395,7 @@ mod colour_tests {
             let right = RgbaImage::from_fn(w, h, |x, y| {
                 let (a, b) = (img.get_pixel(x, y), solid.get_pixel(x, y));
                 let d = |k: usize| ((a[k] as i32 - b[k] as i32).unsigned_abs() * 8).min(255) as u8;
-                Rgba([d(0), d(1), d(2), 255])
+                Rgba([d(0).max(d(3)), d(1).max(d(3)), d(2).max(d(3)), 255])
             });
             // (Over white, black and grey, as something of this colour and see-through is photographed.)
             let over_it = |back: u8| RgbaImage::from_fn(w, h, |x, y| { let mut on = Rgba([back, back, back, 255]); over(&mut on, img.get_pixel(x, y)); on });
