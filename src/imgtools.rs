@@ -399,7 +399,8 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
             // (Each value there is, once.)
             let table = RgbaImage::from_fn(64, 1, |x, _| Rgba(std::array::from_fn(|k| (x as usize * 4 + k) as u8)));
             let table = imageops::contrast(&table, strength);
-            each_pixel(img, |p| p.map(|v| table.as_raw()[v as usize]))
+            let toned = |v: u8| table.as_raw()[v as usize];
+            each_pixel(img, |[r, g, b, a]| [toned(r), toned(g), toned(b), a])
         }
         Effect::Blur => {
             let soft = (strength.abs() / 8.0).max(0.1);
@@ -945,7 +946,10 @@ mod tests {
             for s in [-100.0, -33.0, 0.0, 1.0, 20.0, 40.0, 63.0, 100.0f32] {
                 let what = format!("{w} x {h}, {s}");
                 assert!(effect(&img, Effect::Brightness, s) == imageops::brighten(&img, (s * 1.5) as i32), "brightness, {what}");
-                assert!(effect(&img, Effect::Contrast, s) == imageops::contrast(&img, s), "contrast, {what}");
+                // (The library changes how solid a pixel is as well.)
+                let mut contrast = imageops::contrast(&img, s);
+                contrast.pixels_mut().zip(img.pixels()).for_each(|(to, from)| to[3] = from[3]);
+                assert!(effect(&img, Effect::Contrast, s) == contrast, "contrast, {what}");
                 assert!(effect(&img, Effect::Blur, s) == imageops::fast_blur(&img, (s.abs() / 8.0).max(0.1)), "blur, {what}");
                 assert!(effect(&img, Effect::Sharpen, s) == imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
             }
