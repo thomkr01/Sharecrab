@@ -388,7 +388,6 @@ impl Filming {
         if filming.turned == Transform::Normal && !filming.upside_down {
             return memory.copy(part, into, stride);
         }
-        // A turned screen: dot by dot.
         let (width, height) = filming.size;
         let right = u32::try_from(part.x)? + part.width;
         let bottom = u32::try_from(part.y)? + part.height;
@@ -397,22 +396,11 @@ impl Filming {
             right <= across && bottom <= down,
             "the part is outside the screen"
         );
-        for (y, row) in (part.y as u32..bottom).zip(into.chunks_mut(stride)) {
-            for (x, dot) in (part.x as u32..right).zip(row.chunks_exact_mut(4)) {
-                let (x, mut y) = sent(filming.turned, (width, height), (x, y));
-                if filming.upside_down {
-                    y = height - 1 - y;
-                }
-                let place = Place {
-                    x: x as i32,
-                    y: y as i32,
-                    width: 1,
-                    height: 1,
-                };
-                memory.copy(place, dot, 4)?;
-            }
-        }
-        Ok(())
+        // Where a dot of the screen lies in the memory.
+        memory.turned(part, into, stride, |x, y| {
+            let (x, y) = sent(filming.turned, (width, height), (x, y));
+            (x, if filming.upside_down { height - 1 - y } else { y })
+        })
     }
 }
 
@@ -711,6 +699,45 @@ mod tests {
                 .map(|(x, y)| dots[(y * width + x) as usize])
                 .collect();
             assert_eq!(seen, [1, 2, 3, 4, 5, 6], "{turned:?}");
+        }
+    }
+
+    /// Each part of a turned picture is what is there dot by dot, whatever the colours look like in memory.
+    #[test]
+    fn a_turned_picture_is_read_in_blocks() {
+        let (size, turns) = ((70u32, 45u32), [
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+            Transform::Flipped,
+            Transform::Flipped90,
+            Transform::Flipped180,
+            Transform::Flipped270,
+        ]);
+        for order in [Order::BLUE_FIRST, Order::RED_FIRST, Order::RED_FIRST_10_BITS, Order::BLUE_FIRST_NARROW] {
+            let stride = size.0 as usize * order.bytes + 12;
+            let bytes: Vec<u8> = (0..stride * size.1 as usize).map(|n| (n * 7919 >> 3) as u8).collect();
+            let memory = Memory { bytes: &bytes, stride, order };
+            for turned in turns {
+                let (wide, high) = shown_size(turned, size);
+                for (x, y, width, height) in [(0, 0, wide, high), (3, 5, 33, 37), (wide - 1, high - 1, 1, 1), (2, 0, 1, high)] {
+                    let part = Place { x: x as i32, y: y as i32, width, height };
+                    let row = width as usize * 4 + 8;
+                    let mut into = vec![9; row * height as usize - 8];
+                    memory.turned(part, &mut into, row, |x, y| sent(turned, size, (x, y))).unwrap();
+                    for (n, line) in into.chunks(row).enumerate() {
+                        for (m, dot) in line[..width as usize * 4].chunks(4).enumerate() {
+                            let (x, y) = sent(turned, size, (x + m as u32, y + n as u32));
+                            let mut one = [0; 4];
+                            memory.copy(Place { x: x as i32, y: y as i32, width: 1, height: 1 }, &mut one, 4).unwrap();
+                            assert_eq!(dot, one, "{turned:?} {order:?} {m} {n}");
+                        }
+                        assert!(line[width as usize * 4..].iter().all(|b| *b == 9));
+                    }
+                    let short = into.len() - 1;
+                    assert!(memory.turned(part, &mut into[..short], row, |x, y| sent(turned, size, (x, y))).is_err());
+                }
+            }
         }
     }
 }

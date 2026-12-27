@@ -170,4 +170,50 @@ impl Memory<'_> {
         }
         Ok(())
     }
+
+    /// The same of a picture that is turned. `sent`: where a dot is in the picture that came.
+    fn turned(
+        &self,
+        part: Place,
+        into: &mut [u8],
+        stride: usize,
+        sent: impl Fn(u32, u32) -> (u32, u32),
+    ) -> Result<()> {
+        let (wide, high) = (part.width as usize, part.height as usize);
+        ensure!(wide > 0 && high > 0 && stride >= wide * 4, "a part without a size");
+        let needs = stride * (high - 1) + wide * 4;
+        let into = into.get_mut(..needs).context("too little memory")?;
+        // The first one, and how far from there the next one in the row and the one below are.
+        let bytes = self.order.bytes;
+        let at = |right: u32, down: u32| {
+            let (x, y) = sent(part.x as u32 + right, part.y as u32 + down);
+            (y as usize * self.stride + x as usize * bytes) as isize
+        };
+        let first = at(0, 0);
+        let next = if wide > 1 { at(1, 0) - first } else { 0 };
+        let below = if high > 1 { at(0, 1) - first } else { 0 };
+        // In blocks: one long column after the other would leave the processor's cache each time.
+        const BLOCK: usize = 32;
+        // (Up to full HD, one core is done before others have started.)
+        let cores = ((wide * high) >> 21).min(sharecrab_cores::MOST);
+        sharecrab_cores::rows_on(cores, into, stride, |top, some| {
+            let mut dots = [0; BLOCK * 4];
+            for (n, rows) in some.chunks_mut(stride * BLOCK).enumerate() {
+                for left in (0..wide).step_by(BLOCK) {
+                    let count = BLOCK.min(wide - left);
+                    let dots = &mut dots[..count * bytes];
+                    for (y, row) in rows.chunks_mut(stride).enumerate() {
+                        let y = top + n * BLOCK + y;
+                        let mut from = first + y as isize * below + left as isize * next;
+                        for dot in dots.chunks_exact_mut(bytes) {
+                            dot.copy_from_slice(&self.bytes[from as usize..][..bytes]);
+                            from += next;
+                        }
+                        pixels::blue_first(dots, self.order, &mut row[left * 4..][..count * 4]);
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
 }
