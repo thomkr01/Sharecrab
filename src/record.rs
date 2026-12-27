@@ -21,6 +21,8 @@ pub struct Recording {
     /// What there is of it until it's done: a GIF only has its temporary file by then, and `target` can be the name
     /// of another one meanwhile.
     begun: PathBuf,
+    /// The .wav file of each sound, when these were asked for.
+    sounds: Vec<PathBuf>,
     gif: bool,
     size: (u32, u32),
     /// Its exact copy, when one is made.
@@ -171,6 +173,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     });
     // Lossless pictures of a game would be gigabytes a minute.
     let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
+    let sounds = if gif { Vec::new() } else { crate::audio::wav_paths(&plan, &target.with_extension("")) };
     let kept = crate::gifrec::Kept::new();
     let begun = if gif { kept.path.clone() } else { target.clone() };
     let window_name = info.window();
@@ -222,6 +225,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         native,
         target,
         begun,
+        sounds,
         gif,
         size: (w as u32, h as u32),
         limit: s.record_length_secs as u64,
@@ -270,7 +274,7 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle
         let _note = rec.note;
         rec.native.discard();
         let _ = std::fs::remove_file(&rec.begun);
-        for f in crate::audio::wav_paths(&crate::audio::AudioPlan::of(&shared.settings()), &rec.begun.with_extension("")) {
+        for f in rec.sounds {
             let _ = std::fs::remove_file(f);
         }
         shared.send(Event::Status("Recording thrown away.".into()));
@@ -386,7 +390,10 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::savefile::is_full(folder)), held }));
         // Nothing that can be played: "Discard" takes away what there is.
         let failed = |why: String, then: &str| match &folder {
-            Some(folder) => shared.send(no_room(folder, then, Held::Recording { files: vec![(rec.begun.clone(), None)], rest: Box::new(|| {}) })),
+            Some(folder) => {
+                let files = [&rec.begun].into_iter().chain(&rec.sounds).chain(&rec.exact).map(|f| (f.clone(), None)).collect();
+                shared.send(no_room(folder, then, Held::Recording { files, rest: Box::new(|| {}) }));
+            }
             None => faults::report_as(Code::Record, then, why),
         };
         let mut stopped = rec.full.get().map(|why| why.to_string());
@@ -403,6 +410,10 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             Err(e) => {
                 // (No start can finish a video without a picture.)
                 let note = note.filter(|_| rec.gif || !unfinished::is_nothing(&rec.begun));
+                // (Its exact copy is there before "Discard" can take it away.)
+                if let Some(job) = exact_job.lock().ok().and_then(|mut j| j.take()).filter(|_| folder.is_some()) {
+                    let _ = job.join();
+                }
                 let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, match (there, rec.gif) {
                     (true, true) if note.is_some() => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
@@ -446,6 +457,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             }
         };
         let mut files = vec![(rec.target.clone(), Some(item.id))];
+        files.extend(rec.sounds.into_iter().map(|f| (f, None)));
         let ask = match (stopped, &folder) {
             (Some(_), Some(folder)) => Some((folder, rest)),
             (stopped, _) => {
@@ -505,6 +517,7 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
         native,
         target: target.clone(),
         begun: begun.clone(),
+        sounds: Vec::new(),
         gif: true,
         size: (64, 64),
         exact: None,
@@ -523,13 +536,14 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
 
 /// A video whose end fails.
 #[cfg(test)]
-fn broken(target: &Path, note: Option<unfinished::Note>) -> Recording {
+fn broken(target: &Path, sounds: Vec<PathBuf>, note: Option<unfinished::Note>) -> Recording {
     let mut native = crate::rec_native::NativeRec::default();
     native.encoder = Some(std::thread::spawn(|| Err("broken on purpose".into())));
     Recording {
         native,
         target: target.into(),
         begun: target.into(),
+        sounds,
         gif: false,
         size: (64, 64),
         exact: None,
@@ -555,7 +569,7 @@ fn a_video_that_could_not_be_finished_keeps_its_note() {
     let stopped = || {
         let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), ..Default::default() }).ok();
         assert!(note.is_some());
-        stop(shared.clone(), broken(&target, note)).join().unwrap();
+        stop(shared.clone(), broken(&target, Vec::new(), note)).join().unwrap();
         left()
     };
     let picture = crate::mp4file::Holds::Video { coded: b"avc1", config: Vec::new(), size: (64, 64) };
@@ -569,4 +583,23 @@ fn a_video_that_could_not_be_finished_keeps_its_note() {
     unfinished::forget_in(&notes, &target);
     assert_eq!(left(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// "Discard" after a full drive also takes the sounds that were saved as files of their own.
+#[test]
+fn discard_takes_the_sounds_of_a_recording_along() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-sounds-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("drive is full"), b"").unwrap();
+    let (target, sound) = (dir.join("clip.mp4"), dir.join("clip (microphone).wav"));
+    std::fs::write(&target, b"half a video").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    stop(shared, broken(&target, vec![sound.clone()], None)).join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let files = rx.try_iter().find_map(|e| match e {
+        Event::NotSaved(n) => match n.held { Held::Recording { files, .. } => Some(files), _ => None },
+        _ => None,
+    });
+    assert_eq!(files.unwrap(), [(target, None), (sound, None)]);
 }
