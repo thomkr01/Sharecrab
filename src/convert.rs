@@ -7,6 +7,7 @@
 
 use crate::movie::WEBM_ONLY;
 use crate::mf;
+use crate::mixfirst::Layout;
 use std::path::{Path, PathBuf};
 
 const S: f64 = 10_000_000.0;
@@ -234,9 +235,51 @@ fn even_size(width: u32) -> String {
     }
 }
 
+/// Why ffmpeg made nothing, from what it said.
+fn why_not(said: &str) -> String {
+    // (The name of what `sounds_of` asks for: ffmpeg 4.4 brought it.)
+    if said.contains("'normalize'") {
+        return "it's too old to mix the sounds of this video. Get ffmpeg 4.4 or newer, or switch Sound off.".into();
+    }
+    said.lines().last().unwrap_or("no reason given").to_string()
+}
+
+/// How many sound tracks ffmpeg finds in a video. (It opens more kinds than Sharecrab.)
+fn sounds_in(ff: &Path, from: &Path, look: &mf::Look) -> Result<usize, String> {
+    // (Without a file to make it only says what is there, and calls that an error.)
+    let (_, said) = run(hidden(std::process::Command::new(ff).args(["-hide_banner", "-i"]).arg(from)), 0, look)?;
+    Ok(said.lines().filter(|line| line.trim_start().starts_with("Stream #0:") && line.contains(": Audio: ")).count())
+}
+
+/// Which sounds ffmpeg takes of a video with several: by itself it takes one and leaves the others out. As with
+/// Sharecrab's own encoders each stays a track of its own, and a mix of them comes first when there is none.
+fn sounds_of(tracks: usize, layout: Layout) -> Vec<String> {
+    if tracks < 2 {
+        return Vec::new();
+    }
+    let mut args = ["-map", "0:V:0"].map(String::from).to_vec();
+    if layout == Layout::Together {
+        // (One that begins late has silence before it. Without a format all would get the first one's.)
+        let each: String = (0..tracks).map(|n| format!("[0:a:{n}]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[s{n}];")).collect();
+        let all: String = (0..tracks).map(|n| format!("[s{n}]")).collect();
+        args.extend(["-filter_complex".into(), format!("{each}{all}amix=inputs={tracks}:normalize=0[all]"), "-map".into(), "[all]".into()]);
+    }
+    args.extend(["-map", "0:a"].map(String::from));
+    args
+}
+
+/// With no console window.
+fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
+    cmd
+}
+
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
     let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
+    let (tracks, layout) = if o.sound { (sounds_in(ff, from, look)?, Layout::of(from)) } else { (0, Layout::Together) };
+    let sounds = sounds_of(tracks, layout);
     let part = if all > 0. { (if o.end > o.start { o.end.min(all) } else { all } - o.start) / all } else { 1. };
     mf::has_room(from, to, part, None)?;
     let (name, _, _, av1) = QUALITY[o.quality.min(3)];
@@ -257,21 +300,19 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         cmd.args(["-vf", &even_size(o.width)]);
         cmd.arg("-c:v").args(encoder).args(["-pix_fmt", "yuv420p"]);
         if o.sound {
-            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+            cmd.args(&sounds).args(["-c:a", "aac", "-b:a", "192k"]);
         } else {
             cmd.arg("-an");
         }
         cmd.arg(to);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // no console window
-        }
-        let (made, said) = run(&mut cmd, (all * part * S) as i64, look)?;
+        let (made, said) = run(hidden(&mut cmd), (all * part * S) as i64, look)?;
         if made && to.is_file() {
+            if tracks > 1 {
+                if layout == Layout::First { layout } else { Layout::Mix }.mark(to)?;
+            }
             return Ok(format!("Made with ffmpeg ({}), quality {name}.", ff.display()));
         }
-        why = said.lines().last().unwrap_or("no reason given").to_string();
+        why = why_not(&said);
         if !said.contains("Unknown encoder") {
             break;
         }
@@ -377,6 +418,35 @@ mod tests {
     fn sizes_are_even() {
         assert_eq!(even_size(0), "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0");
         assert_eq!(even_size(301), "scale='trunc(min(301,iw)/2)*2':-2:flags=lanczos");
+    }
+
+    /// What ffmpeg 4.3 says.
+    #[test]
+    fn an_old_ffmpeg_is_named() {
+        let said = "[Parsed_amix_4 @ 0x55d0] Option 'normalize' not found\n[AVFilterGraph @ 0x55d1] Error initializing filter 'amix' with args 'inputs=2:normalize=0'\nError initializing complex filters.\nOption not found\n";
+        assert!(why_not(said).contains("ffmpeg 4.4 or newer"));
+        assert_eq!((why_not("a\nb"), why_not("")), ("b".into(), "no reason given".into()));
+    }
+
+    /// Every sound of a video with several is there, and what plays first is all of them.
+    #[test]
+    fn ffmpeg_keeps_all_sounds() {
+        assert!(sounds_of(1, Layout::Together).is_empty());
+        assert_eq!(sounds_of(3, Layout::Mix), ["-map", "0:V:0", "-map", "0:a"]);
+        let ff = find_ffmpeg("").filter(|ff| std::process::Command::new(ff).arg("-encoders").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libsvtav1")));
+        let Some(ff) = ff else { return };
+        let dir = std::env::temp_dir().join(format!("sharecrab-sounds-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (two, made, again) = (dir.join("two.mkv"), dir.join("made.mp4"), dir.join("again.mp4"));
+        // A microphone with one channel first, then what the computer plays. (Neither is marked to play.)
+        let sounds = ["-f", "lavfi", "-i", "color=s=64x64:r=5:d=1", "-f", "lavfi", "-i", "sine=440:r=16000:d=1", "-f", "lavfi", "-i", "sine=880:r=48000:d=1", "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "aac", "-ac:a:1", "2", "-disposition:a", "0"];
+        assert!(std::process::Command::new(&ff).args(["-loglevel", "error"]).args(sounds).arg(&two).status().unwrap().success());
+        let o = Options { format: Format::Av1, quality: 3, width: 0, start: 0., end: 0., fps: 0., sound: true, ffmpeg: Some(ff.clone()), plain_colours: false };
+        for (from, to) in [(&two, &made), (&made, &again)] {
+            with_ffmpeg(from, to, &o, &Default::default()).unwrap();
+            assert_eq!((sounds_in(&ff, to, &Default::default()), Layout::of(to)), (Ok(3), Layout::Mix));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Slow work that still gets on is never stopped.
