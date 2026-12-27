@@ -240,11 +240,7 @@ pub(super) fn video_gif(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn video_sheet(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let (first, what, ext) = job.one()?;
-    let to = it::beside(first, what, ext);
-    out.text = crate::vidtools::sheet(first, &to, job.with.cols, job.with.rows)?;
-    out.files.push(to);
-    Ok(())
+    job.make_one(out, &Look::default(), |first, to| crate::vidtools::sheet(first, to, job.with.cols, job.with.rows))
 }
 
 pub(super) fn gif_trim(job: &Job, out: &mut Outcome) -> Result<(), String> {
