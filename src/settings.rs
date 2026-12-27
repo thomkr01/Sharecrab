@@ -1120,12 +1120,23 @@ impl Settings {
         changed
     }
 
+    /// What others need of the settings that have none at hand.
+    pub fn tell_all(&self) {
+        set_internal_viewer(self.internal_viewer);
+        crate::safecopy::keep_weeks(self.weeks_kept());
+    }
+
+    /// So many weekly copies stay. None: all.
+    fn weeks_kept(&self) -> Option<usize> {
+        self.backup_cleanup.then_some(self.backup_keep.max(1) as usize)
+    }
+
     pub fn save(&self) {
         self.save_as(&Self::path());
     }
 
     fn save_as(&self, path: &Path) {
-        set_internal_viewer(self.internal_viewer);
+        self.tell_all();
         self.write(path);
     }
 
@@ -1199,7 +1210,7 @@ impl Settings {
         // Keep the previous copy (and a weekly one) in Backup\. A damaged one
         // would take the place of the last good copy.
         if matches!(kept, Kept::Whole(..)) {
-            crate::safecopy::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
+            crate::safecopy::before_save(path, self.weeks_kept());
         }
         crate::safecopy::check(path, crate::savefile::write_whole(path, text.as_bytes()))
     }

@@ -458,7 +458,7 @@ fn main() -> Ended {
     if shot.is_none() && !bench {
         history::take_over(&sys::files::working_folder().join("Sharecrab").join("history.jsonl"), &history::path());
     }
-    settings::set_internal_viewer(settings.internal_viewer);
+    settings.tell_all();
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
     rescue::watch_over(false);
     applog::line("Sharecrab starting.");

@@ -1,8 +1,20 @@
 //! The copies in Backup: every save of the settings and the history keeps the previous good copy there,
 //! plus one copy per week (named "settings-2026-11-W48.json"); old weekly copies
-//! are kept. Clean-up keeps only the newest ones of the settings.
+//! are kept, unless the clean-up is on: then only the newest ones.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// So many weekly copies stay, as the settings say. 0: all.
+static WEEKS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn keep_weeks(most: Option<usize>) {
+    WEEKS.store(most.unwrap_or(0), Ordering::Relaxed);
+}
+
+pub fn weeks_kept() -> Option<usize> {
+    Some(WEEKS.load(Ordering::Relaxed)).filter(|n| *n > 0)
+}
 
 pub fn dir() -> PathBuf {
     crate::folders::data_dir().join("Backup")
@@ -69,7 +81,13 @@ pub fn keep(file: &Path, bytes: &[u8], keep: Option<usize>, write: fn(&Path, &[u
         let _ = write(&weekly, bytes);
     }
     if let Some(n) = keep {
-        let mut dated = dated(file).unwrap_or_default();
+        // (Only those whose whole name was made here.)
+        let own = |copy: &PathBuf| {
+            let name = copy.file_stem().unwrap_or_default().to_string_lossy();
+            let week = name.strip_prefix(&*stem).unwrap_or_default().as_bytes();
+            week.len() == 12 && week.iter().zip(b"-0000-00-W00").all(|(c, like)| if *like == b'0' { c.is_ascii_digit() } else { c == like })
+        };
+        let mut dated: Vec<_> = dated(file).unwrap_or_default().into_iter().filter(own).collect();
         while dated.len() > n.max(1) {
             let _ = std::fs::remove_file(dated.remove(0));
         }
@@ -131,6 +149,25 @@ mod tests {
         let found = super::dated(&dir.join("settings.json")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.iter().map(|p| p.file_stem().unwrap().to_str().unwrap()).eq(weeks.iter().map(|w| format!("settings-{w}"))), "{found:?}");
+    }
+
+    #[test]
+    fn a_clean_up_takes_only_old_copies_made_here() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-weeks-{:x}", crate::naming::random_u64()));
+        let backup = dir.join("Backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let own = ["history-2020-01-W01.jsonl", "history-2020-01-W02.jsonl", "history-2020-01-W03.jsonl"];
+        let others = ["history-2019-01-W01 (2).jsonl", "history-2019-WEEK.jsonl", "history-2019-01-W01.json", "settings-2019-01-W01.json", "history.jsonl"];
+        own.iter().chain(&others).for_each(|f| std::fs::write(backup.join(f), "x").unwrap());
+        let there = |f: &str| backup.join(f).exists();
+        let keep = |most| super::keep(&dir.join("history.jsonl"), b"now", most, crate::savefile::write_whole).unwrap();
+        keep(None);
+        assert!(own.iter().all(|f| there(f)));
+        // (The one of this week is made too.)
+        keep(Some(2));
+        assert_eq!(own.map(there), [false, false, true]);
+        assert!(others.iter().all(|f| there(f)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

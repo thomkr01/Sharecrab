@@ -41,7 +41,8 @@ pub(super) fn renew(p: &Path, old: &str, read: &Lines) -> std::io::Result<()> {
 /// Keeps what the history says now as the last good copy, and once a week as a dated one. What was removed isn't
 /// in it.
 pub(super) fn back_up(p: &Path, old: &str, read: &Lines) -> std::io::Result<()> {
-    let text = if read.damaged.is_empty() && !lost(p, old) {
+    let whole = read.damaged.is_empty() && !lost(p, old);
+    let text = if whole {
         tidied(read, false)
     } else {
         // (What the damage took away can still be in the copy, so that is only brought up to date.)
@@ -49,7 +50,12 @@ pub(super) fn back_up(p: &Path, old: &str, read: &Lines) -> std::io::Result<()> 
         let both = read_lines(&both);
         tidied(&Lines { damaged: Vec::new(), ..both }, false)
     };
-    crate::safecopy::keep(p, text.as_bytes(), None, crate::savefile::write_synced)
+    crate::safecopy::keep(p, text.as_bytes(), weeks(whole && !read.lines.is_empty()), crate::savefile::write_synced)
+}
+
+/// So many dated copies stay. All do as long as the history isn't whole, or is empty: they can have what it lost.
+fn weeks(whole: bool) -> Option<usize> {
+    crate::safecopy::weeks_kept().filter(|_| whole)
 }
 
 /// What was taken out of each dated copy, for Undo. (Also by the removals before the last one: something else can
