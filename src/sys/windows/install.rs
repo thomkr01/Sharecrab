@@ -585,6 +585,8 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     close_running(&exe)?;
     save_shortcuts(p)?;
     if new {
+        // (The one that ran until now can have taken it away, when a check for updates found nothing.)
+        prepare(p, from)?;
         put_in(p)?;
     }
     list(p, o.desktop)?;
@@ -825,18 +827,6 @@ pub enum Mode {
 mod tests {
     use super::*;
 
-    /// What the uninstaller waits for, by the windows' own titles.
-    #[test]
-    fn what_holds_the_uninstaller() {
-        assert!([crate::titlebar::UPDATE_TITLE, crate::titlebar::PIN_TITLE, ""].iter().all(|t| holds(t).is_none()));
-        assert_eq!(holds(&crate::titlebar::editor_title()), Some("editor"));
-        assert_eq!(holds(&crate::titlebar::after_capture_title()), Some(AFTER_CAPTURE));
-        assert_eq!(holds(&crate::viewer::title(Path::new("a.mp4"))), Some(VIEWER));
-        assert_eq!(holds("Copied to clipboard"), Some(VIEWER));
-        assert_eq!(still_running(&[]), None);
-        assert_eq!(still_running(&["editor"]).as_deref(), Some("The editor is still running"));
-        assert_eq!(still_running(&["editor", VIEWER]).as_deref(), Some("The editor and the viewer are still running"));
-    }
     #[test]
     fn a_program_goes_later_from_any_folder() {
         use std::os::windows::process::CommandExt;
@@ -849,6 +839,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// What the uninstaller waits for, by the windows' own titles.
+    #[test]
+    fn what_holds_the_uninstaller() {
+        assert!([crate::titlebar::UPDATE_TITLE, crate::titlebar::PIN_TITLE, ""].iter().all(|t| holds(t).is_none()));
+        assert_eq!(holds(&crate::titlebar::editor_title()), Some("editor"));
+        assert_eq!(holds(&crate::titlebar::after_capture_title()), Some(AFTER_CAPTURE));
+        assert_eq!(holds(&crate::viewer::title(Path::new("a.mp4"))), Some(VIEWER));
+        assert_eq!(holds("Copied to clipboard"), Some(VIEWER));
+        assert_eq!(still_running(&[]), None);
+        assert_eq!(still_running(&["editor"]).as_deref(), Some("The editor is still running"));
+        assert_eq!(still_running(&["editor", VIEWER]).as_deref(), Some("The editor and the viewer are still running"));
+    }
 
     /// A viewer could be saving a video: it isn't ended while it's open. The viewer of another copy
     /// holds nothing up, and runs on.
