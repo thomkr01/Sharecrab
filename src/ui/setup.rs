@@ -165,6 +165,7 @@ impl App {
             nav: Default::default(),
             toasts: Vec::new(),
             failure: Vec::new(),
+            failure_covered: false,
             front_later: false,
             failure_told: None,
             ticking: false,

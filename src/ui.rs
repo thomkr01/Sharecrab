@@ -150,6 +150,8 @@ pub struct App {
     toasts: Vec<Toast>,
     /// What went wrong with nobody told yet, and the last thing told as a Windows notification.
     failure: Vec<String>,
+    /// It was said in the window, but a game was in front of that.
+    failure_covered: bool,
     /// Something wants the window in front, and a fullscreen program is there.
     front_later: bool,
     failure_told: Option<(String, Instant)>,

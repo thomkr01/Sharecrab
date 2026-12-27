@@ -327,7 +327,14 @@ impl App {
     /// are off. Never over a fullscreen game: it waits until that's gone.
     pub(super) fn tell_failure(&mut self) {
         let shown = visible(self.hwnd) && !window::minimised(self.hwnd);
-        if shown || !self.shared.settings().show_notification {
+        self.failure_covered &= shown && !self.failure.is_empty();
+        if shown && !self.failure.is_empty() && crate::gamecap::fullscreen_foreground().is_some() {
+            // (The window is there, but behind the game: said again after it.)
+            self.failure_covered = true;
+        } else if shown && std::mem::take(&mut self.failure_covered) {
+            let says = std::mem::take(&mut self.failure).join("\n");
+            self.toast(says, true);
+        } else if shown || !self.shared.settings().show_notification {
             self.failure.clear();
         // (During a capture the window can be away for a moment.)
         } else if !self.failure.is_empty() && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
