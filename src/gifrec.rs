@@ -36,13 +36,15 @@ struct Bin {
     sum: [u64; 3],
     /// The colour most of the bin's pixels have, if one does (majority vote).
     cand: u32,
+    /// Which bin it is. (Here it fills a gap of the same size: a long GIF keeps many of these.)
+    place: u32,
     votes: u64,
 }
 
 /// Colours used in one stretch of the recording.
 #[derive(Clone, Default)]
 struct Scene {
-    bins: Vec<(u32, Bin)>,
+    bins: Vec<Bin>,
     /// Every colour and how often, while there aren't too many to count one by one.
     exact: Option<Vec<(u32, u64)>>,
 }
@@ -376,9 +378,9 @@ impl GifRecorder {
     }
 
     fn close_scene(&mut self) {
-        let bins: Vec<(u32, Bin)> = self.bins.iter().enumerate().filter(|(_, b)| b.n > 0).map(|(i, b)| (i as u32, *b)).collect();
-        for (i, _) in &bins {
-            self.bins[*i as usize] = Bin::default();
+        let bins: Vec<Bin> = self.bins.iter().enumerate().filter(|(_, b)| b.n > 0).map(|(i, b)| Bin { place: i as u32, ..*b }).collect();
+        for b in &bins {
+            self.bins[b.place as usize] = Bin::default();
         }
         self.coarse.fill(0);
         self.coarse_total = 0;

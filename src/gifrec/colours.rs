@@ -36,7 +36,7 @@ fn points(s: &Scene) -> Vec<Point> {
     }
     s.bins
         .iter()
-        .map(|(_, b)| {
+        .map(|b| {
             let n = b.n as f32;
             (space([b.sum[0] as f32 / n, b.sum[1] as f32 / n, b.sum[2] as f32 / n]), n.powf(COUNT_POWER))
         })
@@ -44,9 +44,9 @@ fn points(s: &Scene) -> Vec<Point> {
 }
 
 fn merge(a: &Scene, b: &Scene) -> Scene {
-    let mut map: std::collections::HashMap<u32, Bin> = a.bins.iter().copied().collect();
-    for (i, n) in &b.bins {
-        let m = map.entry(*i).or_default();
+    let mut map: std::collections::HashMap<u32, Bin> = a.bins.iter().map(|b| (b.place, *b)).collect();
+    for n in &b.bins {
+        let m = map.entry(n.place).or_insert(Bin { place: n.place, ..Default::default() });
         m.n += n.n;
         for c in 0..3 {
             m.sum[c] += n.sum[c];
@@ -66,8 +66,8 @@ fn merge(a: &Scene, b: &Scene) -> Scene {
         }
         _ => None,
     };
-    let mut bins: Vec<(u32, Bin)> = map.into_iter().collect();
-    bins.sort_unstable_by_key(|(i, _)| *i);
+    let mut bins: Vec<Bin> = map.into_values().collect();
+    bins.sort_unstable_by_key(|b| b.place);
     Scene { bins, exact }
 }
 
@@ -128,8 +128,8 @@ fn palette(s: &Scene) -> Vec<[u8; 3]> {
     }
     let pts = points(s);
     // Plain areas (a window's background, a title bar) keep their exact colour.
-    let total: u64 = s.bins.iter().map(|(_, b)| b.n).sum();
-    let mut plain: Vec<(u64, u32)> = s.bins.iter().filter(|(_, b)| b.votes * 400 > total && b.votes * 2 > b.n).map(|(_, b)| (b.votes, b.cand)).collect();
+    let total: u64 = s.bins.iter().map(|b| b.n).sum();
+    let mut plain: Vec<(u64, u32)> = s.bins.iter().filter(|b| b.votes * 400 > total && b.votes * 2 > b.n).map(|b| (b.votes, b.cand)).collect();
     plain.sort_unstable_by(|a, b| b.cmp(a));
     plain.truncate(64);
     let fixed: Vec<[f32; 3]> = plain.iter().map(|(_, c)| space(rgb(*c).map(|v| v as f32))).collect();
