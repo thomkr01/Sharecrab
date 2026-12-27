@@ -335,35 +335,107 @@ pub fn to_nv12_in(px: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
 
 /// The same for an even number of a picture's rows, into their places in its two planes.
 pub fn nv12_rows(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
+    let (px, ys, uvs) = (&px[..w * h * 4], &mut ys[..w * h], &mut uvs[..h / 2 * w]);
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2.
         return unsafe { nv12_avx2(px, w, h, ys, uvs) };
     }
-    nv12_any(px, w, h, ys, uvs)
+    nv12_any(px, w, h, ys, uvs, 0)
 }
 
-/// The same code, built for processors that do eight pixels at a time.
+/// What red, green and blue give to the brightness, to U and to V, in 16.16 fixed point. (U and V are for
+/// four pixels added up with their neighbours, eight parts in all, so theirs are divided by 8.)
+fn nv12_parts() -> [[i32; 3]; 3] {
+    let y = 219.0 / 255.0;
+    let c = 224.0 / 255.0 / 8.0;
+    [
+        [0.2126 * y, 0.7152 * y, 0.0722 * y],
+        [-0.2126 / 1.8556 * c, -0.7152 / 1.8556 * c, (1.0 - 0.0722) / 1.8556 * c],
+        [(1.0 - 0.2126) / 1.5748 * c, -0.7152 / 1.5748 * c, -0.0722 / 1.5748 * c],
+    ]
+    .map(|parts| parts.map(|v: f64| (v * 65536.0).round() as i32))
+}
+
+/// The conversion for processors that do eight pixels at a time. Brightness and colours are made in one go, because
+/// a large picture takes long to come out of the memory.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn nv12_avx2(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
-    nv12_any(px, w, h, ys, uvs)
+    use std::arch::x86_64::*;
+    let whole = w / 8 * 8;
+    // SAFETY: each of them reads or writes just the bytes of the array it gets.
+    let pixels = |from: &[u8; 32]| unsafe { _mm256_loadu_si256(from.as_ptr().cast()) };
+    let sums = |from: &[i32]| unsafe { _mm256_loadu_si256(from[..8].as_ptr().cast()) };
+    let keep = |to: &mut [i32; 8], v| unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), v) };
+    let write = |to: &mut [u8; 8], v| unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), v) };
+    // Blue and red share a number, green has its own. Green's part of the brightness is too large for one half
+    // of a number, so it is in both.
+    let two = |low: i32, high: i32| _mm256_set1_epi32(high << 16 | low & 0xFFFF);
+    let [y, u, v] = nv12_parts();
+    let (y_br, y_g) = (two(y[2], y[0]), two(y[1] / 2, y[1] - y[1] / 2));
+    let [(u_br, u_g), (v_br, v_g)] = [u, v].map(|c| (two(c[2], c[0]), two(c[1], 0)));
+    let (y_more, c_more) = (_mm256_set1_epi32((16 << 16) + 32768), _mm256_set1_epi32((128 << 16) + 32768));
+    let split = |p| (_mm256_and_si256(p, _mm256_set1_epi32(0xFF00FF)), _mm256_and_si256(_mm256_srli_epi32::<8>(p), _mm256_set1_epi32(0xFF)));
+    let add = |a, b, c| _mm256_add_epi32(_mm256_add_epi32(a, b), c);
+    let bright = |(br, g)| {
+        let y = add(_mm256_madd_epi16(br, y_br), _mm256_madd_epi16(_mm256_or_si256(g, _mm256_slli_epi32::<16>(g)), y_g), y_more);
+        let y = _mm256_srli_epi32::<16>(y);
+        let y = _mm_packs_epi32(_mm256_castsi256_si128(y), _mm256_extracti128_si256::<1>(y));
+        _mm_packus_epi16(y, y)
+    };
+    // Two rows added up, with the pixel left of the first one before them, and room after the last.
+    let (mut brs, mut gs) = (vec![0i32; whole + 2], vec![0i32; whole + 2]);
+    for ((rows, ys), uvs) in px.chunks_exact(w * 8).zip(ys.chunks_exact_mut(w * 2)).zip(uvs.chunks_exact_mut(w)) {
+        let (top, low) = rows.split_at(w * 4);
+        let (y_top, y_low) = ys.split_at_mut(w);
+        let ins = top.as_chunks().0.iter().zip(low.as_chunks().0);
+        let outs = y_top.as_chunks_mut().0.iter_mut().zip(y_low.as_chunks_mut().0);
+        let added = brs[1..].as_chunks_mut().0.iter_mut().zip(gs[1..].as_chunks_mut().0);
+        for (((top, low), (y_top, y_low)), (br, g)) in ins.zip(outs).zip(added) {
+            let (top, low) = (split(pixels(top)), split(pixels(low)));
+            write(y_top, bright(top));
+            write(y_low, bright(low));
+            keep(br, _mm256_add_epi32(top.0, low.0));
+            keep(g, _mm256_add_epi32(top.1, low.1));
+        }
+        (brs[0], gs[0]) = (brs[1], gs[1]);
+        for (n, to) in uvs[..whole].as_chunks_mut().0.iter_mut().enumerate() {
+            let of = |all: &[i32]| {
+                let all: &[i32; 10] = all[n * 8..].first_chunk().expect("there is room after the last");
+                let (left, here, right) = (sums(&all[..8]), sums(&all[1..9]), sums(&all[2..]));
+                add(left, right, _mm256_slli_epi32::<1>(here))
+            };
+            let (br, g) = (of(&brs), of(&gs));
+            let colour = |c_br, c_g| _mm256_srai_epi32::<16>(add(_mm256_madd_epi16(br, c_br), _mm256_madd_epi16(g, c_g), c_more));
+            // Only every second place counts: V comes into the ones between.
+            let both = _mm256_blend_epi32::<0xAA>(colour(u_br, u_g), _mm256_slli_epi64::<32>(colour(v_br, v_g)));
+            let both = _mm_packs_epi32(_mm256_castsi256_si128(both), _mm256_extracti128_si256::<1>(both));
+            write(to, _mm_packus_epi16(both, both));
+        }
+    }
+    // The pixels that are left at the right, and the last row of an odd number.
+    let even = h / 2 * 2;
+    if whole < w && even > 0 {
+        nv12_any(px, w, even, &mut ys[..w * even], uvs, whole);
+    }
+    if even < h {
+        nv12_any(&px[w * even * 4..], w, 1, &mut ys[w * even..], &mut [], 0);
+    }
 }
 
+/// The conversion for every processor, from column `from` on, which is an even one.
 #[inline(always)]
-fn nv12_any(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
-    // 16.16 fixed point.
-    let f = |v: f64| (v * 65536.0).round() as i32;
-    let (yr, yg, yb) = (f(0.2126 * 219.0 / 255.0), f(0.7152 * 219.0 / 255.0), f(0.0722 * 219.0 / 255.0));
-    for (y, p) in ys.iter_mut().zip(px.chunks_exact(4)) {
-        *y = ((p[2] as i32 * yr + p[1] as i32 * yg + p[0] as i32 * yb + (16 << 16) + 32768) >> 16) as u8;
+fn nv12_any(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8], from: usize) {
+    let [y, u, v] = nv12_parts();
+    for (ys, px) in ys.chunks_exact_mut(w).zip(px.chunks_exact(w * 4)) {
+        for (to, p) in ys[from..].iter_mut().zip(px[from * 4..].chunks_exact(4)) {
+            *to = ((p[2] as i32 * y[0] + p[1] as i32 * y[1] + p[0] as i32 * y[2] + (16 << 16) + 32768) >> 16) as u8;
+        }
     }
-    let c = 224.0 / 255.0 / 8.0;
-    let u = [f(-0.2126 / 1.8556 * c), f(-0.7152 / 1.8556 * c), f((1.0 - 0.0722) / 1.8556 * c)];
-    let v = [f((1.0 - 0.2126) / 1.5748 * c), f(-0.7152 / 1.5748 * c), f(-0.0722 / 1.5748 * c)];
     for (j, line) in uvs.chunks_exact_mut(w).enumerate() {
         let rows = [&px[j * 2 * w * 4..][..w * 4], &px[(j * 2 + 1).min(h - 1) * w * 4..][..w * 4]];
-        for (i, o) in line.chunks_exact_mut(2).enumerate() {
+        for (i, o) in line.chunks_exact_mut(2).enumerate().skip(from / 2) {
             let x = i * 2;
             let mut s = [0i32; 3];
             for row in rows {
@@ -715,13 +787,16 @@ mod conversion {
     #[test]
     fn video_conversion_is_the_same_on_every_processor() {
         let mut out = vec![7; 9999];
-        for (w, h) in [(2, 2), (6, 4), (70, 34), (322, 50), (2562, 1602)] {
-            let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7919 >> 5) as u8).collect();
+        let sizes = [(1, 1), (2, 2), (3, 5), (6, 4), (8, 2), (9, 3), (15, 7), (16, 5), (17, 4), (64, 6), (70, 34), (321, 51), (322, 50), (2562, 1602), (2563, 1603)];
+        // (Also where every colour is at one of its ends.)
+        for ((w, h), ends) in sizes.into_iter().flat_map(|size| [(size, false), (size, true)]) {
+            let px: Vec<u8> = (0..w * h * 4).map(|i| (i as u32).wrapping_mul(0x9E37_79B1) >> 21).map(|v| if ends { (v as u8 >> 7) * 255 } else { v as u8 }).collect();
             to_nv12_in(&px, w, h, &mut out);
-            let mut plain = vec![0; w * h * 3 / 2];
+            // (The last place of a row of colours belongs to no pixel in an odd width, and keeps what it has.)
+            let mut plain = out.clone();
             let (ys, uvs) = plain.split_at_mut(w * h);
-            nv12_any(&px, w, h, ys, uvs);
-            assert_eq!(out, plain, "{w} x {h}");
+            nv12_any(&px, w, h, ys, uvs, 0);
+            assert!(out == plain, "{w} x {h}, ends {ends}");
         }
     }
 }
