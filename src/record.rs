@@ -443,7 +443,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             (Some(_), Some(folder)) => Some((folder, rest)),
             (stopped, _) => {
                 if let Some(why) = stopped {
-                    faults::report(Code::Record, why);
+                    faults::report(Code::cut_short(&why), why);
                 }
                 rest();
                 None

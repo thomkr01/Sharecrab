@@ -14,6 +14,9 @@ pub use self::linux::*;
 
 pub mod locks;
 
+/// How the reason begins when a graphics card is gone.
+pub const CARD_STOPPED: &str = "The graphics card stopped";
+
 /// Why a file that should go is still there: what the person is told, and the cause for the log.
 pub struct Kept {
     pub says: String,

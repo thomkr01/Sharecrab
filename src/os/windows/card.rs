@@ -19,7 +19,7 @@ pub fn is_gone(card: &Card) -> bool {
 }
 
 pub fn fault(card: &Card) -> Result<(), String> {
-    unsafe { card.GetDeviceRemovedReason() }.map_err(|e| format!("The graphics card stopped: {e}"))
+    unsafe { card.GetDeviceRemovedReason() }.map_err(|e| format!("{}: {e}", crate::os::CARD_STOPPED))
 }
 
 /// The card that draws this window.

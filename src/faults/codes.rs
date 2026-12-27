@@ -57,6 +57,7 @@ codes! {
     RecordCamera "RECORD-04": "The webcam is missing in the recording", "The recording goes on without it. Check that no other program uses the webcam.";
     Replay "RECORD-05": "Replay didn't work", "Try it again. If it fails again, check the room on the drive. Switching replay off and on starts it anew, without what it has kept.";
     RecordCopy "RECORD-06": "The exact copy wasn't made", "The recording itself is saved. An exact copy can need many gigabytes: check the room on the drive.";
+    RecordCard "RECORD-07": "The graphics card stopped during the recording", "What was recorded until then is saved. You can start a new recording.";
 
     Delete "DELETE-01": "Deleting didn't work", "What wasn't deleted is still in its folder. Check that no other program uses it, and that you may change that folder.";
 
@@ -94,6 +95,11 @@ impl Code {
     pub fn unsaved(full: bool) -> Code {
         if full { Code::Full } else { Code::Folder }
     }
+
+    /// A recording ended before it was asked to.
+    pub fn cut_short(why: &str) -> Code {
+        if why.starts_with(crate::os::CARD_STOPPED) { Code::RecordCard } else { Code::Record }
+    }
 }
 
 #[cfg(test)]
@@ -120,6 +126,12 @@ mod tests {
             assert!(help.ends_with('.') && help.len() < 160, "{help}");
             assert!(!["Windows", "Linux", "error", "panic"].iter().any(|w| what.contains(w) || help.contains(w)), "{what} {help}");
         }
+    }
+
+    #[test]
+    fn a_lost_graphics_card_has_its_own_code() {
+        assert_eq!(Code::cut_short(&format!("{}: 0x887A0006", crate::os::CARD_STOPPED)), Code::RecordCard);
+        assert_eq!(Code::cut_short("the drive is almost full"), Code::Record);
     }
 
     /// The numbers of an area go up without a hole, in the table's order.
