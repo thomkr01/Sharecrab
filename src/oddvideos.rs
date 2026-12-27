@@ -90,6 +90,24 @@ fn with_a_tone(name: &str, sounds: usize) -> PathBuf {
     file
 }
 
+/// The editor has a row only for a sound track that can be read: the numbers of the others would be wrong.
+#[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
+fn a_sound_track_of_an_unknown_kind_has_no_row() {
+    let _s = mf::Session::start().unwrap();
+    let file = with_a_tone("odd", 2);
+    let mut tracks = stored(&file, &[]);
+    let (plain, odd) = (file.with_extension("mkv"), file.with_extension("odd.mkv"));
+    mkv(&plain, &tracks);
+    let head = tracks.iter_mut().rev().find_map(|t| Some((t.head.windows(5).position(|w| w == b"A_AAC")?, &mut t.head)));
+    let (at, head) = head.unwrap();
+    head[at..at + 5].copy_from_slice(b"A_AC3");
+    mkv(&odd, &tracks);
+    let rows = |file: &Path| mf::facts(file).unwrap().1;
+    assert!(rows(&plain) > 1 && rows(&odd) == rows(&plain) - 1);
+    [file, plain, odd].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
 /// A second without sound in the middle: what comes after it stays with its pictures.
 #[test]
 #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]

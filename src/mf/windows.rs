@@ -1751,19 +1751,18 @@ pub fn facts(path: &std::path::Path) -> Option<(f64, usize, f64)> {
     let _s = Session::start().ok()?;
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
-        let length = length_of(&reader, path).map(|l| l as f64 / 1e7).or_else(|| crate::matroska::length(path))?;
-        let (mut stream, mut sounds, mut rate) = (0, 0, 0u64);
+        let length = length_of(&reader, path).map(|l| l as f64 / 1e7)?;
+        let (mut stream, mut rate) = (0, 0u64);
         while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
             let major = kind.GetGUID(&MF_MT_MAJOR_TYPE).ok();
-            if major == Some(MFMediaType_Audio) {
-                sounds += 1;
-            } else if major == Some(MFMediaType_Video) && rate == 0 {
+            if major == Some(MFMediaType_Video) && rate == 0 {
                 rate = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
             }
             stream += 1;
         }
         let fps = (rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64;
-        let sounds = sounds - Layout::of(path).left_out().min(sounds);
+        // (Only those that can be played and saved: the others have no number there.)
+        let sounds = crate::soundtracks::Tracks::open(&reader, path, Layout::of(path), false).count();
         (length > 0.).then_some((length, sounds, 1. / if (1. ..=240.).contains(&fps) { fps } else { 30. }))
     }
 }

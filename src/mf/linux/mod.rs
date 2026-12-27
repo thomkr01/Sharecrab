@@ -311,7 +311,9 @@ pub fn duration(path: &Path) -> Option<i64> {
 pub fn facts(path: &Path) -> Option<(f64, usize, f64)> {
     let f = reader::facts(path).filter(|f| f.length > 0)?;
     let stays = f.stays as f64 / 1e7;
-    Some((f.length as f64 / 1e7, f.sounds, if (1. / 240. ..=1.).contains(&stays) { stays } else { 1. / 30. }))
+    // (Only those that can be played and saved: the others have no number there.)
+    let sounds = reader::Reader::open(path, false, true).map_or(f.sounds, |r| r.sounds());
+    Some((f.length as f64 / 1e7, sounds, if (1. / 240. ..=1.).contains(&stays) { stays } else { 1. / 30. }))
 }
 
 /// Whether `remux` takes a track of an MKV that is coded so.
