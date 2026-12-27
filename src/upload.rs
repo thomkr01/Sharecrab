@@ -207,15 +207,20 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
         Some("txt") => "text/plain",
         _ => "application/octet-stream",
     };
+    // (As browsers write it: a quotation mark would end the name.)
+    let quoted = |name: &str| name.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
+    let name = quoted(name);
     let boundary = format!("----sharecrab{:016x}", crate::naming::random_u64());
     let mut head: Vec<u8> = Vec::new();
     for (k, v) in &u.arguments {
         if k.is_empty() {
             continue;
         }
+        let k = quoted(k);
         head.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
     }
     let field = if u.file_form_name.trim().is_empty() { "file" } else { u.file_form_name.trim() };
+    let field = quoted(field);
     head.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
@@ -227,10 +232,13 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
     let body = Cursor::new(head).chain(file.all()?).chain(Cursor::new(tail));
 
     let mut req = crate::cloud::agent().post(u.request_url.trim())
-        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-        .header("User-Agent", "Sharecrab");
+        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
+    if !u.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+        req = req.header("User-Agent", "Sharecrab");
+    }
     for (k, v) in &u.headers {
-        if !k.is_empty() {
+        // (The form's own type names its boundary.)
+        if !k.is_empty() && !k.eq_ignore_ascii_case("content-type") {
             req = req.header(k.as_str(), v.as_str());
         }
     }
@@ -387,6 +395,23 @@ pub mod tests {
         assert!(post_file(&Uploader { request_url: at, ..u.clone() }, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap_err().why.contains("before you upload it again"));
         asked.join().unwrap();
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// The uploader's own name for the program stands in the place of Sharecrab's, and a name can't end its place in the form.
+    #[test]
+    fn a_form_is_whole() {
+        let file = std::env::temp_dir().join(format!("sharecrab-{}{:x}.txt", if cfg!(unix) { "\"q\"-" } else { "" }, crate::naming::random_u64()));
+        std::fs::write(&file, "x").unwrap();
+        let (at, asked) = serve(200, "https://x.test/a");
+        let own = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let u = Uploader { request_url: at, headers: vec![own("User-Agent", "mine"), own("Content-Type", "multipart/form-data")], ..Default::default() };
+        post_file(&u, &Outgoing::open(&file, &Way::new()).unwrap()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let asked = asked.join().unwrap().to_ascii_lowercase();
+        let (head, form) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("user-agent: mine") && !head.contains("user-agent: sharecrab"), "{head}");
+        assert_eq!(head.matches("content-type:").count(), 1, "{head}");
+        assert!(cfg!(windows) || form.contains("filename=\"sharecrab-%22q%22-"), "{form}");
     }
 
     #[test]
