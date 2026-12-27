@@ -97,6 +97,8 @@ unsafe fn run(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>)
     }
     let k = super::capture::dpi_of(mon).max(96) as f32 / 96.0;
     let ((w, h), bgra) = card(&img, k);
+    // (The capture itself isn't needed while its preview shows.)
+    drop(img);
     let (w, h) = (w as i32, h as i32);
     let margin = (preview::MARGIN * k) as i32;
     let work = mi.rcWork;
