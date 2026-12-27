@@ -784,7 +784,6 @@ impl Duplicator {
     fn new(area: Rect, video: bool) -> Option<Duplicator> {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
         use windows::Win32::Graphics::Dxgi::*;
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -801,7 +800,7 @@ impl Duplicator {
                     if !inside {
                         continue;
                     }
-                    if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                    if crate::os::card::turned(&output) {
                         return None;
                     }
                     let (device, ctx) = crate::os::card::device(Some(&adapter.cast().ok()?), video)?;
@@ -849,7 +848,7 @@ impl Duplicator {
                         // (On an HDR screen `latest` has the recording's colours: its source has all of them.)
                         let source = if self.screen_hdr.is_some() { self.painter.as_ref().and_then(|p| p.last_hdr()) } else { None };
                         let newest = source.unwrap_or_else(|| self.latest.clone());
-                        self.answer_asks(&newest, Rect { x, y, w: a.w, h: a.h });
+                        self.answer_asks(&newest, Rect { x, y, w: self.reaches.0 - a.x, h: self.reaches.1 - a.y });
                     }
                     self.note_asks();
                     if let (Some(whole), Some(screen)) = (self.whole.clone(), self.screen) {
@@ -883,17 +882,20 @@ impl Duplicator {
             }
             let mut hit = false;
             if info.LastPresentTime != 0 {
-                hit = !self.has_copy || self.area_changed(&dup, info.TotalMetadataBufferSize as usize);
+                let a = self.area;
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                if let Some(tex) = &tex {
+                    tex.GetDesc(&mut d);
+                }
+                // (What the screen no longer shows is black. A box that isn't in the picture can cost the device.)
+                let reaches = ((a.x + a.w).min(d.Width as i32), (a.y + a.h).min(d.Height as i32));
+                let other = tex.is_some() && std::mem::replace(&mut self.reaches, reaches) != reaches;
+                if other {
+                    self.blank();
+                }
+                hit = other || !self.has_copy || self.area_changed(&dup, info.TotalMetadataBufferSize as usize);
                 if hit {
                     if let Some(tex) = tex {
-                        let a = self.area;
-                        let mut d = D3D11_TEXTURE2D_DESC::default();
-                        tex.GetDesc(&mut d);
-                        // (What the screen no longer shows is black. A box that isn't in the picture can cost the device.)
-                        let reaches = ((a.x + a.w).min(d.Width as i32), (a.y + a.h).min(d.Height as i32));
-                        if std::mem::replace(&mut self.reaches, reaches) != reaches {
-                            self.blank();
-                        }
                         let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: reaches.0.max(a.x) as u32, bottom: reaches.1.max(a.y) as u32, back: 1 };
                         if bx.right == bx.left || bx.bottom == bx.top {
                             // (None of the area is there.)
@@ -1047,14 +1049,34 @@ impl Duplicator {
         // (Windows opens a screen only once for a program.)
         *dup = None;
         (self.whole, self.newest) = (None, None);
-        match unsafe { open_screen(output, &self.device) } {
-            Some((new, hdr)) => {
-                *dup = Some(new);
-                self.screen_hdr = hdr;
-                true
-            }
-            None => false,
+        if crate::os::pc::asks_for_administrator() {
+            return false;
         }
+        let now = crate::os::card::as_now(output);
+        if let Some((now, _)) = &now {
+            *output = now.clone();
+        }
+        let opened = unsafe { open_screen(output, &self.device) };
+        if let Some((_, r)) = now {
+            self.moved(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
+        }
+        let Some((new, hdr)) = opened else { return false };
+        if let Source::Screen(dup, _) = &mut self.from {
+            *dup = Some(new);
+        }
+        self.screen_hdr = hdr;
+        if let Some(p) = self.painter.as_mut() {
+            p.forget_hdr();
+        }
+        true
+    }
+
+    /// The desktop has the same screen at another place now, or with another size.
+    fn moved(&mut self, screen: Rect) {
+        if let (Some(was), Ok(mut all)) = (self.screen.replace(screen), READING.lock()) {
+            Direct::moves(&mut all, was, screen);
+        }
+        self.origin = (screen.x + self.area.x, screen.y + self.area.y);
     }
 
     fn painter(&mut self) -> Option<&mut crate::gpu::Painter> {
@@ -1512,10 +1534,7 @@ impl Direct {
 
     /// The desktop has the same screen at another place now.
     pub fn moved(&mut self, screen: Rect) {
-        if let (Some(was), Ok(mut all)) = (self.d.screen.replace(screen), READING.lock()) {
-            Self::moves(&mut all, was, screen);
-        }
-        self.d.origin = (screen.x, screen.y);
+        self.d.moved(screen);
     }
 
     /// A game fills the screen (an HDR one gets other colours than the desktop).
@@ -1632,6 +1651,8 @@ fn capture_loop(
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
     let (mut only_driver, mut driver_gave) = (false, false);
+    // Since when there is no picture from the driver.
+    let mut gone = None::<Instant>;
     let mut made = 0usize;
     clock.begin();
     let mut pace = crate::clock::Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
@@ -1651,26 +1672,31 @@ fn capture_loop(
         }
         // (One that was lost, by a question of an administrator or another screen mode, is mostly back at once.)
         if lost.is_some_and(|at| at.elapsed() >= REFRESH_AT_LEAST) {
-            dupe = match extras.window.filter(|_| window) {
-                Some(w) => Duplicator::of_window(w, area, false),
-                None => Duplicator::new(area, false),
-            };
-            if let Some(d) = dupe.as_mut() {
-                (d.hdr, d.game) = (extras.hdr, game);
+            // (The same reader goes on where the screen is smaller now, and no longer holds the whole area.)
+            let mut back = dupe.as_mut().is_some_and(|d| d.reopen());
+            if dupe.as_ref().is_some_and(|d| matches!(&d.from, Source::Screen(Some(_), output) if crate::os::card::turned(output))) {
+                (dupe, back) = (None, false);
             }
-            lost = dupe.is_none().then(Instant::now);
+            if !back {
+                let new = match extras.window.filter(|_| window) {
+                    Some(w) => Duplicator::of_window(w, area, false),
+                    None => Duplicator::new(area, false),
+                };
+                if let Some(mut d) = new {
+                    (d.hdr, d.game) = (extras.hdr, game);
+                    (dupe, back) = (Some(d), true);
+                }
+            }
+            lost = (!back).then(Instant::now);
         }
         // What changed since the last tick, as the graphics driver reports it.
-        let report = match dupe.as_mut() {
-            Some(d) => match d.poll(cursor) {
-                Some(c) => Some(c),
-                None => {
-                    (dupe, lost) = (None, Some(Instant::now()));
-                    None
-                }
-            },
-            None => None,
-        };
+        let report = dupe.as_mut().filter(|_| lost.is_none()).and_then(|d| d.poll(cursor));
+        if report.is_some() {
+            gone = None;
+        } else if dupe.is_some() {
+            lost.get_or_insert_with(Instant::now);
+            gone.get_or_insert_with(Instant::now);
+        }
         // However still the screen is, a fresh picture now and then (in case a change wasn't
         // reported); games are only ever read through the driver (the older way gives black).
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
@@ -1712,9 +1738,10 @@ fn capture_loop(
             }
         }
         driver_gave |= filled;
-        if !filled && (game || !window) && !(only_driver && driver_gave) {
+        let stands = only_driver && driver_gave && (gone.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) || crate::os::pc::asks_for_administrator());
+        if !filled && (game || !window) && !stands {
             // Nothing from the driver (yet): the older way rather than nothing. (Once the driver gave a picture of a
-            // game or an HDR screen, that one stands until there is a new one.)
+            // game or an HDR screen, that one stands for a moment, and as long as Windows asks for an administrator.)
             if let Some(g) = gdi.as_mut() {
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;

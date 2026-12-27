@@ -655,6 +655,11 @@ mod win {
             self.hdr.as_ref().map(|h| h.0.clone())
         }
 
+        /// The next pictures come from another reader, perhaps without HDR.
+        pub fn forget_hdr(&mut self) {
+            self.hdr = None;
+        }
+
         /// A video picture (NV12) the encoder can take and the card can draw into.
         pub fn video_texture(&self, w: u32, h: u32) -> Option<ID3D11Texture2D> {
             let d = D3D11_TEXTURE2D_DESC {

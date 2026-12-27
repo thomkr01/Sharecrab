@@ -103,3 +103,24 @@ pub fn texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u
     unsafe { device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
     t
 }
+
+/// The same screen as Windows has it now, and its place. (An output that was asked for before doesn't learn of
+/// another mode, place or HDR.)
+pub fn as_now(old: &windows::Win32::Graphics::Dxgi::IDXGIOutput1) -> Option<(windows::Win32::Graphics::Dxgi::IDXGIOutput1, windows::Win32::Foundation::RECT)> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
+    unsafe {
+        let name = old.GetDesc().ok()?.DeviceName;
+        let card = old.GetParent::<IDXGIAdapter>().ok()?.GetDesc().ok()?.AdapterLuid;
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let adapter = (0..).map_while(|i| factory.EnumAdapters1(i).ok()).find(|a| a.GetDesc1().is_ok_and(|d| d.AdapterLuid == card))?;
+        let output = (0..).map_while(|i| adapter.EnumOutputs(i).ok()).find(|o| o.GetDesc().is_ok_and(|d| d.DeviceName == name))?;
+        Some((output.cast().ok()?, output.GetDesc().ok()?.DesktopCoordinates))
+    }
+}
+
+/// A screen that is turned: its reader's pictures aren't.
+pub fn turned(screen: &windows::Win32::Graphics::Dxgi::IDXGIOutput) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
+    unsafe { screen.GetDesc() }.is_ok_and(|d| d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED)
+}
