@@ -134,6 +134,13 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
         let mut ended = 0;
         for (n, item) in left.iter().enumerate() {
             told(all - left.len() + n, all);
+            // (None: deleted just now, or the index is busy.)
+            let Some(before) = index.before(&item.path) else { continue };
+            let this = (item.path.clone(), before.time);
+            // (Before the wait for a good moment: there is nothing to wait for.)
+            if failed.get(&this).is_some_and(|(when, times)| when.elapsed() < Duration::from_secs(3600 << (times - 1).min(10))) {
+                continue;
+            }
             while !may(item) && !woken {
                 other = None;
                 match wake.recv_timeout(ASK_AGAIN) {
@@ -146,12 +153,9 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
                 woken = true;
                 break;
             }
-            // (None: deleted just now, or the index is busy.)
+            // (As it is after the wait.)
             let Some(before) = index.before(&item.path) else { continue };
             let this = (item.path.clone(), before.time);
-            if failed.get(&this).is_some_and(|(when, times)| when.elapsed() < Duration::from_secs(3600 << (times - 1).min(10))) {
-                continue;
-            }
             if other.is_none() {
                 other = Other::start().ok();
             }

@@ -6,7 +6,8 @@ use super::*;
 /// waits until the PC has mains power.
 fn good_moment(item: &Item) -> bool {
     let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
-    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::os::pc::on_battery())
+    // (The desktop is asked last: on battery this is asked every few seconds.)
+    (new || !crate::os::pc::on_battery()) && !crate::native::recording() && crate::gamecap::fullscreen_foreground().is_none()
 }
 
 /// The window is on the screen (or is to stay hidden), and its loop has run for a second then: the setup of an update may delete the version from before.
