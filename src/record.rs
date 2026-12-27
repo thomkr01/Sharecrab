@@ -261,8 +261,9 @@ impl Drop for Over {
 }
 
 /// Stop and throw the recording away.
-pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
+pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
+    rec.note.iter_mut().for_each(unfinished::Note::thrown);
     crate::working::spawn_as(Code::Record, move || {
         let _over = over;
         // (Named here, or it would go before this thread begins.)

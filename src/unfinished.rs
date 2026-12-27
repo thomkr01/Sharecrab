@@ -39,6 +39,8 @@ pub struct Note {
     path: PathBuf,
     /// Of a GIF.
     kept: Option<PathBuf>,
+    /// The person threw the recording away.
+    thrown: bool,
 }
 
 /// What was in the way can be gone at the next start. After these the file stays as it is.
@@ -67,7 +69,7 @@ pub(crate) fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
     file.lock()?;
     let kept = about.gif.as_ref().map(|gif| gif.kept.clone().into());
     // (Half a note goes with its lock.)
-    let note = Note { file: Some(file), path, kept };
+    let note = Note { file: Some(file), path, kept, thrown: false };
     write(note.file.as_ref().ok_or(io::ErrorKind::NotFound)?, about)?;
     Ok(note)
 }
@@ -80,8 +82,10 @@ fn write(mut file: &File, about: &About) -> io::Result<()> {
 
 impl Drop for Note {
     fn drop(&mut self) {
-        // (The pictures of a GIF that couldn't be put in its place are for the next start.)
-        if self.kept.as_ref().is_some_and(|kept| kept.is_file() && !gifrec::is_done(kept)) {
+        // (The program's own fault ends the recording here, and the pictures of a GIF that couldn't be put in its place
+        // are kept: the next start looks after both.)
+        let left = std::thread::panicking() || self.kept.as_ref().is_some_and(|kept| kept.is_file() && !gifrec::is_done(kept));
+        if left && !self.thrown {
             return;
         }
         // (Closed after it's gone: nobody else takes it for one that broke off.)
@@ -91,6 +95,11 @@ impl Drop for Note {
 }
 
 impl Note {
+    /// It goes, however throwing the recording away ends.
+    pub fn thrown(&mut self) {
+        self.thrown = true;
+    }
+
     /// It stays, for the next start.
     fn stays(mut self) {
         self.path = PathBuf::new();
@@ -120,7 +129,7 @@ fn look(path: &Path) -> io::Result<Found> {
     let old = |by| file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
     let mut text = Vec::new();
     (&file).take(1 << 16).read_to_end(&mut text)?;
-    let note = || Note { file: None, path: path.to_path_buf(), kept: None };
+    let note = || Note { file: None, path: path.to_path_buf(), kept: None, thrown: false };
     let Ok(about) = serde_json::from_slice::<About>(&text) else {
         if old(BEING_WRITTEN) {
             drop(note());
@@ -539,6 +548,31 @@ mod tests {
             drop(note);
             assert_eq!(path.exists(), stays);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A fault of the program itself ends what was to finish the recording.
+    #[test]
+    fn a_video_whose_end_broke_off_is_for_the_next_start() {
+        let dir = own_folder("broke");
+        let film = dir.join("film.mp4");
+        std::fs::write(&film, b"half a film").unwrap();
+        let breaks_off = |thrown| {
+            let mut note = note_in(&dir.join("notes"), &About { path: film.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+            let path = note.path.clone();
+            if thrown {
+                note.thrown();
+            }
+            let broke = std::thread::spawn(move || {
+                let _note = note;
+                std::panic::resume_unwind(Box::new(()));
+            });
+            assert!(broke.join().is_err());
+            path
+        };
+        assert!(matches!(look(&breaks_off(false)).unwrap(), Found::BrokeOff(..)));
+        // (But not one that was thrown away.)
+        assert!(!breaks_off(true).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
