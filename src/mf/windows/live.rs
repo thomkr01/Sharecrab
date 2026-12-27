@@ -26,9 +26,19 @@ pub const PICTURES: usize = 0;
 /// Moments of sound in a packet of AAC.
 const PACKET: u32 = 1024;
 
-/// The file as it grows.
+/// Where what was encoded goes.
+enum To {
+    File(Mp4<File>),
+    Pictures(Each),
+}
+
+/// Gets each picture: when it begins and ends (100 ns), its bytes, and with a key picture the decoder's
+/// configuration box. (An encoder can leave one out: then there is a gap.)
+pub type Each = Box<dyn FnMut(i64, i64, Vec<u8>, Option<Vec<u8>>) + Send>;
+
+/// The file as it grows, or who gets the pictures instead.
 struct Joined {
-    file: Mp4<File>,
+    to: To,
     size: (u16, u16),
     h264: bool,
     sets: Sets,
@@ -48,14 +58,20 @@ impl Joined {
         // (What the pictures are is known with the first one.)
         let picture = Holds::Video { coded: b"avc1", config: Vec::new(), size };
         let tracks = std::iter::once(picture).chain((0..sounds).map(|_| sound())).collect();
-        let file = Mp4::live(file, tracks, PART)?.sounds(layout);
-        Ok(Joined { file, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), broken: None })
+        Ok(Joined::of(To::File(Mp4::live(file, tracks, PART)?.sounds(layout)), size))
+    }
+
+    fn of(to: To, size: (u16, u16)) -> Joined {
+        Joined { to, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), broken: None }
     }
 
     /// What an encoder made: a picture with its time, or a packet of sound. (What went wrong is kept.)
     fn take(&mut self, track: usize, time: i64, data: &[u8]) {
         if self.broken.is_none() {
-            let taken = if track == PICTURES { self.picture(time, data) } else { self.file.add(track, data, PACKET, true) };
+            let taken = match &mut self.to {
+                To::File(file) if track != PICTURES => file.add(track, data, PACKET, true),
+                _ => self.picture(time, data),
+            };
             self.broken = taken.err().map(|e| e.to_string());
         }
     }
@@ -68,27 +84,40 @@ impl Joined {
         }
         let (begin, end) = self.given_for(time).ok_or(wrong("more pictures came than were given"))?;
         // (A later one can bring something new.)
+        let mut described = None;
         if key || self.last.is_none() {
             let holds = self.holds().or_else(|| {
                 units_with_lengths(&std::mem::take(&mut self.told), &mut self.sets, self.h264);
                 self.holds()
             });
-            self.file.describe(PICTURES, holds.ok_or(wrong("the encoder doesn't describe its pictures"))?);
+            let (coded, config) = holds.ok_or(wrong("the encoder doesn't describe its pictures"))?;
+            match &mut self.to {
+                To::File(file) => file.describe(PICTURES, Holds::Video { coded, config, size: self.size }),
+                To::Pictures(_) => described = Some(config),
+            }
         }
-        match self.last {
-            Some(last) if time <= last => return Err(wrong("the pictures are out of order")),
-            // (The one before stays for those that the encoder left out.)
-            Some(_) if video_time(begin) > self.file.reaches(PICTURES) + 1 => self.file.until(PICTURES, &[], begin, false)?,
-            _ => {}
+        if self.last.is_some_and(|last| time <= last) {
+            return Err(wrong("the pictures are out of order"));
         }
-        self.last = Some(time);
-        self.file.until(PICTURES, &data, end, key)
+        let first = self.last.replace(time).is_none();
+        // (The one before stays for those that the encoder left out.)
+        match &mut self.to {
+            To::File(file) => {
+                if !first && video_time(begin) > file.reaches(PICTURES) + 1 {
+                    file.until(PICTURES, &[], begin, false)?;
+                }
+                file.until(PICTURES, &data, end, key)
+            }
+            To::Pictures(each) => {
+                each(begin, end, data, described);
+                Ok(())
+            }
+        }
     }
 
     /// What the pictures are, once their sets are known.
-    fn holds(&self) -> Option<Holds> {
-        let (coded, config) = if self.h264 { (b"avc1", avc_config(&self.sets.sequence, &self.sets.picture)?) } else { (b"hvc1", hevc_config(&self.sets)?) };
-        Some(Holds::Video { coded, config, size: self.size })
+    fn holds(&self) -> Option<(&'static [u8; 4], Vec<u8>)> {
+        Some(if self.h264 { (b"avc1", avc_config(&self.sets.sequence, &self.sets.picture)?) } else { (b"hvc1", hevc_config(&self.sets)?) })
     }
 
     /// Which picture this is, by its time. (An encoder can leave one out.)
@@ -108,7 +137,8 @@ impl Joined {
         if self.last.is_none() {
             return Err(self.broken.unwrap_or_else(|| "there was no picture".into()));
         }
-        let (_, short) = self.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
+        let To::File(file) = self.to else { return Ok(self.broken) };
+        let (_, short) = file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
         Ok(short.map(|e| e.to_string()).or(self.broken))
     }
 }
@@ -191,12 +221,16 @@ struct Sound {
 }
 
 impl Live {
+    fn of(file: Joined) -> Live {
+        Live { file: Shared(Arc::new(Mutex::new(Some(file)))), sounds: Vec::new(), sinks: RefCell::default(), _keeper: None }
+    }
+
     /// The file with so many sound tracks.
     fn open(path: &Path, (w, h): (u32, u32), sounds: usize, layout: Layout) -> Result<Live, String> {
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
         let _keeper = Keeper::of(path);
         let file = Joined::new(file, (w as u16, h as u16), sounds, layout).map_err(|e| e.to_string())?;
-        let mut live = Live { file: Shared(Arc::new(Mutex::new(Some(file)))), sounds: Vec::new(), sinks: RefCell::default(), _keeper };
+        let mut live = Live { _keeper, ..Live::of(file) };
         for track in 1..=sounds {
             let sound = live.sound_writer(track)?;
             live.sounds.push(sound);
@@ -285,24 +319,34 @@ impl Writer {
         let plain = Setup { live: false, ..setup };
         let first = MixFirst::of(sounds, setup.sounds, true);
         let made = Live::open(path, (w, h), first.track(sounds), first.layout()).and_then(|live| {
-            let writer = Self::with(Target::Live(&live), w, h, fps, kbps, gpu.clone(), 0, setup);
-            match writer {
-                Ok(mut writer) => {
-                    live.listen(&writer.writer);
-                    writer.live = Some(live);
-                    writer.first = first.into();
-                    Ok(writer)
-                }
-                Err(e) => {
-                    live.close();
-                    Err(e)
-                }
-            }
+            let mut writer = Self::over(live, w, h, fps, kbps, gpu.clone(), setup)?;
+            writer.first = first.into();
+            Ok(writer)
         });
         made.or_else(|e| {
             crate::applog::line(&format!("This recording can't be opened before its end: {e}"));
             Self::with(Target::File(path), w, h, fps, kbps, gpu, sounds, plain)
         })
+    }
+
+    /// Makes no file: each picture is given away as it comes out of the encoder.
+    pub fn each(each: Each, (w, h): (u32, u32), fps: u32, kbps: u32, gpu: (ID3D11Device, IMFDXGIDeviceManager)) -> Result<Writer, String> {
+        let live = Live::of(Joined::of(To::Pictures(each), (w as u16, h as u16)));
+        Self::over(live, w, h, fps, kbps, Some(gpu), Setup { live: true, ..super::OURS })
+    }
+
+    fn over(live: Live, w: u32, h: u32, fps: u32, kbps: u32, gpu: Option<(ID3D11Device, IMFDXGIDeviceManager)>, setup: Setup) -> Result<Writer, String> {
+        match Self::with(Target::Live(&live), w, h, fps, kbps, gpu, 0, setup) {
+            Ok(mut writer) => {
+                live.listen(&writer.writer);
+                writer.live = Some(live);
+                Ok(writer)
+            }
+            Err(e) => {
+                live.close();
+                Err(e)
+            }
+        }
     }
 
     /// All that have to be finished.

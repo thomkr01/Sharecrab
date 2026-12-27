@@ -105,12 +105,12 @@ impl Drop for Writer {
         }
         struct Last {
             writers: Vec<IMFSinkWriter>,
-            _live: Option<live::Live>,
+            live: Option<live::Live>,
         }
         // (Media Foundation's objects are used from any thread of its apartment, which the
         // thread below joins.)
         unsafe impl Send for Last {}
-        let last = Last { writers: self.writers().cloned().collect(), _live: self.live.take() };
+        let last = Last { writers: self.writers().cloned().collect(), live: self.live.take() };
         let (done, wait) = std::sync::mpsc::channel();
         // On a thread of its own, which holds the writer as long as a stuck driver takes: the
         // caller goes on, and nothing is released under the encoder.
@@ -119,6 +119,7 @@ impl Drop for Writer {
             let _session = Session::start();
             // (Fails when no picture was written: then there's nothing to wait for.)
             last.writers.iter().for_each(|writer| unsafe { _ = writer.Finalize() });
+            last.live.iter().for_each(live::Live::close);
             drop(last);
             let _ = done.send(());
         });

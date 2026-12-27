@@ -320,7 +320,6 @@ fn room(bytes: usize) -> Vec<u8> {
 }
 
 impl<W: Output> Mp4<W> {
-    #[cfg(any(test, target_os = "linux"))]
     pub fn new(mut file: W, tracks: Vec<Holds>) -> io::Result<Self> {
         let head = first_box();
         file.write_all(&head)?;

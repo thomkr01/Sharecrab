@@ -1,14 +1,15 @@
 //! Replay's pictures and video on Windows. Windows' writer for MP4 files in parts writes into a
-//! stream of ours instead of a file.
+//! stream of ours instead of a file. On a screen that is too big for H.264, the encoder's pictures come one by one.
 
 use crate::sound::Chunk;
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::locks::Mutex;
 use crate::mf;
+use crate::mp4file::{Holds, Mp4};
 use crate::rec_native::{Direct, Extras};
 use crate::replay::parts::{self, Endless};
-use crate::replay::{open, Clip, Eyes, Plan, Shelf, World};
+use crate::replay::{open, Clip, Eyes, Part, Plan, Shelf, World};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
@@ -25,15 +26,28 @@ pub type Picture = ID3D11Texture2D;
 /// Makes video of the pictures: the graphics card's encoder, through Windows' writer.
 pub struct Press {
     writer: mf::Writer,
-    file: Arc<Mutex<Endless>>,
+    /// None: the writer puts the pictures into the memory itself.
+    file: Option<Arc<Mutex<Endless>>>,
 }
 
 impl Press {
     pub fn new(device: &ID3D11Device, shelf: &Arc<Mutex<Shelf>>, fps: u32, kbps: u32) -> Result<Press, String> {
         let (w, h) = open(shelf).size;
+        let manager = mf::manager_for(device)?;
+        if mf::too_big_for_h264(w, h) {
+            // (Windows' writer for files in parts refuses H.265, so each picture is a part here.)
+            let shelf = shelf.clone();
+            let each = move |begin, end, data, described: Option<Vec<u8>>| {
+                let mut shelf = open(&shelf);
+                let key = described.is_some().then_some(begin);
+                shelf.head = described.unwrap_or(std::mem::take(&mut shelf.head));
+                shelf.add(data, begin, end, key);
+            };
+            return Ok(Press { writer: mf::Writer::each(Box::new(each), (w, h), fps, kbps, (device.clone(), manager))?, file: None });
+        }
         let file = Arc::new(Mutex::new(Endless::new(shelf.clone())));
-        let writer = mf::Writer::with_device(mf::Target::Parts(&stream(file.clone())), w, h, fps, kbps, device.clone(), mf::manager_for(device)?, 0)?;
-        Ok(Press { writer, file })
+        let writer = mf::Writer::with_device(mf::Target::Parts(&stream(file.clone())), w, h, fps, kbps, device.clone(), manager, 0)?;
+        Ok(Press { writer, file: Some(file) })
     }
 
     /// (Never needed: Windows shows a lock on a desktop of its own, which is never read.)
@@ -49,7 +63,9 @@ impl Press {
     /// A picture that's there from `time` on, for so long (100 ns).
     pub fn write(&mut self, picture: Picture, time: i64, lasts: i64) -> Result<(), String> {
         let sample = mf::texture_sample(&picture, time)?;
-        open(&self.file).picture(time);
+        if let Some(file) = &self.file {
+            open(file).picture(time);
+        }
         self.writer.write_sample(&sample, lasts)
     }
 }
@@ -57,9 +73,23 @@ impl Press {
 /// Write a clip as an MP4. `beside` is for its parts meanwhile.
 pub fn write(clip: Clip, beside: &Path, to: &Path) -> Result<(), String> {
     let begins = clip.begins();
-    let mut file = std::io::BufWriter::new(std::fs::File::create(beside).map_err(|e| e.to_string())?);
-    parts::write(&clip.head, clip.parts, &mut file).and_then(|()| file.into_inner().map(drop).map_err(|e| e.into_error())).map_err(|e| e.to_string())?;
+    let file = std::fs::File::create(beside).map_err(|e| e.to_string())?;
+    if mf::too_big_for_h264(clip.size.0, clip.size.1) {
+        one_by_one(clip.head, clip.size, clip.key, clip.parts, file).map_err(|e| e.to_string())?;
+    } else {
+        let mut file = std::io::BufWriter::new(file);
+        parts::write(&clip.head, clip.parts, &mut file).and_then(|()| file.into_inner().map(drop).map_err(|e| e.into_error())).map_err(|e| e.to_string())?;
+    }
     mf::remux_from(beside, to, begins, &clip.sound).map(drop)
+}
+
+/// Write parts that are one H.265 picture each, from this time on.
+fn one_by_one(config: Vec<u8>, (w, h): (u32, u32), from: i64, parts: Vec<Part>, file: std::fs::File) -> std::io::Result<()> {
+    let mut file = Mp4::new(file, vec![Holds::Video { coded: b"hvc1", config, size: (w as u16, h as u16) }])?;
+    for part in parts {
+        file.until(0, &part.data, part.end - from, part.key.is_some())?;
+    }
+    file.finish()?.1.map_or(Ok(()), Err)
 }
 
 /// What Settings says about it besides.

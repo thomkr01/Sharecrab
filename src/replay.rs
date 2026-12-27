@@ -927,7 +927,26 @@ pub mod tests {
     /// a normal MP4 from the rest, with its sound.
     #[test]
     fn a_clip_plays() {
-        let (w, h, fps) = (320u32, 240u32, 30i64);
+        plays(320, 240);
+    }
+
+    /// H.264 can't have a screen that is so wide.
+    #[test]
+    #[cfg(windows)]
+    fn a_clip_of_a_very_wide_screen_plays() {
+        let _s = mf::Session::start().unwrap();
+        let (dir, w, h) = (folder(), 5120, 360);
+        // (Not every PC has an encoder for H.265.)
+        let can = mf::Writer::new(&dir.join("can.mp4"), w, h, 30, 4000, 0).map(drop);
+        let _ = std::fs::remove_dir_all(dir);
+        match can {
+            Ok(()) => plays(w, h),
+            Err(e) => println!("skipped: {e}"),
+        }
+    }
+
+    fn plays(w: u32, h: u32) {
+        let fps = 30i64;
         let _s = mf::Session::start().unwrap();
         let shelf = Arc::new(Mutex::new(Shelf::new((w, h), 2, 50 << 20)));
         let Ok(mut easel) = Easel::new((w, h)) else { return };
