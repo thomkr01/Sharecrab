@@ -95,7 +95,8 @@ impl Strip {
             match self.made.try_recv() {
                 // (One made for a view that's gone by now was never drawn: it just goes.)
                 Ok((t, picture)) if self.wanted.contains(&t) => {
-                    self.kept.insert(t, picture);
+                    // (Made twice when the view changed meanwhile. The first one is on the graphics card already.)
+                    self.kept.entry(t).or_insert(picture);
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -134,6 +135,19 @@ fn small(p: crate::frames::Picture, height: u32) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture that comes a second time doesn't take the place of the one that is on the graphics card.
+    #[test]
+    fn the_first_picture_stays() {
+        let ((ask, _asked), (give, made)) = (mpsc::channel(), mpsc::channel());
+        let mut strip = Strip { ask, made, kept: HashMap::new(), wanted: vec![1000], gone: false };
+        let picture = || Some(crate::icons::frames_to_show(vec![image::Frame::new(image::RgbaImage::new(2, 2))]));
+        let first = picture();
+        give.send((1000, first.clone())).unwrap();
+        give.send((1000, picture())).unwrap();
+        strip.collect();
+        assert!(Arc::ptr_eq(strip.kept[&1000].as_ref().unwrap(), first.as_ref().unwrap()));
+    }
 
     #[test]
     fn only_what_is_wanted_is_kept() {
