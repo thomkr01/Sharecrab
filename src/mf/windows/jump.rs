@@ -64,7 +64,14 @@ impl Stills {
         let (device, gpu) = if many_left() { None } else { gpu_manager() }.unzip();
         self.opened.1 = gpu;
         self._trim = device.map(Trim);
-        self.anew(self.next.0)
+        match self.anew(self.next.0) {
+            // (The new device can be refused, as when the card is gone. The processor always decodes.)
+            Err(_) if self.opened.1.take().is_some() => {
+                self.leaves_trim();
+                self.anew(self.next.0)
+            }
+            done => done,
+        }
     }
 
     fn becomes(&mut self, new: Stills) {
@@ -98,7 +105,7 @@ fn a_decoder_that_never_answers_is_left_behind() {
     let right = video.read().unwrap().unwrap().1;
     // (Until this is let go: when anything waits for a decoder, this test doesn't end.)
     let silent = SILENT.lock().unwrap_or_else(|e| e.into_inner());
-    for (deaf, comes) in [(1, true), (2, false)] {
+    for (deaf, comes, elsewhere) in [(1, true, false), (2, false, false), (2, false, true)] {
         let mut video = open();
         video.jump(to).unwrap();
         DEAF.set(deaf);
@@ -106,7 +113,15 @@ fn a_decoder_that_never_answers_is_left_behind() {
         assert_eq!((DEAF.get(), read.is_ok()), (0, comes));
         match read {
             Ok(picture) => assert_eq!(picture.unwrap().1, right),
-            Err(_) => assert_eq!(video.read().unwrap().unwrap().1, right),
+            Err(_) => {
+                // (Also when it is sent to a place next, and not only read from.)
+                if elsewhere {
+                    video.jump(0).unwrap();
+                    assert!(video.read().unwrap().unwrap().1 < right);
+                    video.jump(to).unwrap();
+                }
+                assert_eq!(video.read().unwrap().unwrap().1, right);
+            }
         }
         // (Windows says that the file is in use, if anything.)
         let to = file.with_extension("moved");
