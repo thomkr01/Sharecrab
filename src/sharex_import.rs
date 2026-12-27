@@ -6,7 +6,7 @@
 use crate::history::{Item, Kind, SHAREX_PATH};
 use crate::settings::{codec_of, Action, Hotkey, ImageFormat, Service, Settings};
 use crate::backup::MOST_IN_A_PART;
-use crate::savefile::read_at_most;
+use crate::savefile::{read_at_most, when_free, SHORT_WAIT};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -252,10 +252,19 @@ fn moved_file(p: &Path, target: PathBuf) -> Option<PathBuf> {
     let (to, there) = place(p, target);
     // Already there: drop the duplicate, unless it's the very same file seen through a link.
     // Same drive: an instant rename. Another drive: copy, then remove the original.
+    let free = |what: &dyn Fn() -> std::io::Result<()>| when_free(SHORT_WAIT, crate::os::files::used, what).is_ok();
+    let gone = || free(&|| std::fs::remove_file(p));
     let done = if there {
-        std::fs::canonicalize(p).ok() == std::fs::canonicalize(&to).ok() || std::fs::remove_file(p).is_ok()
+        std::fs::canonicalize(p).ok() == std::fs::canonicalize(&to).ok() || gone()
     } else {
-        std::fs::rename(p, &to).is_ok() || (copied(p, &to) && std::fs::remove_file(p).is_ok())
+        free(&|| std::fs::rename(p, &to)) || copied(p, &to) && {
+            // (All of it is on the drive before the original goes. One that stays, as on a drive that can only be read,
+            // has no second copy.)
+            crate::os::files::on_drive(&to).is_ok() && gone() || {
+                let _ = std::fs::remove_file(&to);
+                false
+            }
+        }
     };
     done.then_some(to)
 }
@@ -1295,6 +1304,24 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_stays_has_no_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("sharecrab-stays-{:x}", crate::naming::random_u64()));
+        let (shut, to) = (base.join("shut"), base.join("a.png"));
+        std::fs::create_dir_all(&shut).unwrap();
+        std::fs::write(shut.join("a.png"), b"png").unwrap();
+        let may = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+        may(0o555);
+        // (An administrator can write there all the same.)
+        let kept_out = std::fs::write(shut.join("x"), b"").is_err();
+        let moved = moved_file(&shut.join("a.png"), to.clone());
+        may(0o755);
+        assert!(!kept_out || moved.is_none() && shut.join("a.png").exists() && !to.exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn half_a_copy_is_not_kept() {
         let to = std::env::temp_dir().join(format!("sharecrab-half-{}.png", crate::naming::random_u64()));

@@ -373,3 +373,17 @@ fn files_that_are_open_stay_and_are_told_about() {
     assert_eq!((kept.err().map(|kept| kept.says).as_deref(), files[1].exists()), (Some("Couldn't delete a.txt: Windows gives the number 0xb7."), false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+/// Waits until all of a file is on its drive. Windows wants one for that that can be written, so a read-only one can be
+/// for as long as that takes.
+pub fn on_drive(file: &Path) -> std::io::Result<()> {
+    let wait = || std::fs::OpenOptions::new().write(true).open(file)?.sync_all();
+    let as_it_was = std::fs::metadata(file)?.permissions();
+    if !as_it_was.readonly() {
+        return wait();
+    }
+    let mut can = as_it_was.clone();
+    can.set_readonly(false);
+    std::fs::set_permissions(file, can)?;
+    let done = wait();
+    std::fs::set_permissions(file, as_it_was).and(done)
+}

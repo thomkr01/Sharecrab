@@ -397,6 +397,11 @@ pub fn open_alone(p: &Path) -> io::Result<File> {
     }
 }
 
+/// Waits until all of a file is on its drive.
+pub fn on_drive(file: &Path) -> std::io::Result<()> {
+    std::fs::File::open(file)?.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
