@@ -43,7 +43,10 @@ impl App {
             || !self.reviews.is_empty()
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
-            // What was read or typed, and waits in the window.
+            // What waits for the end of a game, and what was read or typed.
+            || !self.failure.is_empty()
+            || !self.after_upload.is_empty()
+            || self.qr.is_some()
             || !self.ocr.is_empty()
             || self.clip.is_some()
             || self.text_upload.is_some()
