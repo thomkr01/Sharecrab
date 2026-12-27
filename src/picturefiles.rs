@@ -205,8 +205,7 @@ fn frames_to_draw(path: &Path, limit: u64) -> Result<Vec<Frame>, String> {
             let small = crate::shrink::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
             *frame = Frame::from_parts(small, 0, 0, frame.delay());
         }
-        let row = frame.buffer().width() as usize * 4;
-        crate::cores::rows(frame.buffer_mut(), row, |_, to| to.chunks_exact_mut(4).for_each(|p| p.swap(0, 2)));
+        crate::cores::swap_red_blue(frame.buffer_mut());
     }
     Ok(data)
 }

@@ -85,7 +85,7 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: Giver<Message>,
 fn stream_gif(path: &Path, most: u64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
     let picture = |mut pixels: image::RgbaImage| {
         let (width, height) = pixels.dimensions();
-        pixels.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        crate::cores::swap_red_blue(&mut pixels);
         Output::Picture { width, height, bgra: pixels.into_raw(), whole: (width, height) }
     };
     // (Another kind of picture that only has the name of a GIF. And one too large to play: its first picture is

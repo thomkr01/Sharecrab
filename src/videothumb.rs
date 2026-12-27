@@ -58,7 +58,7 @@ pub fn read(path: &Path) -> Option<(RgbaImage, Facts)> {
             break;
         }
         let Ok(mut picture) = frames.at(at) else { break };
-        picture.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        crate::cores::swap_red_blue(&mut picture.bgra);
         let Some(picture) = RgbaImage::from_raw(picture.width, picture.height, picture.bgra) else { break };
         let dark = black(&picture);
         // All of them black: the first stays.

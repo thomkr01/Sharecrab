@@ -204,7 +204,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     for k in 0..n {
         let at = first + (length - first) * (k as f64 + 0.5) / n as f64;
         let mut p = video.at(at)?;
-        p.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        crate::cores::swap_red_blue(&mut p.bgra);
         // (All as large as the first.)
         let (w, h) = *size.get_or_insert((p.width, p.height));
         let img = RgbaImage::from_raw(w, h, crate::gpu::fit(p.bgra, (p.width, p.height), (w, h))?).ok_or("no pictures could be read")?;

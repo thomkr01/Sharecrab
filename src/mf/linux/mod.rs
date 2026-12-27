@@ -342,7 +342,7 @@ pub fn decode_from(path: &Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u
     }
     while let Some(picture) = reader.picture()? {
         let (w, h, mut px) = picture.pixels()?;
-        px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        crate::cores::swap_red_blue(&mut px);
         let time = picture.time;
         reader.recycle(picture);
         if !each(px, w, h, time) {

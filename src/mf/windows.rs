@@ -2552,9 +2552,7 @@ pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<
     }
     while let Some((sample, time)) = video.read()? {
         let (w, h, mut rgba) = video.picture(&sample)?;
-        for p in rgba.chunks_exact_mut(4) {
-            p.swap(0, 2);
-        }
+        crate::cores::swap_red_blue(&mut rgba);
         if !each(rgba, w, h, time) {
             break;
         }
