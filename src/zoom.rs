@@ -243,8 +243,9 @@ impl Zoomed {
 
     /// Whether there is more of it than can be seen.
     pub fn has_more(&self) -> bool {
-        let r = self.view.0;
-        self.can_zoom() && (r.width() > self.canvas.width() || r.height() > self.canvas.height())
+        // (Less than half a pixel of the screen comes from rounding.)
+        let (r, least) = (self.view.0, 0.5 / self.ppp);
+        self.can_zoom() && (r.width() > self.canvas.width() + least || r.height() > self.canvas.height() + least)
     }
 
     /// Move it along, as far as there is more of it.
@@ -558,6 +559,21 @@ mod tests {
             let made = pic.at(20.0);
             for (i, p) in made.as_bytes(0).unwrap().as_chunks::<4>().0.iter().enumerate() {
                 assert_eq!(*p, [7, 5 + (i / 20) as u8, 10 + (i % 20) as u8, 255]);
+            }
+        }
+    }
+
+    /// All of a picture has nothing more to show, however its size was rounded.
+    #[test]
+    fn a_fitted_picture_stays_fitted() {
+        for area in [vec2(960.0, 580.0), vec2(1920.0, 1020.0)].map(|size| Rect::from_min_size(pos2(0.0, 0.0), size)) {
+            for size in [[1920, 1080], [2560, 1440], [3440, 1440], [1600, 900], [1200, 9000]] {
+                let mut z = Zoomed::filling();
+                z.place(size, area, 1.0);
+                assert!(!z.has_more(), "{size:?}");
+                z.move_with(Some(pos2(300.0, 300.0)));
+                z.move_with(Some(pos2(301.0, 300.0)));
+                assert!(!z.zoomed(), "{size:?}");
             }
         }
     }
