@@ -19,6 +19,7 @@ use crate::sound::{Chunk, Mixer, RATE};
 use crate::capture::Rect;
 use crate::clock::{Pace, RecClock, SLEPT};
 use crate::movie::{by_kind, RECORDED, WEBM_ONLY};
+use crate::savefile::{when_free, LONG_WAIT};
 use crate::mf;
 use crate::rec_native::REFRESH_AT_LEAST;
 use crate::settings::Settings;
@@ -778,7 +779,8 @@ const WORKING: [&str; 2] = ["sharecrab-replay-parts.mp4", by_kind("sharecrab-rep
 
 fn clean(folder: &Path) {
     for name in WORKING {
-        let _ = std::fs::remove_file(folder.join(name));
+        // (It shows the screen: a virus scanner that reads it doesn't keep it there.)
+        let _ = when_free(LONG_WAIT, crate::os::files::used, || std::fs::remove_file(folder.join(name)));
     }
 }
 
@@ -824,15 +826,20 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
             crate::applog::line(&format!("A replay's file details not cleared: {e}"));
         }
     }
-    let name = name.to_string_lossy();
-    let mut to = folder.join(format!("{name}.{RECORDED}"));
-    let mut n = 1;
-    while to.exists() {
-        to = folder.join(format!("{name} ({n}).{RECORDED}"));
-        n += 1;
-    }
-    crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(&whole, &to)).map_err(|e| e.to_string())?;
-    Ok(to)
+    let _ = std::fs::remove_file(parts);
+    place(&whole, folder, &name.to_string_lossy(), LONG_WAIT).map_err(|e| e.to_string())
+}
+
+/// The clip gets its name. A program that reads it for longer than `wait` leaves the working file to `clean`.
+fn place(whole: &Path, folder: &Path, name: &str, wait: std::time::Duration) -> std::io::Result<PathBuf> {
+    // (Asked anew each time: another file can get the name meanwhile.)
+    let put = |how: &dyn Fn(&Path) -> std::io::Result<()>| {
+        let _only = crate::os::files::Placing::start(&folder.join(format!("{name}.{RECORDED}")));
+        let to = crate::naming::free_path(folder, name, RECORDED);
+        how(&to).map(|()| to)
+    };
+    when_free(wait, crate::os::files::used, || put(&|to| std::fs::rename(whole, to)))
+        .or_else(|_| put(&|to| std::fs::copy(whole, to).map(drop).inspect_err(|_| _ = std::fs::remove_file(to))))
 }
 
 #[cfg(test)]
@@ -844,6 +851,26 @@ pub mod tests {
         format!("{name}.{RECORDED}")
     }
     use crate::sys::replay::tests::{memory, Easel};
+
+    /// A clip goes over no other file, and one that a program reads for long is copied.
+    #[test]
+    fn a_clip_that_is_read_for_long_is_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-clip-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join(WORKING[1]);
+        std::fs::write(&whole, b"a clip").unwrap();
+        std::fs::write(dir.join(named("clip")), b"another").unwrap();
+        // (1: others may only read.)
+        #[cfg(windows)]
+        let reads = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&whole).unwrap();
+        let to = place(&whole, &dir, "clip", std::time::Duration::ZERO).unwrap();
+        #[cfg(windows)]
+        drop(reads);
+        clean(&dir);
+        assert_eq!((to.file_name().unwrap().to_str().unwrap(), std::fs::read(&to).unwrap()), (named("clip (1)").as_str(), b"a clip".to_vec()));
+        assert!(std::fs::read(dir.join(named("clip"))).unwrap() == b"another" && !whole.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Replay hears the chosen microphone only with its tick, and choosing one never adds the tick.
     #[test]
