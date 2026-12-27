@@ -109,12 +109,12 @@ fn cut_out(img: &RgbaImage, Answer { mut mask, shape }: Answer, asked: (u32, u32
     // Stretch the answer to 0..1 (some models aren't exactly in that range).
     let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
     let span = (hi - lo).max(1e-6);
-    let kept = RgbaImage::from_fn(mw, mh, |x, y| image::Rgba([(((mask[(y * mw + x) as usize] - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8; 4]));
+    let kept = RgbaImage::from_fn(mw, mh, |x, y| image::Rgba([(((mask[(y * mw + x) as usize] - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8, 0, 0, 255]));
     let mut out = crate::shrink::resize(&kept, img.width(), img.height(), image::imageops::FilterType::Triangle);
     crate::cores::rows(&mut out, 4, |first, to| {
         let from = &img.as_raw()[first * 4..][..to.len()];
         for (to, [r, g, b, a]) in to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0) {
-            *to = [*r, *g, *b, ((*a as u32 * to[3] as u32 + 127) / 255) as u8];
+            *to = [*r, *g, *b, ((*a as u32 * to[0] as u32 + 127) / 255) as u8];
         }
     });
     out

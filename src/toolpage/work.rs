@@ -139,7 +139,7 @@ pub(super) fn thumbnail(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let (w, h) = (if small == 0 { SMALL_WIDTH } else { small }, if h == 0 { small.max(SMALL_WIDTH) } else { h });
     job.each(out, "thumbnail", None, |i| {
         let (w, h) = (w.min(i.width()), h.min(i.height()));
-        Ok(image::DynamicImage::ImageRgba8(i).thumbnail(w, h).into_rgba8())
+        Ok(crate::shrink::thumbnail(i, w, h))
     })
 }
 

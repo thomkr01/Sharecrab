@@ -35,7 +35,7 @@ fn show_until(img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
     }
     // (No screen shows it larger. The rest isn't kept as long as it's shown.)
     const LARGEST: (u32, u32) = (1600, 900);
-    let img = if img.width() > LARGEST.0 || img.height() > LARGEST.1 { image::DynamicImage::from(img).thumbnail(LARGEST.0, LARGEST.1).into_rgba8() } else { img };
+    let img = if img.width() > LARGEST.0 || img.height() > LARGEST.1 { crate::shrink::thumbnail(img, LARGEST.0, LARGEST.1) } else { img };
     let this = NOW.fetch_add(1, Ordering::SeqCst) + 1;
     later(move |cx| {
         cx.spawn(async move |cx| {

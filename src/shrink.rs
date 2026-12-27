@@ -43,7 +43,8 @@ impl Shrink {
 }
 
 /// The very picture that `image::imageops::resize` makes, in a part of its time and memory: the same sums in
-/// the same order, but one finished row after the other, on all cores.
+/// the same order, but one finished row after the other, on all cores. Only at see-through pixels the colours are others:
+/// what is stored under those isn't seen.
 pub fn resize(img: &RgbaImage, w: u32, h: u32, how: FilterType) -> RgbaImage {
     resize_on(crate::cores::MOST, img, w, h, how)
 }
@@ -59,8 +60,31 @@ pub fn resize_on(cores: usize, img: &RgbaImage, w: u32, h: u32, how: FilterType)
     }
     let (down, across) = (weights(img.height(), h, how), weights(img.width(), w, how));
     let (px, row) = (img.as_raw().as_slice(), img.width() as usize * 4);
-    crate::cores::rows_on(cores, &mut out, w as usize * 4, |first, to| made(px, row, &down[first..], &across, to));
+    // The rows with something see-through in them.
+    let clear: Vec<bool> = if crate::pngfile::opaque(img) { Vec::new() } else { px.chunks_exact(row).map(|r| r.as_chunks::<4>().0.iter().any(|p| p[3] != 255)).collect() };
+    crate::cores::rows_on(cores, &mut out, w as usize * 4, |first, to| {
+        made(px, row, &down[first..], &across, to);
+        if clear.is_empty() {
+            return;
+        }
+        for (to, down) in to.chunks_exact_mut(w as usize * 4).zip(&down[first..]) {
+            if clear[down.0..][..down.1.len()].contains(&true) {
+                keep_colours(px.as_chunks().0, img.width() as usize, std::slice::from_ref(down), &across, to);
+            }
+        }
+    });
     out
+}
+
+/// Fitted into this size, quickly.
+pub fn thumbnail(img: RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let img = image::DynamicImage::from(img);
+    let small = img.thumbnail(w, h).into_rgba8();
+    match img.as_rgba8() {
+        // (The library mixes in what is stored under see-through pixels.)
+        Some(img) if !crate::pngfile::opaque(img) => resize(img, small.width(), small.height(), FilterType::Triangle),
+        _ => small,
+    }
 }
 
 /// As large as it can be with no side longer than `side`, in the same shape.
@@ -166,8 +190,15 @@ pub fn at_scale(px: &[u8], [wide, high]: [u32; 2], scale: f64, [across, down]: &
 
 /// A see-through pixel has no colour to give: where some count, only the others make the colour.
 fn keep_colours(px: &[[u8; 4]], row: usize, down: &[(usize, Vec<f32>)], across: &[(usize, Vec<f32>)], to: &mut [u8]) {
+    // Filters that sharpen can make a solid pixel out of some that aren't.
+    let sharpens = |of: &[(usize, Vec<f32>)]| of.iter().any(|(_, k)| k.iter().any(|k| *k < 0.0));
+    let sharpens = sharpens(down) || sharpens(across);
     for (to, (top, rows)) in to.chunks_exact_mut(across.len() * 4).zip(down) {
-        for (to, (left, columns)) in to.as_chunks_mut::<4>().0.iter_mut().zip(across).filter(|(to, _)| !matches!(to[3], 0 | 255)) {
+        let clear: Vec<bool> = if sharpens { (0..row).map(|x| (0..rows.len()).any(|y| px[(top + y) * row + x][3] != 255)).collect() } else { Vec::new() };
+        for (to, (left, columns)) in to.as_chunks_mut::<4>().0.iter_mut().zip(across) {
+            if to[3] == 0 || to[3] == 255 && !(sharpens && clear[*left..][..columns.len()].contains(&true)) {
+                continue;
+            }
             let (mut sum, mut all) = ([0f32; 3], 0f32);
             for (y, down) in rows.iter().enumerate() {
                 for (from, across) in px[(top + y) * row + left..].iter().zip(columns) {
@@ -368,9 +399,19 @@ mod tests {
             let img = any(from.0, from.1);
             for how in kinds {
                 let right = image::imageops::resize(&img, to.0, to.1, how);
-                assert!(resize(&img, to.0, to.1, how) == right && resize_on(1, &img, to.0, to.1, how) == right, "{from:?} to {to:?}, {how:?}");
+                let ours = resize(&img, to.0, to.1, how);
+                assert!(ours == resize_on(1, &img, to.0, to.1, how) && ours.pixels().zip(right.pixels()).all(|(a, b)| a[3] == b[3]), "{from:?} to {to:?}, {how:?}");
+                let mut solid = img.clone();
+                solid.pixels_mut().for_each(|p| p[3] = 255);
+                assert!(resize(&solid, to.0, to.1, how) == image::imageops::resize(&solid, to.0, to.1, how), "{from:?} to {to:?}, {how:?}");
             }
         }
+        // (How solid they are is the same with see-through pixels.)
+        let mut any = |w: u32, h: u32| {
+            let mut img = any(w, h);
+            img.pixels_mut().for_each(|p| p[3] = 255);
+            img
+        };
         for (w, h, side) in [(1000, 401, 333), (17, 900, 256), (3, 2000, 100), (40, 30, 200)] {
             let img = any(w, h);
             let right = image::DynamicImage::from(img.clone()).resize(side, side, FilterType::Lanczos3).into_rgba8();

@@ -74,7 +74,7 @@ fn small(picture: &RenderImage, scale: f32) -> Option<RgbaImage> {
     picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
     let k = SIDE * scale / picture.width().max(picture.height()) as f32;
     let side = |v: u32| ((v as f32 * k.min(1.0)).round() as u32).max(1);
-    Some(image::imageops::thumbnail(&picture, side(picture.width()), side(picture.height())))
+    Some(crate::shrink::resize(&picture, side(picture.width()), side(picture.height()), image::imageops::FilterType::Triangle))
 }
 
 /// As the desktop gets it. It puts the corner at the pointer, so there is clear space before the picture.

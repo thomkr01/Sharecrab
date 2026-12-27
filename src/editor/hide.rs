@@ -23,12 +23,11 @@ pub fn blur(part: &RgbaImage) -> RgbaImage {
         spots.pixels_mut().for_each(|p| (0..3).for_each(|c| p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8));
     }
     // (Softened while it's small: that takes no time.)
-    let soft = image::imageops::blur(&spots, 1.0);
-    let mut out = crate::shrink::resize(&soft, part.width(), part.height(), FilterType::Gaussian);
+    let mut soft = image::imageops::blur(&spots, 1.0);
     if clear {
-        out.pixels_mut().for_each(|p| (0..3).for_each(|c| p[c] = (p[c] as u32 * 255 / p[3].max(1) as u32).min(255) as u8));
+        soft.pixels_mut().for_each(|p| (0..3).for_each(|c| p[c] = (p[c] as u32 * 255 / p[3].max(1) as u32).min(255) as u8));
     }
-    out
+    crate::shrink::resize(&soft, part.width(), part.height(), FilterType::Gaussian)
 }
 
 pub fn pixelate(part: &RgbaImage) -> RgbaImage {

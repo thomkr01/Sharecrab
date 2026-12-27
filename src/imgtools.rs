@@ -8,6 +8,11 @@ use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
+mod soft;
+#[cfg(test)]
+use soft::in_strips_of;
+use soft::{sharpened, softened};
+
 /// The grey behind the last picture for `see_through`.
 pub const GREY: u8 = 128;
 
@@ -451,7 +456,7 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
         Effect::Blur => {
             let soft = (strength.abs() / 8.0).max(0.1);
             // (It is the middle of up to `soft` + 3 rows on each side, three times.)
-            in_strips(img, 3 * (soft.ceil() as u32 + 3), |strip| imageops::fast_blur(strip, soft))
+            softened(img, 3 * (soft.ceil() as u32 + 3), |strip| imageops::fast_blur(strip, soft))
         }
         Effect::Sharpen => sharpened(img, (strength.abs() / 30.0).max(0.3), 1),
         Effect::FlipH | Effect::FlipV => {
@@ -525,44 +530,6 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
     if a.sharpness > 0.5 {
         out = sharpened(&out, 1.0, (40.0 - a.sharpness * 0.38).max(1.0) as i32);
     }
-    out
-}
-
-/// `imageops::unsharpen` on all cores, and each pixel stays as solid as it was.
-fn sharpened(img: &RgbaImage, soft: f32, from: i32) -> RgbaImage {
-    // (Rows further away than this don't count for each other.)
-    let mut out = in_strips(img, (soft * 4.0).ceil() as u32 + 4, |strip| imageops::unsharpen(strip, soft, from));
-    if !opaque(img) {
-        out.pixels_mut().zip(img.pixels()).for_each(|(to, was)| to[3] = was[3]);
-    }
-    out
-}
-
-/// Makes a picture in strips on all cores, each with so many rows around it as count for its own.
-fn in_strips(img: &RgbaImage, around: u32, make: impl Fn(&RgbaImage) -> RgbaImage + Sync) -> RgbaImage {
-    // A core makes no more at once than a picture in 4K has: `make` can take ten times the memory of its strip.
-    in_strips_of(1 << 23, img, around, make)
-}
-
-/// The same with about so many pixels in a strip at most.
-fn in_strips_of(pixels: u32, img: &RgbaImage, around: u32, make: impl Fn(&RgbaImage) -> RgbaImage + Sync) -> RgbaImage {
-    let (w, h) = img.dimensions();
-    let row = w as usize * 4;
-    // (A strip that is mostly the rows around it isn't worth a core.)
-    let cores = (h / (2 * around)).clamp(1, crate::cores::MOST as u32) as usize;
-    let most = (pixels / w.max(1)).max(4 * around);
-    if h <= most && crate::cores::usable(cores) == 1 {
-        return make(img);
-    }
-    let mut out = RgbaImage::new(w, h);
-    crate::cores::rows_on(cores, &mut out, row, |first, to| {
-        for (n, to) in to.chunks_mut(most as usize * row).enumerate() {
-            let first = first as u32 + n as u32 * most;
-            let (top, end) = (first.saturating_sub(around), (first + (to.len() / row) as u32 + around).min(h));
-            let done = if end - top == h { make(img) } else { make(&crate::shrink::cut(img, (0, top, w, end - top))) };
-            to.copy_from_slice(&done.as_raw()[(first - top) as usize * row..][..to.len()]);
-        }
-    });
     out
 }
 
@@ -991,6 +958,17 @@ mod tests {
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
     }
 
+    /// What isn't seen gives no colour to what is.
+    #[test]
+    fn a_clear_pixel_gives_no_colour() {
+        let img = RgbaImage::from_fn(64, 64, |x, y| if (16..48).contains(&x) && (16..48).contains(&y) { Rgba([230, 230, 230, 255]) } else { Rgba([0; 4]) });
+        for (n, made) in [resize(&img, 40, 40).unwrap(), resize(&img, 100, 0).unwrap(), effect(&img, Effect::Blur, 30.0), effect(&img, Effect::Sharpen, 50.0), crate::shrink::thumbnail(img.clone(), 20, 20)].into_iter().enumerate() {
+            // (Of one that is nearly clear, only few steps of its colour are kept while it's mixed.)
+            let wrong = made.pixels().find(|p| p[3] > 32 && p[0].abs_diff(230) > 12);
+            assert!(wrong.is_none(), "{n}: {wrong:?}");
+        }
+    }
+
     /// Only what is clear in the picture is clear in its GIF, also when the nearest colour is black.
     #[test]
     fn black_stays_solid_in_a_gif() {
@@ -1095,8 +1073,11 @@ mod tests {
                     made
                 };
                 assert!(effect(&img, Effect::Contrast, s) == solid_as_before(imageops::contrast(&img, s)), "contrast, {what}");
-                assert!(effect(&img, Effect::Blur, s) == imageops::fast_blur(&img, (s.abs() / 8.0).max(0.1)), "blur, {what}");
-                assert!(effect(&img, Effect::Sharpen, s) == solid_as_before(imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1)), "sharpen, {what}");
+                let mut solid = img.clone();
+                solid.pixels_mut().for_each(|p| p[3] = 255);
+                assert!(effect(&solid, Effect::Blur, s) == imageops::fast_blur(&solid, (s.abs() / 8.0).max(0.1)), "blur, {what}");
+                assert!(effect(&solid, Effect::Sharpen, s) == imageops::unsharpen(&solid, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
+                assert!(effect(&img, Effect::Sharpen, s).pixels().zip(img.pixels()).all(|(a, b)| a[3] == b[3]), "sharpen, {what}");
             }
         }
     }
