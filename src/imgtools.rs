@@ -340,16 +340,11 @@ pub fn combine(list: &[RgbaImage], vertical: bool, gap: u32) -> Option<RgbaImage
     }
     let (w, h) = combined(list.iter().map(|i| i.dimensions()), vertical, gap)?;
     let mut out = RgbaImage::new(w, h);
-    let mut at = 0i64;
+    let mut at = 0;
     for i in list {
         let (x, y) = if vertical { (0, at) } else { (at, 0) };
-        // (Nothing is there yet: one without see-through parts is simply copied.)
-        if opaque(i) {
-            crate::shrink::put(&mut out, i, (x as u32, y as u32));
-        } else {
-            imageops::overlay(&mut out, i, x, y);
-        }
-        at += (if vertical { i.height() } else { i.width() } + gap) as i64;
+        crate::shrink::put(&mut out, i, (x, y));
+        at += if vertical { i.height() } else { i.width() } + gap;
     }
     Some(out)
 }
@@ -589,7 +584,7 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
         let k = (*s as f32 / img.width() as f32).min(*s as f32 / img.height() as f32);
         let small = crate::shrink::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), FilterType::Lanczos3);
         let mut sq = RgbaImage::new(*s, *s);
-        imageops::overlay(&mut sq, &small, ((s - small.width()) / 2) as i64, ((s - small.height()) / 2) as i64);
+        crate::shrink::put(&mut sq, &small, ((s - small.width()) / 2, (s - small.height()) / 2));
         let mut b = std::io::Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(sq).write_to(&mut b, image::ImageFormat::Png).map_err(|e| e.to_string())?;
         Ok((*s, b.into_inner()))
@@ -1416,7 +1411,7 @@ mod colour_tests {
             for vertical in [false, true] {
                 let (step_x, step_y) = if vertical { (0, h + 2) } else { (w + 2, 0) };
                 let mut right = RgbaImage::new(if vertical { w } else { 3 * w + 4 }, if vertical { 3 * h + 4 } else { h });
-                (0i64..).zip(&list).for_each(|(n, i)| imageops::overlay(&mut right, i, n * step_x as i64, n * step_y as i64));
+                (0i64..).zip(&list).for_each(|(n, i)| imageops::replace(&mut right, i, n * step_x as i64, n * step_y as i64));
                 assert!(combine(&list, vertical, 2).unwrap() == right, "{w} x {h}");
             }
         }
