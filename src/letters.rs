@@ -77,9 +77,9 @@ pub fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayou
 
 /// How wide `draw_text` draws it.
 pub fn text_width(text: &str, size: f32) -> f32 {
-    use ab_glyph::Font;
+    use ab_glyph::{Font, FontRef};
     // (There the size is the row's height.)
-    label_font().map_or(0.0, |font| layout_text(&font, text, size * font.units_per_em().unwrap_or(1.0) / font.height_unscaled()).width)
+    font_bytes().and_then(|bytes| FontRef::try_from_slice(bytes).ok()).map_or(0.0, |font| layout_text(&font, text, size * font.units_per_em().unwrap_or(1.0) / font.height_unscaled()).width)
 }
 
 /// Where a text's letters are, from where it's placed (picture pixels).
@@ -275,5 +275,20 @@ pub fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The width is that of the font it's drawn in.
+    #[test]
+    fn a_text_is_as_wide_as_it_is_drawn() {
+        let (text, size) = ("MMMMMMMMMMMMMMMMMMMM", 40.0);
+        let mut pm = tiny_skia::Pixmap::new(1200, 80).unwrap();
+        draw_text(&mut pm, pos2(0.0, 0.0), text, Color32::BLACK, size, false);
+        let last = pm.pixels().iter().enumerate().filter(|(_, p)| p.alpha() > 0).map(|(i, _)| i % 1200).max().unwrap();
+        assert!((text_width(text, size) - last as f32).abs() < size * 0.15);
     }
 }
