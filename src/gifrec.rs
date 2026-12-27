@@ -172,7 +172,7 @@ fn before_picture(look: &crate::movie::Look, all: usize, i: usize) -> Result<(),
 }
 
 /// A pixel that is less than this opaque isn't seen in a GIF.
-const SEEN: u8 = 128;
+pub const SEEN: u8 = 128;
 /// No colour is here in the GIF yet.
 const NOTHING: u32 = 0xFF00_0000;
 

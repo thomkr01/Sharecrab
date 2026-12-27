@@ -218,6 +218,10 @@ pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, 
     if matches!(ext.as_str(), "bmp" | "gif") && w.max(h) > 65_535 {
         return Err(format!("a {} holds at most 65535×65535 pixels, this picture has {w}×{h}", ext.to_uppercase()));
     }
+    // (A GIF has no half see-through pixels, and its writer makes each one that is seen a little solid: a faint shadow
+    // would be a black block.)
+    let clear = (ext == "gif" && !opaque(img)).then(|| each_pixel(img, |[r, g, b, a]| if a < crate::gifrec::SEEN { [0; 4] } else { [r, g, b, 255] }));
+    let img = clear.as_ref().unwrap_or(img);
     Ok(match ext.as_str() {
         "png" => {
             let mut b = Vec::new();
@@ -923,6 +927,14 @@ mod tests {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
         let sharp = Adjust { sharpness: 80.0, ..Default::default() };
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
+    }
+
+    /// A GIF has no half see-through pixels: a faint shadow goes, and doesn't become a black block.
+    #[test]
+    fn a_faint_shadow_is_not_solid_in_a_gif() {
+        let img = RgbaImage::from_fn(64, 1, |x, _| if x < 32 { Rgba([200, 90, 10, 255]) } else { Rgba([0, 0, 0, 64 - x as u8]) });
+        let back = image::load_from_memory(&file_of(&img, "gif", 100).unwrap()).unwrap().into_rgba8();
+        assert!(back.pixels().take(32).all(|p| p[3] == 255) && back.pixels().skip(32).all(|p| p[3] == 0));
     }
 
     /// All effects are the very pictures that the library makes at once, whatever the size and the strength.
