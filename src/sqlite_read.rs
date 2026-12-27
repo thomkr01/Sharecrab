@@ -148,6 +148,9 @@ impl<'a> Db<'a> {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut stack = vec![(root, 0usize)];
+        // (All rows together aren't larger than their file. Without that, a page that goes on in itself, or many
+        // cells that name one row, would fill all memory.)
+        let mut left = self.b.len();
         // Depth first, children left to right: rows come out in row-id order.
         while let Some((n, depth)) = stack.pop() {
             if depth > 64 || !seen.insert(n) {
@@ -183,6 +186,7 @@ impl<'a> Db<'a> {
                         let cell = p.get(c..).ok_or_else(|| bad("cell"))?;
                         let (size, a) = varint(cell)?;
                         let (rowid, b2) = varint(&cell[a..])?;
+                        left = left.checked_sub(size as usize).ok_or_else(|| bad("cell"))?;
                         let payload = self.payload(&cell[a + b2..], size as usize)?;
                         out.push((rowid, self.record(&payload)?));
                     }
@@ -266,7 +270,7 @@ impl<'a> Db<'a> {
 /// Column names from a CREATE TABLE statement, and which one is the row id.
 fn columns_of(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>) {
     let (Some(a), Some(b)) = (sql.find('('), sql.rfind(')')) else { return (Vec::new(), None, Vec::new()) };
-    let inner = &sql[a + 1..b];
+    let inner = sql.get(a + 1..b).unwrap_or_default();
     let mut parts = Vec::new();
     let (mut depth, mut start, mut quote) = (0, 0, None::<char>);
     for (i, ch) in inner.char_indices() {
@@ -318,6 +322,74 @@ fn columns_of(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many cells of a page that are all the same large row.
+    #[test]
+    fn one_row_many_times_is_damage() {
+        const PAGE: usize = 4096;
+        let varint = |mut v: u64| {
+            let mut out = vec![(v & 0x7F) as u8];
+            while { v >>= 7; v > 0 } {
+                out.insert(0, (v & 0x7F) as u8 | 0x80);
+            }
+            out
+        };
+        let here = (PAGE - 12) * 32 / 255 - 23;
+        let (size, at) = ((here + (PAGE - 4) * 400) as u64, 3000usize);
+        let mut b = vec![0u8; 512 * PAGE];
+        b[..16].copy_from_slice(b"SQLite format 3\0");
+        (b[16], b[100]) = (0x10, 0x0D);
+        let cells = (at - 108) / 2;
+        b[103..105].copy_from_slice(&(cells as u16).to_be_bytes());
+        for i in 0..cells {
+            b[108 + i * 2..110 + i * 2].copy_from_slice(&(at as u16).to_be_bytes());
+        }
+        let blob = varint(12 + 2 * (size - 5));
+        let head = [varint(size), vec![1]].concat();
+        let start = at + head.len();
+        b[at..start].copy_from_slice(&head);
+        b[start] = blob.len() as u8 + 1;
+        b[start + 1..start + 1 + blob.len()].copy_from_slice(&blob);
+        b[start + here..start + here + 4].copy_from_slice(&2u32.to_be_bytes());
+        for page in 2..402u32 {
+            let o = (page as usize - 1) * PAGE;
+            b[o..o + 4].copy_from_slice(&(page + 1).to_be_bytes());
+        }
+        assert!(Db::open(&b).unwrap().tables().is_err());
+    }
+
+    #[test]
+    fn a_table_with_its_brackets_the_wrong_way_has_no_columns() {
+        assert_eq!(columns_of("CREATE TABLE a) b ("), columns_of("CREATE TABLE a ()"));
+    }
+
+    /// A row that says it is larger than the whole file, with a page that goes on in itself.
+    #[test]
+    fn a_row_larger_than_the_file_is_damage() {
+        const PAGE: usize = 65_536;
+        let varint = |mut v: u64| {
+            let mut out = vec![(v & 0x7F) as u8];
+            while { v >>= 7; v > 0 } {
+                out.insert(0, (v & 0x7F) as u8 | 0x80);
+            }
+            out
+        };
+        let size = 100_000_000_000u64;
+        let (u, m) = (PAGE as u64, (PAGE as u64 - 12) * 32 / 255 - 23);
+        let k = m + (size - m) % (u - 4);
+        let here = if k <= u - 35 { k } else { m } as usize;
+        let mut b = vec![0u8; 2 * PAGE];
+        b[..16].copy_from_slice(b"SQLite format 3\0");
+        b[17] = 1; // pages of 65,536
+        (b[100], b[104]) = (0x0D, 1); // a leaf with one cell
+        b[108..110].copy_from_slice(&30_000u16.to_be_bytes());
+        let head = [varint(size), varint(1)].concat();
+        b[30_000..30_000 + head.len()].copy_from_slice(&head);
+        let next = 30_000 + head.len() + here;
+        b[next..next + 4].copy_from_slice(&2u32.to_be_bytes());
+        b[PAGE..PAGE + 4].copy_from_slice(&2u32.to_be_bytes());
+        assert!(Db::open(&b).unwrap().tables().is_err());
+    }
 
     /// A database written by SQLite itself (the C library, in tests only): many rows over several
     /// pages, text too long for one page, a column added later, UTF-16 text. Read back in Rust,
