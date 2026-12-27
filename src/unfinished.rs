@@ -24,6 +24,9 @@ pub struct About {
     /// How often a start has tried to finish it.
     #[serde(default)]
     pub tried: u32,
+    /// How many starts had no room for it.
+    #[serde(default)]
+    pub no_room: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -45,6 +48,8 @@ pub struct Note {
 
 /// What was in the way can be gone at the next start. After these the file stays as it is.
 const TRIES: u32 = 2;
+/// So many starts wait for room.
+const WAIT_FOR_ROOM: u32 = 10;
 /// How long another program (a virus scanner) can have a file.
 const BUSY: Duration = Duration::from_secs(5);
 /// A note that says nothing is being written, or was cut off then.
@@ -192,6 +197,12 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
         };
         // (No try: a drive that is full now can have room at the next start.)
         if let Err(why) = has_room(&about) {
+            about.no_room += 1;
+            if about.no_room >= WAIT_FOR_ROOM {
+                give_up(about, note, &file, why);
+                continue;
+            }
+            let _ = write(&file, &about);
             faults::say(format!("A recording that broke off can't be finished yet. {why} Make room, then start Sharecrab again."));
             note.stays();
             continue;
@@ -220,14 +231,19 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
             note.stays();
             continue;
         }
-        let stays = about.gif.as_ref().map_or_else(|| format!("stays here: {}", about.path), |gif| format!("stays here for {} days: {}", WAITS.as_secs() / (24 * 3600), gif.kept));
-        faults::report_as(Code::Record, format!("A recording that broke off couldn't be finished. What there is of it {stays}"), why);
-        if about.gif.is_some() {
-            // (No start tries it again, but its file is safe as long as there is a note.)
-            about.tried = TRIES + 1;
-            let _ = write(&file, &about);
-            note.stays();
-        }
+        give_up(about, note, &file, why);
+    }
+}
+
+/// No start tries it again. The person is told where what there is of it stays.
+fn give_up(mut about: About, note: Note, file: &File, why: String) {
+    let stays = about.gif.as_ref().map_or_else(|| format!("stays here: {}", about.path), |gif| format!("stays here for {} days: {}", WAITS.as_secs() / (24 * 3600), gif.kept));
+    faults::report_as(Code::Record, format!("A recording that broke off couldn't be finished. What there is of it {stays}"), why);
+    if about.gif.is_some() {
+        // (Its file is safe as long as there is a note.)
+        about.tried = TRIES + 1;
+        let _ = write(file, &about);
+        note.stays();
     }
 }
 
@@ -414,6 +430,38 @@ mod tests {
         let _ = std::fs::remove_file(&note);
         std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(tried, Some(0));
+    }
+
+    /// A drive that stays full: after so many starts the person is told, once, and the pictures stay.
+    #[test]
+    fn a_gif_does_not_wait_for_room_for_ever() {
+        const NAME: &str = "unfinished::tests::a_gif_does_not_wait_for_room_for_ever";
+        if crate::oldfiles::in_a_folder_of_its_own(NAME).is_none() {
+            return;
+        }
+        static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        faults::tell_through(|told| {
+            SAID.lock().unwrap().push(match told {
+                faults::Told::Says(says) => says,
+                faults::Told::Fault(fault) => fault.why,
+            });
+        });
+        let dir = own_folder("never-room");
+        let kept = dir.join("pictures.tmp");
+        std::fs::write(&kept, b"pictures").unwrap();
+        std::fs::write(dir.join("drive is full"), b"").unwrap();
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+        let runs = note_in(&folder(), &About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
+        let note = runs.path.clone();
+        std::mem::ManuallyDrop::new(runs).file = None;
+        let told = || SAID.lock().unwrap().iter().filter(|says| says.contains("stays here for 90 days")).count();
+        for start in 1..=WAIT_FOR_ROOM + 2 {
+            finish_all(|_, _| {});
+            assert_eq!(told(), usize::from(start >= WAIT_FOR_ROOM), "{start}");
+            assert!(kept.exists() && note.exists());
+        }
+        let _ = std::fs::remove_file(&note);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The pictures are read into a second file, and the GIF comes beside it: one drive needs room for both.
