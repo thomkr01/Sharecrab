@@ -197,12 +197,19 @@ pub fn start() {
 
 /// A message while a program without a window waits. It goes when this is dropped.
 pub struct Meanwhile {
-    _offer: Option<sharecrab_linux::notices::Offer>,
+    _open: std::sync::mpsc::Sender<()>,
 }
 
 impl Meanwhile {
     pub fn say(says: &str) -> Meanwhile {
-        Meanwhile { _offer: sharecrab_linux::notices::offer(crate::APP_NAME, says, &[], |_| {}).ok() }
+        let (says, (_open, closed)) = (says.to_string(), std::sync::mpsc::channel());
+        // (The desktop's message part can take long to answer, and the start doesn't wait for that.)
+        crate::faults::spawn(crate::faults::Code::Program, move || {
+            let _offer = sharecrab_linux::notices::offer(crate::APP_NAME, &says, &[], |_| {});
+            // (The start waits no longer than that.)
+            let _ = closed.recv_timeout(std::time::Duration::from_secs(crate::updates::FINISHING_TAKES + 60));
+        });
+        Meanwhile { _open }
     }
 }
 
