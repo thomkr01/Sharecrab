@@ -60,7 +60,7 @@ pub fn note(about: &About) -> Option<Note> {
     note_in(&folder(), about).inspect_err(|e| crate::applog::line(&format!("The recording has no note: {e}"))).ok()
 }
 
-fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
+pub(crate) fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
     std::fs::create_dir_all(folder)?;
     let path = folder.join(format!("{:x}.json", crate::naming::random_u64()));
     let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;

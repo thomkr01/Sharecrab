@@ -35,7 +35,8 @@ pub struct Recording {
     /// `NameInfo::window`.
     window: String,
     /// For the next start, should this one not come to the end of the recording.
-    _note: Option<unfinished::Note>,
+    /// Goes when nothing is left to do for the next start.
+    note: Option<unfinished::Note>,
 }
 
 /// The drive with the temporary files takes no more of a GIF. (Only that file goes there, and it's removed at the end:
@@ -173,7 +174,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let kept = crate::gifrec::Kept::new();
     let begun = if gif { kept.path.clone() } else { target.clone() };
     let window_name = info.window();
-    let _note = unfinished::note(&About {
+    let note = unfinished::note(&About {
         path: target.to_string_lossy().into_owned(),
         size: (w as u32, h as u32),
         window: window_name.clone(),
@@ -227,7 +228,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         #[cfg(windows)]
         game,
         window: window_name,
-        _note,
+        note,
     })
 }
 
@@ -264,6 +265,8 @@ pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()>
     let over = Over(shared.clone());
     crate::working::spawn_as(Code::Record, move || {
         let _over = over;
+        // (Named here, or it would go before this thread begins.)
+        let _note = rec.note;
         rec.native.discard();
         let _ = std::fs::remove_file(&rec.begun);
         for f in crate::audio::wav_paths(&crate::audio::AudioPlan::of(&shared.settings()), &rec.begun.with_extension("")) {
@@ -368,6 +371,8 @@ fn tell_missing(shared: &Shared, clips: &Clips) {
 pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
     crate::working::spawn_as(Code::Record, move || {
+        // (Named here, or it would go before this thread begins.)
+        let note = rec.note;
         // One channel per toast. A click can arrive before or after finalization.
         // Dropping the sender on any failure cancels the pending open.
         let ready = shared.settings().show_notification.then(|| crate::toast::recording(rec.gif));
@@ -397,7 +402,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             Err(e) => {
                 let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, match (there, rec.gif) {
-                    (true, true) => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
+                    (true, true) if note.is_some() => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
                     (true, false) => "The recording couldn't be finished. What there is of it stays in the folder of the recordings.",
                     _ => "The recording couldn't be finished.",
                 });
@@ -470,7 +475,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
     })
 }
 
-/// Another GIF got the name while this one was recorded.
+/// Another GIF got the name while this one was recorded. Its note goes too, but only after its pictures.
 #[test]
 fn a_gif_that_is_thrown_away_takes_no_other_along() {
     let dir = std::env::temp_dir().join(format!("sharecrab-abort-{:x}", naming::random_u64()));
@@ -481,6 +486,10 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
     let area = Rect { x: 0, y: 0, w: 64, h: 64 };
     let kept = crate::gifrec::Kept::new();
     let begun = kept.path.clone();
+    let notes = dir.join("notes");
+    let gif = Some(Gif { kept: begun.to_string_lossy().into_owned(), dither: true });
+    let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), gif, ..Default::default() }).ok();
+    assert!(note.is_some());
     let extras = crate::rec_native::Extras { kept, ..Default::default() };
     let native = crate::rec_native::start_with(area, 10, false, false, target.clone(), 1000, true, Default::default(), extras).unwrap();
     std::fs::write(&target, b"the first GIF").unwrap();
@@ -496,9 +505,10 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
         #[cfg(windows)]
         game: false,
         window: String::new(),
-        _note: None,
+        note,
     };
     abort(shared, rec).join().unwrap();
     assert!(target.exists() && !begun.exists());
+    assert_eq!(std::fs::read_dir(&notes).unwrap().count(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
