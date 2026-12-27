@@ -62,7 +62,11 @@ all | oddvideos::a_conversion_to_end | is the second half of another test, which
 windows | rec_native::tests::bitrates_on_moving_pictures | measures bitrates
 windows | rec_native::tests::gif_before_and_after | compares two ways to make a GIF
 all | squeeze::tests::squeeze_real_screenshots | reads the screenshots of a real user
-all | textsearch::tests::text_search_speed | measures speed
+all | history::tests::history_speed_with_many | measures speed
+all | movefiles::tests::move_speed_with_many | measures speed
+all | stats::tests::stats_speed_with_many | measures speed
+all | textindex::tests::index_speed_with_many | measures speed
+all | textsearch::tests::search_speed_with_many | measures speed
 all | updates::hourly_check_cost::an_hourly_check_is_cheap | asks GitHub, which allows few questions in an hour
 all | updates::tests::reads_a_real_release | asks GitHub, which allows few questions in an hour
 all | updates::tests::reads_the_project_repository | asks GitHub, which allows few questions in an hour
