@@ -172,9 +172,7 @@ pub fn show_tray_menu(_: &Arc<Shared>, _: bool) {
 pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
     // Over a fullscreen game nothing pops up: it waits in Sharecrab's window.
     let game = shared.settings().never_leave_fullscreen && !from_ui && crate::gamecap::fullscreen_foreground().is_some();
-    if game {
-        native::message("Clipboard ready to upload", "Open Sharecrab to see it and upload it.");
-    } else {
+    if !game {
         native::show_main();
     }
     let shared = shared.clone();
@@ -183,6 +181,11 @@ pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
             let sizes = content.sizes();
             (content, sizes)
         });
+        if game && found.is_some() {
+            native::message("Clipboard ready to upload", "Open Sharecrab to see it and upload it.");
+        } else if game {
+            native::message("Nothing to upload", "The clipboard has no picture, file or text to upload.");
+        }
         shared.send(Event::ClipboardPreview(!game, found))
     });
 }
