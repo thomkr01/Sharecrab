@@ -200,7 +200,10 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         *a = actions;
     }
     *BAR_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    // (Switched once more at once, it has to be there to be closed.)
+    let (made, is_made) = std::sync::mpsc::channel::<()>();
     own_thread(move || unsafe {
+        let _made = made;
         class("SharecrabActions", Some(bar_proc), IDC_ARROW);
         let n = BAR_ACTIONS.lock().map(|a| a.len()).unwrap_or(0) as i32;
         let size = |dpi: u32| ((GRIP + n * BUTTON) * dpi as i32 / 96, BUTTON * dpi as i32 / 96);
@@ -225,6 +228,7 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         ShowWindow(win, SW_SHOWNOACTIVATE);
         win
     });
+    let _ = is_made.recv_timeout(std::time::Duration::from_secs(1));
 }
 
 /// The toolbar's place (to remember it). None: it's closed, or has none yet.
@@ -440,5 +444,18 @@ unsafe fn ring_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         _ => DefWindowProcW(w, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switched_twice_at_once_it_is_closed() {
+        toggle_toolbar(Vec::new(), None);
+        assert!(toolbar_open());
+        toggle_toolbar(Vec::new(), None);
+        assert!(!toolbar_open());
     }
 }
