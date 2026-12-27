@@ -242,11 +242,14 @@ pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, 
 }
 
 fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
-    let a = s[3] as u32;
-    for k in 0..3 {
-        d[k] = ((s[k] as u32 * a + d[k] as u32 * (255 - a)) / 255) as u8;
+    // (What is seen of the pixel below counts, and not the colour that is stored for what isn't.)
+    let (a, below) = (s[3] as u32 * 255, d[3] as u32 * (255 - s[3] as u32));
+    if a + below > 0 {
+        for k in 0..3 {
+            d[k] = ((s[k] as u32 * a + d[k] as u32 * below) / (a + below)) as u8;
+        }
+        d[3] = ((a + below) / 255) as u8;
     }
-    d[3] = (a + d[3] as u32 * (255 - a) / 255) as u8;
 }
 
 fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
@@ -334,12 +337,9 @@ pub fn watermark(img: &RgbaImage, text: &str, size: f32, opacity: f32) -> Option
     for (d, s) in out.pixels_mut().zip(pm.data().chunks_exact(4)) {
         let cover = s[3] as u32 * a as u32 / 255;
         if cover > 0 {
-            for k in 0..3 {
-                // Premultiplied text colour.
-                let c = s[k] as u32 * 255 / s[3].max(1) as u32;
-                d[k] = ((c * cover + d[k] as u32 * (255 - cover)) / 255) as u8;
-            }
-            d[3] = d[3].max(cover as u8);
+            // (The text's colour comes multiplied with how solid it is.)
+            let c = |k: usize| (s[k] as u32 * 255 / s[3] as u32) as u8;
+            over(d, &Rgba([c(0), c(1), c(2), cover as u8]));
         }
     }
     Some(out)
@@ -935,6 +935,20 @@ mod tests {
         let img = RgbaImage::from_fn(64, 1, |x, _| if x < 32 { Rgba([200, 90, 10, 255]) } else { Rgba([0, 0, 0, 64 - x as u8]) });
         let back = image::load_from_memory(&file_of(&img, "gif", 100).unwrap()).unwrap().into_rgba8();
         assert!(back.pixels().take(32).all(|p| p[3] == 255) && back.pixels().skip(32).all(|p| p[3] == 0));
+    }
+
+    /// What is stored under a see-through pixel isn't seen in what is drawn over it.
+    #[test]
+    fn a_text_over_nothing_keeps_its_colour() {
+        let of = |under: u8| {
+            let mut d = Rgba([under, under, under, 0]);
+            over(&mut d, &Rgba([255, 255, 255, 100]));
+            d
+        };
+        assert_eq!((of(0), of(255)), (Rgba([255, 255, 255, 100]), Rgba([255, 255, 255, 100])));
+        let mut solid = Rgba([10, 20, 30, 255]);
+        over(&mut solid, &Rgba([250, 250, 250, 51]));
+        assert_eq!(solid, Rgba([58, 66, 74, 255]));
     }
 
     /// All effects are the very pictures that the library makes at once, whatever the size and the strength.
