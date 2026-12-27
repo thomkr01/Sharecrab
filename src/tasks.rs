@@ -982,12 +982,13 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     if st.analyze {
         start_analysis(shared.clone(), img.clone());
     }
-    if st.qr {
-        let codes = faults::run(Code::ReadText, || crate::extras::qr_read(&img)).unwrap_or_default();
+    let codes = if st.qr { faults::run(Code::ReadText, || crate::extras::qr_read(&img)).unwrap_or_default() } else { Vec::new() };
+    // (The window copies what they say, so the picture is copied before.)
+    let tell_codes = || {
         if !codes.is_empty() {
-            shared.send(Event::QrFound(codes));
+            shared.send(Event::QrFound(codes.clone()));
         }
-    }
+    };
     if st.ocr {
         start_ocr(shared.clone(), img.clone());
     }
@@ -996,14 +997,19 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         if st.copy_image && faults::attempt(Code::CopyPicture, || copy_image(&img)).is_some() {
             shared.send(Event::Status("Copied to clipboard".into()));
         }
+        tell_codes();
         return true;
     }
-    let Some((bytes, ext)) = encode_somehow(&img, &s) else { return false };
+    let Some((bytes, ext)) = encode_somehow(&img, &s) else {
+        tell_codes();
+        return false;
+    };
     if st.copy_image {
         // The saved PNG goes on the clipboard as it is: encoded once, small, quick to paste.
         let saved_png = (ext == "png").then_some(&bytes[..]);
         faults::attempt(Code::CopyPicture, || copy_image_with(&img, saved_png));
     }
+    tell_codes();
     let path = if st.save && st.save_dialog {
         // After-capture step "Save image to file with dialog".
         let suggested = new_path(&s, &info, window_capture, ext);
