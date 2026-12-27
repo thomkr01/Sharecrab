@@ -43,6 +43,12 @@ impl App {
             || !self.reviews.is_empty()
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
+            // What was read or typed, and waits in the window.
+            || self.ocr.is_some()
+            || self.clip.is_some()
+            || self.text_upload.is_some()
+            || self.link_upload.is_some()
+            || self.report.is_some()
             || !self.pins.is_empty()
             // Another window of its own, as the viewer's.
             || cx.windows().len() > 1;
