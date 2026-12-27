@@ -1,6 +1,7 @@
 //! Which way a video is played on Windows: on the graphics card that shows it, on another or without one. And
 //! what stays open of it between two places.
 
+use super::jump::can_get_stuck;
 use super::{gpu_manager, manager_for, open, play_with, CardFrames, Open, Session, Trim};
 use crate::playback::{Card, Output, View};
 use std::cell::Cell;
@@ -44,9 +45,12 @@ impl Kept {
         Ok((done, kept))
     }
 
-    /// For the next place. In an MKV only the first jump of a reader is sure to be right, see `Stills::read`.
+    /// For the next place. In an MKV only the first jump of a reader is sure to be right, see `Stills::read`,
+    /// and a decoder that can get stuck isn't sent elsewhere.
     fn stays(self, path: &Path) -> Option<Kept> {
-        crate::mp4meta::is_mp4(path).then_some(self)
+        let Open { reader, stream, gpu, .. } = &self.open;
+        let stuck = unsafe { can_get_stuck(reader, *stream, gpu.is_some()) };
+        (crate::mp4meta::is_mp4(path) && !stuck).then_some(self)
     }
 }
 
@@ -122,4 +126,14 @@ pub fn play_on(view: &View, path: &Path, start: f64, kept: &mut Option<Kept>, mu
 #[cfg(test)]
 pub fn play_soft(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
     Kept::begin(&Default::default(), path, 0., None, None, &mut emit).map(|_| ())
+}
+
+/// Without the graphics card, what played isn't kept for the next place: its decoder could wait for ever.
+#[test]
+fn a_decoder_that_can_get_stuck_is_not_kept() {
+    let _s = Session::start().unwrap();
+    let file = super::jump::short_clip();
+    let (done, open) = Kept::begin(&Default::default(), &file, 0., None, None, &mut |_, _| true).unwrap();
+    assert!(done && open.stays(&file).is_none());
+    std::fs::remove_file(&file).unwrap();
 }

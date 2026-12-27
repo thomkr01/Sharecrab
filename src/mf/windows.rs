@@ -1,5 +1,7 @@
 //! Reading and writing videos with Windows' own video system (Media Foundation).
 
+#[path = "windows/jump.rs"]
+mod jump;
 #[path = "windows/live.rs"]
 mod live;
 #[path = "windows/play.rs"]
@@ -2396,28 +2398,6 @@ impl Stills {
             let length = reader_length(&reader).unwrap_or(i64::MAX);
             Ok(Stills { reader, stream, pictures: pictures.into(), late, length, seen: 0, used: false, jumped: None, opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
         }
-    }
-
-    /// Read on from the key picture at or before `time` (100 ns).
-    pub fn jump(&mut self, time: i64) -> Result<(), String> {
-        let to = (time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0));
-        unsafe {
-            let used = std::mem::replace(&mut self.used, true);
-            self.jumped = None;
-            match self.reader.jump(to) {
-                // (No reader can jump in a file without an index.)
-                Err(_) if used && self.reader.lands(self.stream, to).is_ok() => self.anew(to),
-                done => done.map(|to| self.jumped = Some(to).filter(|_| used)).map_err(|e| e.to_string()),
-            }
-        }
-    }
-
-    /// Another reader takes over, from the key picture at or before `to`.
-    unsafe fn anew(&mut self, to: i64) -> Result<(), String> {
-        let (path, gpu, room) = &self.opened;
-        let new = Stills::with(path, gpu.as_ref(), room, Session::start()?)?;
-        *self = Stills { used: true, _trim: self._trim.take(), ..new };
-        self.reader.jump(to).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// The next picture and its time, until the video ends.
