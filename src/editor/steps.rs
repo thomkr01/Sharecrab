@@ -52,20 +52,45 @@ impl Before {
     }
 }
 
-#[derive(Default)]
 pub struct Steps {
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// So many steps lead to the picture that was opened or saved last. None: none does any more.
+    saved: Option<usize>,
+}
+
+impl Default for Steps {
+    fn default() -> Steps {
+        Steps { undo: Vec::new(), redo: Vec::new(), saved: Some(0) }
+    }
 }
 
 impl Steps {
     /// Something changes now: what was drawn before it. If the picture changes too, `changes` comes next.
     pub fn add(&mut self, shapes: Vec<Shape>, number: Numbering) {
+        // (What comes after a step that was taken back takes the place of what was there.)
+        self.saved = self.saved.filter(|n| *n <= self.undo.len());
         self.undo.push(Step { picture: Before::Same, shapes, number });
         if self.undo.len() > MOST {
             self.undo.remove(0);
+            self.saved = self.saved.and_then(|n| n.checked_sub(1));
         }
         self.redo.clear();
+    }
+
+    /// Something changed in the newest step, which can have been saved already.
+    pub fn touched(&mut self) {
+        self.saved = self.saved.filter(|n| *n != self.undo.len());
+    }
+
+    /// The picture is saved as it is now.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.undo.len());
+    }
+
+    /// Whether it is the one that was opened or saved last.
+    pub fn is_saved(&self) -> bool {
+        self.saved == Some(self.undo.len())
     }
 
     /// The picture `was` like this before the newest step's change, and differs only in `area` (None: anywhere).

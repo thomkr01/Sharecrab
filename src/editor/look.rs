@@ -202,7 +202,7 @@ mod tests {
         mouse(&mut e, Press::Drag, MouseButton::Middle, pos2(480.0, 290.0));
         assert_eq!(e.look.view.0.min - was.min, vec2(40.0, -10.0));
         mouse(&mut e, Press::Up, MouseButton::Middle, pos2(480.0, 290.0));
-        assert!(!e.look.moving() && !e.steps.can_undo() && !e.changed);
+        assert!(!e.look.moving() && !e.steps.can_undo() && !e.unsaved());
         turn(&mut e, AREA.center(), 1000.0, 1000.0, Modifiers::default());
         assert!((e.look.view.0.min - AREA.min - vec2(BESIDE, BESIDE)).length() < 1.0);
         turn(&mut e, AREA.center(), -1000.0, -1000.0, Modifiers::default());

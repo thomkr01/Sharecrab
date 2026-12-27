@@ -98,7 +98,6 @@ pub struct Editor {
     typing: Option<(Pos2, String)>,
     /// How many texts were typed: each has its own text box, with its own caret.
     typed: usize,
-    pub changed: bool,
     /// The photo editor's adjustments, while open: the picture before them and the settings.
     adjusting: Option<(Arc<RgbaImage>, Adjust)>,
     /// The sliders while one is dragged.
@@ -238,7 +237,6 @@ impl Editor {
             hand: None,
             typing: None,
             typed: 0,
-            changed: false,
             adjusting: None,
             sliding: None,
             adjust_open: false,
@@ -266,14 +264,16 @@ impl Editor {
         }
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    pub fn edited(self) -> Editor {
-        Editor { changed: true, ..self }
+    /// Something is drawn on it, for trying out what asks about that.
+    pub fn draw_something(&mut self) {
+        self.commit(Shape::new(Kind::Rect, pos2(1.0, 1.0), pos2(5.0, 5.0), self.style));
     }
 
     /// Edits that aren't saved yet (a text still being typed counts).
     pub fn unsaved(&self) -> bool {
-        self.changed || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
+        // (What was drawn and deleted again leaves the opened picture as it was, too.)
+        let as_opened = self.saved.is_none() && self.shapes.is_empty() && Arc::ptr_eq(&self.base, &self.original);
+        !(self.steps.is_saved() || as_opened) || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
     }
 
     /// Closing it now would lose something: edits, or a new capture that isn't finished.
@@ -283,7 +283,7 @@ impl Editor {
 
     /// Saved as this picture in the history: nothing left to ask about.
     pub fn mark_saved(&mut self, id: u64) {
-        self.changed = false;
+        self.steps.mark_saved();
         self.saved = Some(id);
     }
 
@@ -369,7 +369,7 @@ impl Editor {
                 f(s);
             }
         }
-        self.changed = true;
+        self.steps.touched();
     }
 
     fn delete_selected(&mut self) {
@@ -919,7 +919,6 @@ impl Editor {
             Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::Point { orig, .. } | SelDrag::Rotate { orig, .. }) => {
                 if orig != self.shapes {
                     self.steps.add(orig, self.step);
-                    self.changed = true;
                     self.sel_snapped = false;
                 }
             }
@@ -951,7 +950,6 @@ impl Editor {
     fn snapshot(&mut self) {
         self.end_select_drag(f32::INFINITY);
         self.steps.add(self.shapes.clone(), self.step);
-        self.changed = true;
     }
 
     fn state(&mut self) -> State {
@@ -984,7 +982,6 @@ impl Editor {
     }
 
     fn go_to(&mut self, (base, shapes, step): State) {
-        self.changed = true;
         self.show_base(base);
         (self.shapes, self.step) = (shapes, step);
     }
@@ -1792,7 +1789,7 @@ impl Editor {
         self.steps.changes(&self.base, None);
         self.base = base;
         // (Saved with the panel open: this is a new change, and no new step.)
-        self.changed = true;
+        self.steps.touched();
     }
 
     /// Turn or mirror the picture. Drawings are turned with it: drawn in first.
@@ -2295,6 +2292,46 @@ mod tests {
     use crate::signs::Piece;
     use super::*;
 
+    /// Closing asks only when the picture is another one than the one that was opened or saved last.
+    #[test]
+    fn undone_changes_ask_nothing() {
+        let mut e = white(200, 100);
+        let draw = |e: &mut Editor, x: f32| e.commit(Shape::new(Kind::Rect, pos2(x, 10.0), pos2(x + 20.0, 40.0), STYLE));
+        draw(&mut e, 10.0);
+        e.raster_op(Tool::Redact, pos2(20.0, 20.0), pos2(60.0, 50.0));
+        assert!(e.unsaved());
+        e.undo();
+        assert!(e.unsaved());
+        e.undo();
+        assert!(!e.unsaved());
+        e.redo();
+        assert!(e.unsaved());
+        // Back past what was saved is a change, and forward to it again is none.
+        e.mark_saved(7);
+        e.undo();
+        assert!(e.unsaved() && e.saved().is_none());
+        e.redo();
+        assert_eq!(e.saved(), Some(7));
+        // Another drawing in its place can't be undone to it any more.
+        e.undo();
+        draw(&mut e, 50.0);
+        e.undo();
+        assert!(e.unsaved());
+        // More steps than are kept: the first one can't be reached.
+        let mut e = white(200, 100);
+        (0..70).for_each(|x| draw(&mut e, x as f32));
+        while e.steps.can_undo() {
+            e.undo();
+        }
+        assert!(e.unsaved());
+        // Drawn and deleted again: nothing is left of it.
+        let mut e = white(200, 100);
+        draw(&mut e, 10.0);
+        e.selected = vec![0];
+        e.delete_selected();
+        assert!(!e.unsaved());
+    }
+
     /// Tests that copy drawings take turns (the copied drawings are one for the whole program).
     static CLIP_TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
@@ -2796,12 +2833,12 @@ mod tests {
         let text = e.text(pos2(20.0, 40.0), "one".into());
         e.add_for_test(text);
         let was = e.shapes.clone();
-        (e.selected, e.changed) = (vec![0], false);
+        (e.selected, e.steps) = (vec![0], Steps::default());
         e.sel_drag = Some(SelDrag::Move { start: pos2(20.0, 40.0), orig: was.clone() });
         e.drag_select(pos2(90.0, 90.0), 1.0, false, false);
         assert!(e.shapes != was);
         e.set_tool(Tool::Rect);
-        assert!(e.changed && e.sel_drag.is_none());
+        assert!(e.unsaved() && e.sel_drag.is_none());
         e.undo();
         assert!(e.shapes == was);
     }
@@ -3409,7 +3446,7 @@ mod tests {
         assert!(!e.is_original(&drawn));
         e.undo();
         let back = e.finish();
-        assert!(e.is_original(&back) && e.unsaved());
+        assert!(e.is_original(&back) && !e.unsaved(), "nothing is left to ask about");
     }
 
     /// Turning with the grip: near a quarter turn it settles on it (Alt: freely); a turned box is

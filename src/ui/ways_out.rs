@@ -22,7 +22,11 @@ impl Unsaved {
         let picture = || image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
         let editor = |pending| crate::editor::Editor::new(picture(), None, pending);
         match self {
-            Unsaved::EditedPicture => app.put_editor(editor(None).edited(), cx),
+            Unsaved::EditedPicture => {
+                let mut edited = editor(None);
+                edited.draw_something();
+                app.put_editor(edited, cx)
+            }
             Unsaved::CaptureInEditor => app.put_editor(editor(Some(as_it_is("Region"))), cx),
             Unsaved::WaitsForEditor => app.next_editors.push_back(editor(Some(as_it_is("Region")))),
             Unsaved::AskedInOwnWindow => app.reviews.push((Arc::new(picture()), as_it_is("Region"))),

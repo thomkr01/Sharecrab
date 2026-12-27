@@ -405,7 +405,7 @@ impl App {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
                     app.open_editor_file(&p, cx);
                     if let Some(ed) = &app.editor {
-                        ed.update(cx, |ed, _| ed.changed = true);
+                        ed.update(cx, |ed, _| ed.draw_something());
                     }
                     app.ask_leave(Leave::Close);
                 }
