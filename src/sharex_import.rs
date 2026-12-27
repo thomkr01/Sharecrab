@@ -85,7 +85,9 @@ fn media_in(dir: &Path, inside: bool) -> Files {
             let Ok(md) = e.metadata() else { continue };
             let p = e.path();
             if md.is_dir() {
-                if inside {
+                // (ShareX can save to a whole drive: what was deleted there, and Windows' own folder, stay out.)
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if inside && !["$recycle.bin", "system volume information"].contains(&name.as_str()) && !name.starts_with(".trash") {
                     walk(&p, true, out);
                 }
             } else if md.is_file() && is_media(&p) {
@@ -1332,6 +1334,18 @@ mod tests {
     }
 
     /// A damaged settings file is said, a missing one isn't.
+    #[test]
+    fn deleted_pictures_stay_deleted() {
+        let d = std::env::temp_dir().join(format!("sharecrab-bin-{:x}", crate::naming::random_u64()));
+        for (folder, file) in [("$RECYCLE.BIN/S-1", "a.png"), (".Trash-1000/files", "b.png"), ("2026-12", "c.png")] {
+            std::fs::create_dir_all(d.join(folder)).unwrap();
+            std::fs::write(d.join(folder).join(file), b"png").unwrap();
+        }
+        let found = media_files(&d).0;
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(found.len(), 1);
+    }
+
     #[test]
     fn a_damaged_file_in_the_folder() {
         let d = std::env::temp_dir().join(format!("sharecrab-imp-{}", crate::naming::random_u64()));

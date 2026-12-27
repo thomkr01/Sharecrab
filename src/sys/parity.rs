@@ -171,10 +171,11 @@ fn what_depends_on_the_desktop_is_named_once() {
     assert!(unused.is_empty(), "nothing is shown by these names: {unused:?}");
 }
 
-/// Windows has a Recycle Bin and Linux desktops have the Trash: texts take the name from `words::BIN`.
+/// Windows has a Recycle Bin and Linux desktops have the Trash: texts take the name from `words::BIN`. (Their folders
+/// on a drive have the same names on both.)
 #[test]
 fn the_bin_has_one_name() {
-    let typed = |code: &str| texts_in(code).into_iter().map(|(_, text)| text).filter(|text| {
+    let typed = |code: &str| texts_in(code).into_iter().map(|(_, text)| text).filter(|text| !text.starts_with(['.', '$'])).filter(|text| {
         let text = format!(" {} ", text.to_lowercase().replace(['.', ',', '?', ':'], " "));
         ["recycle bin ", " the bin ", " trash "].iter().any(|name| text.contains(name))
     }).collect::<Vec<_>>();
