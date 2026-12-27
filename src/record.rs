@@ -296,16 +296,18 @@ const FROM_SCREEN: &str = "Screen recording";
 /// person doesn't expect them any more.)
 pub fn finish_broken_off(shared: &Shared) {
     unfinished::finish_all(|about, when| {
+        let (lacks_copy, path) = (about.lacks_copy(), PathBuf::from(&about.path));
         // (It could have come to its end, and only its note was left.)
         if !history::load().iter().any(|i| i.path == about.path) {
             let kind = if about.gif.is_some() { Kind::Gif } else { Kind::Video };
-            let no_copy = about.lacks_copy();
             let item = made(Path::new(&about.path), kind, FROM_SCREEN, about.size, about.window);
             let unix = when.duration_since(std::time::UNIX_EPOCH).map_or(item.unix, |t| t.as_secs());
             shared.send(Event::BrokeOff(Item { time: history::local_time_text(when), unix, ..item }));
-            if no_copy {
-                faults::say("The exact copy of that recording couldn't be made.".into());
-            }
+        }
+        // (Also when the recording itself was done: its copy takes longer.)
+        if lacks_copy {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            faults::say(format!("The exact copy of {name} couldn't be made."));
         }
     });
 }

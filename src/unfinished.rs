@@ -35,8 +35,18 @@ pub struct About {
 impl About {
     /// It was to have an exact copy, and there is none.
     pub fn lacks_copy(&self) -> bool {
-        self.exact && !Path::new(&self.path).with_extension("webp").exists()
+        // (A screenshot can have its name, and it's beside that one then.)
+        let video = Path::new(&self.path);
+        let (dir, base) = (video.parent().unwrap_or(Path::new("")), video.file_stem().unwrap_or_default().to_string_lossy());
+        let beside = |n: usize| crate::naming::named(dir, &base, &if n == 0 { String::new() } else { format!(" ({n})") }, "webp");
+        self.exact && !(0..).map(beside).take_while(|p| p.exists()).any(|p| moves(&p))
     }
+}
+
+/// Whether a WebP is an animation, as an exact copy is.
+fn moves(webp: &Path) -> bool {
+    let mut head = [0; 21];
+    File::open(webp).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head[12..16] == *b"VP8X" && head[20] & 2 != 0
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -810,9 +820,14 @@ fn a_missing_exact_copy_is_known() {
     let path = std::env::temp_dir().join(format!("sharecrab-lacks-{:x}.mp4", crate::naming::random_u64()));
     let mut about = About { path: path.to_string_lossy().into_owned(), exact: true, ..Default::default() };
     assert!(about.lacks_copy());
-    std::fs::write(path.with_extension("webp"), b"a copy").unwrap();
+    // A screenshot of that name isn't one. Then the copy is beside it.
+    let base = path.file_stem().unwrap().to_string_lossy();
+    let second = path.with_file_name(format!("{base} (1).webp"));
+    std::fs::write(path.with_extension("webp"), b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0").unwrap();
+    assert!(about.lacks_copy());
+    std::fs::write(&second, b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0").unwrap();
     assert!(!about.lacks_copy());
-    std::fs::remove_file(path.with_extension("webp")).unwrap();
+    [path.with_extension("webp"), second].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     // The note of a version that didn't write it says nothing about it.
     let mut old = serde_json::to_value(&about).unwrap();
     old.as_object_mut().unwrap().remove("exact");
