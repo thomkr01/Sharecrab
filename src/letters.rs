@@ -75,6 +75,13 @@ pub fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayou
     TextLayout { glyphs, signs, size, width: x, row, ink }
 }
 
+/// How wide `draw_text` draws it.
+pub fn text_width(text: &str, size: f32) -> f32 {
+    use ab_glyph::Font;
+    // (There the size is the row's height.)
+    label_font().map_or(0.0, |font| layout_text(&font, text, size * font.units_per_em().unwrap_or(1.0) / font.height_unscaled()).width)
+}
+
 /// Where a text's letters are, from where it's placed (picture pixels).
 pub fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
     match label_font() {

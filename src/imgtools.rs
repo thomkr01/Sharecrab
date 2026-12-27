@@ -368,8 +368,8 @@ pub fn watermark(img: &RgbaImage, text: &str, size: f32, opacity: f32) -> Option
     let mut pm = tiny_skia::Pixmap::new(img.width(), img.height())?;
     let a = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
     let margin = size * 0.6;
-    // Measured by drawing: the text is centred on a point that keeps it inside the margin.
-    let width = text.chars().count() as f32 * size * 0.55;
+    // The text is centred on a point that keeps it inside the margin.
+    let width = crate::letters::text_width(text, size);
     let pos = crate::icons::geo::Pos2::new(img.width() as f32 - margin - width / 2.0, img.height() as f32 - margin - size / 2.0);
     let d = (size / 18.0).max(1.0);
     crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(pos.x + d, pos.y + d), text, crate::icons::geo::Color32::BLACK, size, true);
@@ -998,6 +998,16 @@ mod tests {
         assert_eq!(new_size((1920, 40_000), 1280, 0), (1280, 26_666));
         assert_eq!(new_size((1200, 30_000), 0, 0), (1200, 30_000));
         assert!(resize(&pic(1, 60_000), 20_000, 0).is_none());
+    }
+
+    /// Wide letters are inside the picture as well.
+    #[test]
+    fn a_watermark_is_whole() {
+        let img = pic(600, 100);
+        for text in ["MMMMMMMMMMMMMMMM", "WWW.EXAMPLE.COM"] {
+            let marked = watermark(&img, text, 30.0, 1.0).unwrap();
+            assert!((0..100).all(|y| marked.get_pixel(599, y) == img.get_pixel(599, y)), "{text}");
+        }
     }
 
     /// The size of a result is known before its pictures are read.
