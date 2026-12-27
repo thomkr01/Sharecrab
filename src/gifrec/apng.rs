@@ -1,9 +1,9 @@
 //! A recording as an animated PNG, packed on all cores.
 
-use super::{before_picture, GifRecorder};
+use super::{before_picture, rgb_of, GifRecorder};
 use crate::cores;
 use crate::pngfile::{chunk, chunks, FIRST_PART};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 impl GifRecorder {
@@ -30,46 +30,29 @@ impl GifRecorder {
         // (The threads need nothing else of the recorder.)
         let (frames, look, w, h) = (&self.frames, &self.look, self.w, self.h);
         let mut picture = vec![0u8; w * h * 3];
-        // The changed part of a picture, as RGB.
+        let shown = self.exact_pictures(end);
         let mut unpacked = |i: usize| {
             look.goes_on()?;
-            let m = &frames[i];
-            let mut packed = vec![0u8; m.len as usize];
-            src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(e)?;
-            let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
-            let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
-            let (x0, y0) = (m.rect.x as usize, m.rect.y as usize);
-            let mut px = Vec::with_capacity(rw * rh * 3);
-            for y in 0..rh {
-                for x in 0..rw {
-                    let p = &mut picture[((y0 + y) * w + x0 + x) * 3..][..3];
-                    let d = &delta[(y * rw + x) * 3..][..3];
-                    for c in 0..3 {
-                        p[c] ^= d[c];
-                    }
-                    px.extend_from_slice(&[p[2], p[1], p[0]]);
-                }
-            }
-            Ok((i, px))
+            let (of, part, ..) = &shown[i];
+            frames[of.clone()].iter().try_for_each(|m| m.put_on(&mut src, &mut picture, w))?;
+            Ok((i, rgb_of(&picture, w, *part)))
         };
-        let ms = |t: i64| (t + 5_000) / 10_000;
         // Each is packed as a PNG of its own, and only its packed rows go into the animation.
         let packed = |(i, px): (usize, Vec<u8>)| {
             look.goes_on()?;
-            let m = &frames[i];
+            let (_, part, begins, lasts) = shown[i].clone();
             let mut one = Vec::new();
-            let mut enc = png::Encoder::new(&mut one, m.rect.w as u32, m.rect.h as u32);
+            let mut enc = png::Encoder::new(&mut one, part.w as u32, part.h as u32);
             enc.set_color(png::ColorType::Rgb);
             enc.set_depth(png::BitDepth::Eight);
             enc.set_compression(png::Compression::Balanced);
             enc.write_header().and_then(|mut to| to.write_image_data(&px)).map_err(|e| e.to_string())?;
-            let until = frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
             // (A picture that stands for more than a minute has its time in tenths of a second.)
-            let long = (ms(until) - ms(m.time)).max(1);
-            let (delay, part) = if long > 65_535 { ((ms(until) + 50) / 100 - (ms(m.time) + 50) / 100, 10u16) } else { (long, 1000) };
-            let place = [m.rect.w, m.rect.h, m.rect.x, m.rect.y].map(|v| (v as u32).to_be_bytes()).concat();
+            let tenths = |ms: i64| (ms + 50) / 100;
+            let (delay, of) = if lasts > 65_535 { (tenths(begins + lasts) - tenths(begins), 10u16) } else { (lasts, 1000) };
+            let place = [part.w, part.h, part.x, part.y].map(|v| (v as u32).to_be_bytes()).concat();
             // (The last two: nothing is cleared, and it replaces what is there.)
-            Ok((i, one, [&place[..], &(delay.min(65_535) as u16).to_be_bytes(), &part.to_be_bytes(), &[0, 0]].concat()))
+            Ok((i, one, [&place[..], &(delay.min(65_535) as u16).to_be_bytes(), &of.to_be_bytes(), &[0, 0]].concat()))
         };
         let mut number = 0u32;
         let mut next = || {
@@ -77,26 +60,26 @@ impl GifRecorder {
             (number - 1).to_be_bytes()
         };
         let at_once = cores::pictures(cores::MOST, (w * h) as u64);
-        cores::in_order(at_once, (0..frames.len()).map(|i| unpacked(i)), |one: Result<_, String>| one.and_then(packed), |made: Result<_, String>| {
+        cores::in_order(at_once, (0..shown.len()).map(|i| unpacked(i)), |one: Result<_, String>| one.and_then(packed), |made: Result<_, String>| {
             let (i, one, control) = made?;
-            before_picture(look, frames.len(), i)?;
+            before_picture(look, shown.len(), i)?;
             let mut to = Vec::with_capacity(one.len() + 128);
             if i == 0 {
                 // It begins as the first picture does, which has the size of all.
                 to.extend_from_slice(&one[..FIRST_PART]);
-                chunk(&mut to, b"acTL", &[&(frames.len() as u32).to_be_bytes(), &[0; 4]]);
+                chunk(&mut to, b"acTL", &[&(shown.len() as u32).to_be_bytes(), &[0; 4]]);
             }
             chunk(&mut to, b"fcTL", &[&next(), &control]);
             for (name, data) in chunks(&one).filter(|(name, _)| *name == b"IDAT") {
                 if i == 0 { chunk(&mut to, name, &[data]) } else { chunk(&mut to, b"fdAT", &[&next(), data]) }
             }
-            if i + 1 == frames.len() {
+            if i + 1 == shown.len() {
                 chunk(&mut to, b"IEND", &[]);
             }
             file.write_all(&to).map_err(e)
         })?;
         file.flush().map_err(e)?;
-        Ok(frames.len() as u64)
+        Ok(shown.len() as u64)
     }
 }
 

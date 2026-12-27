@@ -12,6 +12,7 @@
 
 use crate::area::Rect;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -468,7 +469,6 @@ impl GifRecorder {
         let mut src = std::fs::File::open(&self.kept.path).map_err(e)?;
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
         let mut picture = vec![0u8; self.w * self.h * 3];
-        let ms = |t: i64| (t + 5_000) / 10_000;
         // Every frame is solid and replaces what's there: see-through parts would be smaller, but
         // some players' mixing is 1 of 255 off even for solid pixels (measured).
         type Job = (Rect, usize, Vec<u8>);
@@ -509,33 +509,17 @@ impl GifRecorder {
             }
             Ok(())
         };
-        for (i, m) in self.frames.iter().enumerate() {
+        let shown = self.exact_pictures(end);
+        for (of, part, _, lasts) in &shown {
             if stop.load(Ordering::SeqCst) {
                 return Err("called off".into());
             }
-            self.goes_on(i)?;
-            let mut packed = vec![0u8; m.len as usize];
-            src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(e)?;
-            let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
-            let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
-            let (x0, y0) = (m.rect.x as usize, m.rect.y as usize);
+            self.goes_on(*of.end())?;
+            self.frames[of.clone()].iter().try_for_each(|m| m.put_on(&mut src, &mut picture, self.w))?;
             // Frames start on even places.
-            let r = Rect { x: (x0 & !1) as i32, y: (y0 & !1) as i32, w: (rw + (x0 & 1)) as i32, h: (rh + (y0 & 1)) as i32 };
-            let mut px = Vec::with_capacity((r.w * r.h) as usize * 3);
-            for y in r.y as usize..y0 + rh {
-                for x in r.x as usize..x0 + rw {
-                    let p = &mut picture[(y * self.w + x) * 3..][..3];
-                    if x >= x0 && y >= y0 {
-                        let d = &delta[((y - y0) * rw + x - x0) * 3..][..3];
-                        for c in 0..3 {
-                            p[c] ^= d[c];
-                        }
-                    }
-                    px.extend_from_slice(&[p[2], p[1], p[0]]);
-                }
-            }
-            let until = self.frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
-            batch.push((r, (ms(until) - ms(m.time)).max(1) as usize, px));
+            let (x, y) = (part.x & !1, part.y & !1);
+            let r = Rect { x, y, w: part.x + part.w - x, h: part.y + part.h - y };
+            batch.push((r, *lasts as usize, rgb_of(&picture, self.w, r)));
             if batch.len() >= cores {
                 flush(&mut batch)?;
             }
@@ -544,7 +528,7 @@ impl GifRecorder {
         file.flush().map_err(e)?;
         let mut f = file.into_inner().map_err(|e| e.to_string())?;
         f.seek(SeekFrom::Start(4)).and_then(|_| f.write_all(&((size - 8) as u32).to_le_bytes())).map_err(e)?;
-        Ok(self.frames.len() as u64)
+        Ok(shown.len() as u64)
     }
 
     /// Choose the colours and write the GIF; the last picture lasts until `end`.
@@ -599,7 +583,7 @@ impl GifRecorder {
         // The recording's pictures (B,G,R) and what the GIF shows (a colour, or NOTHING).
         let mut picture = vec![0u8; self.w * self.h * 3];
         let mut shown = vec![NOTHING; self.w * self.h];
-        let lasting = self.lasting(end);
+        let lasting = self.lasting(end, 100_000, 2);
         // A picture that is left out: what changed in it waits for the next one.
         let mut waiting: Option<(Rect, Vec<u8>)> = None;
         let mut written = 0;
@@ -753,35 +737,74 @@ impl GifRecorder {
         Ok(written)
     }
 
-    /// How long the GIF shows each picture, in hundredths of a second. Programs play a time below two of them
+    /// How long each picture is shown, in parts of a second of `unit` ticks. Programs play a time below `least` of them
     /// far too slowly, so a picture that has less borrows from the next one. One that nothing is left for is
-    /// left out (None): the GIF keeps the recording's own clock, never more than a hundredth behind.
-    fn lasting(&self, end: i64) -> Vec<Option<i64>> {
-        const LEAST: i64 = 2;
-        let cs = |t: i64| (t + 50_000) / 100_000;
-        let mut at = self.frames.first().map_or(0, |m| cs(m.time));
+    /// left out (None): the file keeps the recording's own clock, never more than that behind.
+    fn lasting(&self, end: i64, unit: i64, least: i64) -> Vec<Option<i64>> {
+        let parts = |t: i64| (t + unit / 2) / unit;
+        let mut at = self.frames.first().map_or(0, |m| parts(m.time));
         let next = self.frames.iter().skip(1).map(|m| Some(m.time)).chain([None]);
         let lasts = |(m, next): (&Meta, Option<i64>)| {
-            let left = cs(next.unwrap_or(end.max(m.time + LEAST * 100_000))) - at;
+            let left = parts(next.unwrap_or(end.max(m.time + least * unit))) - at;
             // (The last one always stays.)
             (left > 0 || next.is_none()).then(|| {
-                let lasts = left.max(LEAST);
+                let lasts = left.max(least);
                 at += lasts;
                 lasts
             })
         };
         self.frames.iter().zip(next).map(lasts).collect()
     }
+
+    /// The pictures of an exact copy: the recorded ones that each is made of (it looks like the last of them), the part
+    /// that changed, and when it begins and how long it stays, in ms.
+    fn exact_pictures(&self, end: i64) -> Vec<(RangeInclusive<usize>, Rect, i64, i64)> {
+        let (mut from, mut at) = (0, 0);
+        let mut shown = Vec::with_capacity(self.frames.len());
+        for (i, lasts) in self.lasting(end, 10_000, crate::pace::LEAST_MS).into_iter().enumerate() {
+            let Some(lasts) = lasts else { continue };
+            let changed = self.frames[from..=i].iter().map(|m| m.rect).reduce(both).unwrap_or(self.whole());
+            shown.push((from..=i, changed, at, lasts));
+            (from, at) = (i + 1, at + lasts);
+        }
+        shown
+    }
+}
+
+impl Meta {
+    /// Put what changed into `picture` (B,G,R, `w` wide).
+    fn put_on(&self, src: &mut std::fs::File, picture: &mut [u8], w: usize) -> Result<(), String> {
+        let mut packed = vec![0u8; self.len as usize];
+        src.seek(SeekFrom::Start(self.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
+        let (rw, rh) = (self.rect.w as usize, self.rect.h as usize);
+        let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
+        for (row, from) in delta.chunks_exact(rw * 3).enumerate() {
+            let at = ((self.rect.y as usize + row) * w + self.rect.x as usize) * 3;
+            picture[at..][..from.len()].iter_mut().zip(from).for_each(|(to, d)| *to ^= d);
+        }
+        Ok(())
+    }
+}
+
+/// A part of `picture` (B,G,R, `w` wide) as R,G,B.
+fn rgb_of(picture: &[u8], w: usize, part: Rect) -> Vec<u8> {
+    let rows = picture.chunks_exact(w * 3).skip(part.y as usize).take(part.h as usize);
+    rows.flat_map(|row| row[part.x as usize * 3..][..part.w as usize * 3].chunks_exact(3)).flat_map(|p| [p[2], p[1], p[0]]).collect()
+}
+
+/// The smallest area that holds two.
+fn both(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
 /// What changed in two pictures, one after the other, as one change.
 fn both_changes((a, first): (Rect, Vec<u8>), (b, second): (Rect, Vec<u8>)) -> (Rect, Vec<u8>) {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    let all = Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y };
+    let all = both(a, b);
     let mut both = vec![0u8; (all.w * all.h) as usize * 3];
     for (part, change) in [(a, first), (b, second)] {
         for (row, from) in change.chunks_exact(part.w as usize * 3).enumerate() {
-            let at = ((part.y - y) as usize + row) * all.w as usize + (part.x - x) as usize;
+            let at = ((part.y - all.y) as usize + row) * all.w as usize + (part.x - all.x) as usize;
             both[at * 3..][..from.len()].iter_mut().zip(from).for_each(|(to, v)| *to ^= v);
         }
     }
@@ -1103,6 +1126,46 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&out);
         let long: Vec<u32> = shown.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d).collect();
         assert_eq!(long, [90_100, 1000, 1000]);
+    }
+
+    /// Programs show a picture of 10 ms or less for 100: none is that short in any kind of file, and each file is as
+    /// long as the recording was, whatever its rate.
+    #[test]
+    fn no_picture_is_too_short_to_play() {
+        use image::AnimationDecoder;
+        let steady = |a_second: i64| (0..a_second).map(|n| n * 1000 / a_second).collect::<Vec<_>>();
+        let place = |ending: &str| std::env::temp_dir().join(format!("sharecrab-short-{:x}.{ending}", crate::naming::random_u64()));
+        for (times, most) in [(vec![0, 70, 71, 80, 81, 400], 6), (steady(30), 30), (steady(60), 60), (steady(120), 92), (steady(144), 92)] {
+            for ending in ["webp", "png", "gif"] {
+                let new = if ending == "gif" { GifRecorder::new } else { GifRecorder::for_exact };
+                let (mut g, to) = (new(24, 16).unwrap(), place(ending));
+                // (A light spot that wanders: what changed is another part each time.)
+                let picture = |n: usize| (0..24 * 16).flat_map(|i| [if i == n * 7 % 384 { 250 } else { 9 }, 9, 9, 255]).collect::<Vec<u8>>();
+                times.iter().enumerate().for_each(|(n, ms)| g.push(&picture(n), ms * 10_000).unwrap());
+                let end = 10_000_000;
+                let made = match ending {
+                    "gif" => g.finish(&to, end, false),
+                    "png" => g.finish_apng(&to, end),
+                    _ => g.finish_exact(&to, end, &Default::default()),
+                };
+                let file = std::io::BufReader::new(std::fs::File::open(&to).unwrap());
+                let shown = match ending {
+                    "gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
+                    "png" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames(),
+                    _ => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames(),
+                };
+                let shown = shown.collect_frames().unwrap();
+                std::fs::remove_file(&to).unwrap();
+                let long: Vec<u128> = shown.iter().map(|f| std::time::Duration::from(f.delay()).as_millis()).collect();
+                assert!(long.iter().all(|ms| *ms > 10), "{ending} {long:?}");
+                // (The last one has its least time too, after one that borrowed.)
+                assert!((1000..=1040).contains(&long.iter().sum::<u128>()), "{ending}, {} pictures", times.len());
+                assert_eq!(made.unwrap(), shown.len() as u64);
+                assert!(shown.len() <= most, "{ending} {}", shown.len());
+                let last: Vec<u8> = picture(times.len() - 1).chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                assert!(shown.last().unwrap().buffer().as_raw() == &last, "{ending} ends as the recording did");
+            }
+        }
     }
 
     /// Its size is stored in two bytes a side: a larger one isn't made with another size.

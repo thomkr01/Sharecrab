@@ -9,6 +9,9 @@ pub fn stays(frame: &Frame) -> Duration {
     if time <= Duration::from_millis(10) { Duration::from_millis(100) } else { time }
 }
 
+/// The shortest time that every program plays as it's said, in ms: `stays` is what they make of a shorter one.
+pub const LEAST_MS: i64 = 11;
+
 /// The most pictures a second in a GIF: programs play a time below two hundredths far too slowly.
 pub const MOST_RATE: u32 = 50;
 
