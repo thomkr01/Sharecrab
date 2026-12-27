@@ -300,10 +300,18 @@ impl Viewer {
         let shown = path.clone();
         let job = faults::background(cx.background_executor(), Code::CopyPicture, move || still(&path).and_then(|p| crate::tasks::copy_image(&p)));
         cx.spawn_in(window, async move |this, cx| {
-            let done = job.await.map(|done| done.map_or_else(|e| faults::noted(Code::CopyPicture, &format!("Couldn't copy: {e}")), |()| "Copied to clipboard".into()));
-            let says = done.unwrap_or_else(|| faults::says(Code::CopyPicture));
-            // (Another one has its name there by now.)
-            let _ = this.update_in(cx, |view, window, cx| if view.path == shown { view.say(says, window, cx) });
+            let done = match job.await {
+                Some(Ok(())) => (false, "Copied to clipboard".into()),
+                Some(Err(e)) => (true, faults::noted(Code::CopyPicture, &format!("Couldn't copy: {e}"))),
+                None => (true, faults::says(Code::CopyPicture)),
+            };
+            let (failed, says) = done;
+            // (Another one can have its name there by now. That a copy failed is said all the same: something else would be pasted.)
+            let _ = this.update_in(cx, |view, window, cx| match view.path == shown {
+                true => view.say(says, window, cx),
+                false if failed => view.say(format!("{}: {says}", shown.file_name().unwrap_or_default().to_string_lossy()), window, cx),
+                false => {}
+            });
         })
         .detach();
     }
