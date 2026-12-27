@@ -113,7 +113,9 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     } else {
         let mut reader = playback::reader(from)?;
         let mut count = vec![0; parts.len()];
-        while let Ok(Some(p)) = reader.next_packet() {
+        // (Nothing after the last one that is kept is read.)
+        while parts.iter().any(|p| !p.kept.is_empty()) {
+            let Ok(Some(p)) = reader.next_packet() else { break };
             let Some(i) = parts.iter().position(|part| part.from.id == p.track_id) else { continue };
             count[i] += 1;
             if parts[i].kept.front().is_some_and(|k| k.0 + 1 == count[i]) {
