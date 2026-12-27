@@ -505,6 +505,7 @@ impl App {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(60)).await;
             let looked = this.update(cx, |app, cx| {
+                app.keep_toolbar_place(cx);
                 app.tell_failure();
                 app.show_waiting(cx);
                 app.come_up_now(cx);
@@ -520,6 +521,14 @@ impl App {
             self.show_update_window(cx);
         }
         self.shared.wake.wake();
+    }
+
+    /// The toolbar tells nobody that it was moved, and Sharecrab doesn't always end by itself.
+    fn keep_toolbar_place(&mut self, cx: &mut Context<Self>) {
+        let place = crate::native::toolbar_place();
+        if self.shot.is_none() && place.is_some() && place != self.shared.settings().toolbar_place {
+            self.edit(cx, |s| s.toolbar_place = place);
+        }
     }
 
     pub(super) fn woken(&mut self, cx: &mut Context<Self>) {
