@@ -109,12 +109,14 @@ fn cut_out(img: &RgbaImage, Answer { mut mask, shape }: Answer, asked: (u32, u32
     // Stretch the answer to 0..1 (some models aren't exactly in that range).
     let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
     let span = (hi - lo).max(1e-6);
-    let gray = image::GrayImage::from_fn(mw, mh, |x, y| image::Luma([(((mask[(y * mw + x) as usize] - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8]));
-    let alpha = image::imageops::resize(&gray, img.width(), img.height(), image::imageops::FilterType::Triangle);
-    let mut out = img.clone();
-    for (p, a) in out.pixels_mut().zip(alpha.pixels()) {
-        p[3] = ((p[3] as u32 * a[0] as u32 + 127) / 255) as u8;
-    }
+    let kept = RgbaImage::from_fn(mw, mh, |x, y| image::Rgba([(((mask[(y * mw + x) as usize] - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8; 4]));
+    let mut out = crate::shrink::resize(&kept, img.width(), img.height(), image::imageops::FilterType::Triangle);
+    crate::cores::rows(&mut out, 4, |first, to| {
+        let from = &img.as_raw()[first * 4..][..to.len()];
+        for (to, [r, g, b, a]) in to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0) {
+            *to = [*r, *g, *b, ((*a as u32 * to[3] as u32 + 127) / 255) as u8];
+        }
+    });
     out
 }
 
@@ -134,6 +136,21 @@ mod tests {
         assert_eq!(got(Err("no card".into()), answer(2.)), Ok((2., false)));
         assert_eq!(got(answer(f32::NAN), answer(2.)), Ok((2., false)));
         assert_eq!(got(Err("a".into()), Err("b".into())), Err("b".into()));
+    }
+
+    /// The model's answer, made as large as the picture, is what the library makes of it.
+    #[test]
+    fn the_answer_is_spread_over_the_picture() {
+        let mask: Vec<f32> = (0..32 * 20).map(|n| ((n * 37 % 101) as f32).sin()).collect();
+        let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        let grey = image::GrayImage::from_fn(32, 20, |x, y| image::Luma([((mask[(y * 32 + x) as usize] - lo) / (hi - lo) * 255.0).round() as u8]));
+        for (w, h) in [(1, 1), (32, 20), (7, 300), (701, 503)] {
+            let img = RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, 3, 255 - (x * y % 90) as u8]));
+            let large = image::imageops::resize(&grey, w, h, image::imageops::FilterType::Triangle);
+            let mut right = img.clone();
+            right.pixels_mut().zip(large.pixels()).for_each(|(p, a)| p[3] = ((p[3] as u32 * a[0] as u32 + 127) / 255) as u8);
+            assert!(cut_out(&img, Answer { mask: mask.clone(), shape: vec![1, 1, 20, 32] }, (32, 20)) == right, "{w} x {h}");
+        }
     }
 
     /// With the small model (fetched for the tests into target\models): a bright square on a plain
