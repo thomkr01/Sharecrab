@@ -216,13 +216,9 @@ impl App {
             ask(cx, || rfd::FileDialog::new().add_filter("Custom uploader", &crate::sys::files::kinds(&["sxcu", "json"])).pick_file(), |app, f, cx| {
                 match crate::upload::uploader_file(&f) {
                     Ok(u) => {
-                        app.toast(format!("Imported \"{}\"", u.name), false);
-                        app.edit(cx, |s| {
-                            s.custom_uploaders.retain(|x| x.name != u.name);
-                            s.custom_uploaders.push(u.clone());
-                            s.uploader = u;
-                            s.service = settings::Service::Custom;
-                        });
+                        app.edit(cx, |s| s.add_uploader(u));
+                        let name = app.shared.settings().uploader.name.clone();
+                        app.toast(format!("Imported \"{name}\""), false);
                     }
                     Err(e) => app.toast(format!("Couldn't import: {e}"), true),
                 }
