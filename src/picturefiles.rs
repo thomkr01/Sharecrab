@@ -145,16 +145,15 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
             resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
             return Ok(vec![Frame::new(crate::icons::straight(pixmap))]);
         }
+        // (Only for their animations. Whatever else is in a file with such a name is told by its first bytes.)
         "webp" => {
-            let mut d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
-            if d.has_animation() {
+            if let Some(mut d) = image::codecs::webp::WebPDecoder::new(file()?).ok().filter(|d| d.has_animation()) {
                 let colours = profile(&mut d);
                 return frames(d.into_frames(), colours, most, limit);
             }
         }
         "png" | "apng" => {
-            let mut d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
-            if d.is_apng().unwrap_or(false) {
+            if let Some(mut d) = image::codecs::png::PngDecoder::new(file()?).ok().filter(|d| d.is_apng().unwrap_or(false)) {
                 let colours = profile(&mut d);
                 return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most, limit);
             }
@@ -327,6 +326,20 @@ pub fn decode_for_other(path: &Path, args: impl Iterator<Item = OsString>) -> st
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A picture with the name of another kind opens like any other.
+    #[test]
+    fn a_name_that_is_wrong_does_no_harm() {
+        for name in ["png", "webp", "jpg"] {
+            for kind in [image::ImageFormat::Jpeg, image::ImageFormat::Png, image::ImageFormat::WebP] {
+                let file = std::env::temp_dir().join(format!("sharecrab-named-{:x}.{name}", crate::naming::random_u64()));
+                image::RgbImage::new(8, 4).save_with_format(&file, kind).unwrap();
+                let read = still(&file).map(|picture| picture.dimensions());
+                std::fs::remove_file(&file).unwrap();
+                assert_eq!(read, Ok((8, 4)), "{kind:?} as {name}");
+            }
+        }
+    }
 
     #[test]
     fn what_is_wanted_arrives() {
