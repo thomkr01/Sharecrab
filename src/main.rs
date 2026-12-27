@@ -594,10 +594,14 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
             if install::is_installed_copy() && install::uninstall_from_temp(args) {
                 return Some(Ok(()));
             }
-            if quiet {
-                return Some(install::uninstall(&install::Places::standard(), false).map(|_| ()).map_err(|e| e.to_string()));
+            let listed = || install::is_installed_copy() && autostart::reg::get_string(&install::Places::standard().uninstall_key, "DisplayVersion").is_some();
+            let was = listed();
+            let done = if quiet { install::uninstall(&install::Places::standard(), false).map(drop) } else { wizard(install::Mode::Uninstall, shot) };
+            // (No copy in the temp folder could be made, so this one did the work. It goes too, when it was uninstalled.)
+            if was && !listed() {
+                install::remove_self_later();
             }
-            install::Mode::Uninstall
+            return Some(done);
         }
         _ if has("--uninstall-now") => {
             if quiet {
