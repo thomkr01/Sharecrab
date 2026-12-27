@@ -201,18 +201,22 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
     own_thread(move || unsafe {
         class("SharecrabActions", Some(bar_proc), IDC_ARROW);
         let n = BAR_ACTIONS.lock().map(|a| a.len()).unwrap_or(0) as i32;
-        let k = windows_sys::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0;
-        let (w, h) = (((GRIP + n * BUTTON) as f32 * k) as i32, (BUTTON as f32 * k) as i32);
-        let seen = |&(x, y): &(i32, i32)| crate::capture::monitor_list().iter().any(|m| crate::actions::on_the_screens([x, y, w, h], m.0).is_some());
-        let (x, y) = at.filter(seen).unwrap_or_else(|| {
+        let size = |dpi: u32| ((GRIP + n * BUTTON) * dpi as i32 / 96, BUTTON * dpi as i32 / 96);
+        let sized = |(x, y)| (x, y, size(crate::capture::dpi_at(x, y)));
+        let seen = |&(x, y, (w, h)): &(i32, i32, (i32, i32))| crate::capture::monitor_list().iter().any(|m| crate::actions::on_the_screens([x, y, w, h], m.0).is_some());
+        let (x, y, (w, h)) = at.map(sized).filter(seen).unwrap_or_else(|| {
             let r = crate::capture::cursor_monitor();
-            (r.x + (r.w - w) / 2, r.y + 40)
+            let (_, _, size) = sized((r.x, r.y));
+            (r.x + (r.w - size.0) / 2, r.y + 40, size)
         });
         let n = wide("SharecrabActions");
         let win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, n.as_ptr(), wide("Sharecrab actions").as_ptr(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         if win.is_null() {
             return win;
         }
+        // (Its corner can be on another screen than most of it.)
+        let (w, h) = size(windows_sys::Win32::UI::HiDpi::GetDpiForWindow(win).max(96));
+        SetWindowPos(win, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         let round: u32 = 2;
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(win, 33, &round as *const u32 as _, 4);
         BAR.store(win as isize, Ordering::SeqCst);
@@ -240,6 +244,7 @@ unsafe fn bar_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     };
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_DPICHANGED => crate::sys::rescaled(w, lp),
         WM_NCHITTEST => {
             let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(w, &mut p);

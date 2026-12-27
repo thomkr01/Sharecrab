@@ -59,6 +59,16 @@ pub fn asked<T>(job: impl FnOnce() -> T) -> Option<T> {
     crate::faults::run(crate::faults::Code::Action, job)
 }
 
+/// A small window of Sharecrab's own came to a screen of another scale: it takes the place and size that Windows
+/// proposes (`WM_DPICHANGED`).
+pub unsafe fn rescaled(w: windows_sys::Win32::Foundation::HWND, lp: windows_sys::Win32::Foundation::LPARAM) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let r = &*(lp as *const windows_sys::Win32::Foundation::RECT);
+    SetWindowPos(w, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    windows_sys::Win32::Graphics::Gdi::InvalidateRect(w, std::ptr::null(), 0);
+    0
+}
+
 /// A message while a program without a window waits. It goes when it is answered, or when this is dropped.
 pub struct Meanwhile {
     thread: Option<u32>,

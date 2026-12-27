@@ -173,6 +173,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_DPICHANGED => crate::sys::rescaled(hwnd, lp),
         WM_ERASEBKGND => 1,
         WM_NCHITTEST => {
             // The time part drags the bar.
@@ -305,6 +306,22 @@ mod tests {
 
     /// One bar at a time.
     static TURN: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
+
+    /// On a screen of another scale the bar takes the size that Windows proposes.
+    #[test]
+    fn the_bar_follows_the_scale_of_its_screen() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            create(Rect { x: 400, y: 200, w: 300, h: 100 }, State::default());
+            let h = BAR.load(Ordering::SeqCst) as HWND;
+            let to = RECT { left: 300, top: 300, right: 700, bottom: 360 };
+            SendMessageW(h, WM_DPICHANGED, 144 | 144 << 16, &to as *const RECT as LPARAM);
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            hide();
+            assert_eq!((r.left, r.top, r.right, r.bottom), (300, 300, 700, 360));
+        }
+    }
 
     /// The microphone comes and goes beside the time; the buttons stay where they are.
     #[test]
