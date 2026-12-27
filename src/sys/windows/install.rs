@@ -777,15 +777,20 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
 pub fn uninstall_from_temp(args: &[String]) -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     let tmp = std::env::temp_dir().join(format!("Sharecrab-uninstall-{}.exe", crate::naming::random_u64() % 1_000_000));
+    // (A copy that isn't used goes: later nobody would remove it.)
+    let unused = || {
+        let _ = std::fs::remove_file(&tmp);
+        false
+    };
     if std::fs::copy(&me, &tmp).is_err() {
-        return false;
+        return unused();
     }
     let mut cmd = std::process::Command::new(&tmp);
     cmd.arg("--uninstall-now");
     for a in args.iter().filter(|a| *a == "--quiet") {
         cmd.arg(a);
     }
-    cmd.spawn().is_ok()
+    cmd.spawn().is_ok() || unused()
 }
 
 /// After the temp copy is done: remove it once it has ended.
