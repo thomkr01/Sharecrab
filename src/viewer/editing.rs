@@ -41,7 +41,7 @@ impl Viewer {
                         video.seek(at, false);
                         (view.edit, view.scrub) = (Some(edit), None);
                     }
-                    None => view.say("This video can't be edited".into(), window, cx),
+                    None => view.say("This video can't be edited".into(), true, window, cx),
                 }
                 cx.notify();
             });

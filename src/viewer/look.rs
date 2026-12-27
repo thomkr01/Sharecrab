@@ -161,7 +161,10 @@ impl Render for Viewer {
                     .when(self.edit.is_none(), |d| {
                         d.child(Self::looks(arrow("previous", "‹", false, cx), cx).left(px(SPACE_XL))).child(Self::looks(arrow("next", "›", true, cx), cx).right(px(SPACE_XL)))
                     })
-                    .children(self.crop(cx)),
+                    .children(self.crop(cx))
+                    .children(self.message.as_ref().filter(|_| window.is_fullscreen()).zip(self.says.clone()).map(|((failed, _), says)| {
+                        div().absolute().right(px(SPACE_XL)).bottom(px(SPACE_XL)).max_w(px(404.)).child(crate::icons::message(*failed, pal().tile_hover).child(says))
+                    })),
             )
             .children(played.map(|(length, now)| self.time_line(length, now, cx)))
             .child(bar)

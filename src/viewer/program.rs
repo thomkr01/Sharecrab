@@ -89,7 +89,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
                 _ => {}
             }
             while let Ok(says) = said.recv().await {
-                if made.update(cx, |view, window, cx| view.say(says, window, cx)).is_err() {
+                if made.update(cx, |view, window, cx| view.say(says, true, window, cx)).is_err() {
                     break;
                 }
             }

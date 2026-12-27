@@ -16,6 +16,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod message;
+pub use message::*;
 mod notes;
 pub use notes::*;
 mod waves;

@@ -92,7 +92,7 @@ impl Toast {
 
     /// Errors stay longer, and what can be taken back.
     fn lasts(&self) -> Duration {
-        Duration::from_secs(if self.error || self.undo { 8 } else { 4 })
+        crate::icons::message_stays(self.error || self.undo)
     }
 }
 

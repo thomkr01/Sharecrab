@@ -150,6 +150,8 @@ pub struct Viewer {
     asking: bool,
     /// What the title says in place of the file's name.
     says: Option<String>,
+    /// The same over the picture, for full screen, where no title is: whether something failed. Until it's gone by itself.
+    message: Option<(bool, gpui::Task<()>)>,
     /// The last click was on the picture itself.
     clicked: bool,
     /// Pictures no longer shown, to be taken off the graphics card.
@@ -173,7 +175,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, message: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
         viewer.load(window, cx);
         viewer
     }
@@ -183,7 +185,7 @@ impl Viewer {
         self.end_edit();
         self.scrub = None;
         window.set_window_title(&title(&path));
-        self.says = None;
+        (self.says, self.message) = (None, None);
         let there = path.is_file();
         if !there || plays(&path) {
             self.no_picture(window, cx);
@@ -290,9 +292,17 @@ impl Viewer {
     }
 
     /// Said in the title until another file is shown. (Some desktops draw no title: then Sharecrab's own bar has it.)
-    fn say(&mut self, says: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn say(&mut self, says: String, failed: bool, window: &mut Window, cx: &mut Context<Self>) {
         window.set_window_title(&says);
         self.says = Some(says);
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::icons::message_stays(failed)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.message = None;
+                cx.notify();
+            });
+        });
+        self.message = Some((failed, over));
         cx.notify();
     }
 
@@ -310,8 +320,8 @@ impl Viewer {
             let (failed, says) = done;
             // (Another one can have its name there by now. That a copy failed is said all the same: something else would be pasted.)
             let _ = this.update_in(cx, |view, window, cx| match view.path == shown {
-                true => view.say(says, window, cx),
-                false if failed => view.say(format!("{}: {says}", shown.file_name().unwrap_or_default().to_string_lossy()), window, cx),
+                true => view.say(says, failed, window, cx),
+                false if failed => view.say(format!("{}: {says}", shown.file_name().unwrap_or_default().to_string_lossy()), true, window, cx),
                 false => {}
             });
         })

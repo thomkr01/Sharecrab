@@ -59,15 +59,8 @@ impl App {
             .gap(px(SPACE_XL))
             .children(self.toasts.iter().enumerate().filter_map(|(n, t)| {
                 let (says, far) = t.says()?;
-                let toast = div()
+                let toast = crate::icons::message(t.error, if self.on_glass { p.window } else { p.tile_hover })
                     .when(!uploads, |d| d.max_w(px(404.0)))
-                    .px(px(SPACE_XL))
-                    .py(px(SPACE_M))
-                    .rounded(px(ROUND))
-                    .border_1()
-                    .border_color(p.sep)
-                    .bg(if t.error { TOAST_ERROR } else if self.on_glass { p.window } else { p.tile_hover })
-                    .text_color(if t.error { Color32::WHITE } else { p.text })
                     .child(div().flex_1().min_w_0().child(says));
                 // (One that stays as long as its upload runs is in the way at times.)
                 let close = t.way.clone().map(|way| {
