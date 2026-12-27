@@ -81,6 +81,9 @@ pub(super) fn text_trouble(on: bool, e: &std::io::Error) -> String {
     }
 }
 
+/// A new picture in the history, what to say when its folder didn't take it, and the file's bytes when it's a PNG.
+type SavedNew = (Item, Option<String>, Option<Vec<u8>>);
+
 impl App {
     /// Open a picture in the editor's window, once what it draws is made in the background.
     pub(super) fn open_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
@@ -348,7 +351,7 @@ impl App {
             }
             Outcome::Upload(img) => {
                 match self.edited_picture(ed, img, cx) {
-                    Ok((item, says)) => {
+                    Ok((item, says, _)) => {
                         if let Some(s) = says {
                             self.toast(s, true);
                         }
@@ -369,10 +372,10 @@ impl App {
 
     /// The edit as a picture in the history, never over the file that was opened. Saved already and not
     /// changed since: that one. (Else a new one, also after an upload: its link goes on showing what it did.)
-    fn edited_picture(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> Result<(Item, Option<String>), tasks::Trouble> {
+    fn edited_picture(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> Result<SavedNew, tasks::Trouble> {
         let id = ed.read(cx).saved();
         if let Some(item) = self.items.iter().find(|i| Some(i.id) == id && Path::new(&i.path).is_file()) {
-            return Ok((item.clone(), None));
+            return Ok((item.clone(), None, None));
         }
         let saved = self.save_new_picture(img, as_it_is("Edited"))?;
         ed.update(cx, |ed, _| ed.mark_saved(saved.0.id));
@@ -389,8 +392,8 @@ impl App {
             return true;
         }
         match self.edited_picture(ed, img, cx) {
-            Ok((item, says)) => {
-                let copied = if tasks::copy_image(img).is_ok() { " and copied" } else { "" };
+            Ok((item, says, png)) => {
+                let copied = if tasks::copy_image_with(img, png.as_deref()).is_ok() { " and copied" } else { "" };
                 let kept = if original { ". The original is kept" } else { "" };
                 let wrong = says.is_some();
                 self.toast(says.unwrap_or_else(|| format!("Saved as {}{copied}{kept}", item.file_name())), wrong);
@@ -586,8 +589,8 @@ impl App {
     pub(super) fn save_at_exit(&mut self, img: image::RgbaImage, pending: crate::editor::Pending, cx: &mut Context<Self>) {
         let s = self.shared.settings();
         match self.save_new_picture(&img, pending.clone()) {
-            Ok((_, None)) => {}
-            Ok((_, Some(says))) => self.say_at_next_start(says, cx),
+            Ok((_, None, _)) => {}
+            Ok((_, Some(says), _)) => self.say_at_next_start(says, cx),
             Err(t) => {
                 let size = img.as_raw().len() as u64;
                 self.not_saved(*tasks::NotSaved::new(&t, &s, "", tasks::Held::Capture(Box::new((img, crate::editor::Pending { steps: as_it_is("").steps, ..pending })), size)), cx);
@@ -602,7 +605,7 @@ impl App {
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history. With
     /// what to say when that folder didn't take it and another one did.
-    pub(super) fn save_new_picture(&mut self, img: &image::RgbaImage, taken: crate::editor::Pending) -> Result<(Item, Option<String>), tasks::Trouble> {
+    pub(super) fn save_new_picture(&mut self, img: &image::RgbaImage, taken: crate::editor::Pending) -> Result<SavedNew, tasks::Trouble> {
         let s = self.shared.settings();
         let (bytes, ext) = tasks::encode_somehow(img, &s).ok_or_else(|| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other("no picture format can hold it") })?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..taken.info };
@@ -627,7 +630,7 @@ impl App {
         history::append(&item);
         self.keep_window(&item);
         self.items.insert(0, item.clone());
-        Ok((item, says))
+        Ok((item, says, (ext == "png").then_some(bytes)))
     }
 }
 
