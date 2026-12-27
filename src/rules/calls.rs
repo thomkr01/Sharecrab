@@ -165,7 +165,10 @@ const RULES: &[Rule] = &[
         calls: &["fs::remove_file", "fs::remove_dir_all"],
         counts: all,
         of: windows,
-        known: &[("ui/waiting.rs", 1, "a capture that was never kept, after \"Discard\"")],
+        known: &[
+            ("ui/pages/destinations.rs", 1, "the tiny picture that a test of a place made"),
+            ("ui/waiting.rs", 1, "a capture that was never kept, after \"Discard\""),
+        ],
         wrong: &[
             "fn a() { let _ = std::fs::remove_file(&p); }",
             "use std::fs; fn a() { fs::remove_file(&p); }",

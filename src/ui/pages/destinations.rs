@@ -170,9 +170,11 @@ impl App {
             app.upload_test = Some(Tested { place: tested.clone(), says: "Testing…".into() });
             let work = move || {
                 let way = crate::outgoing::Way::new();
-                let p = crate::sys::files::working_folder().join("sharecrab-test.png");
+                let p = test_picture();
                 let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
-                match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &crate::outgoing::Outgoing::open(&p, &way)?)) {
+                let sent = img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &crate::outgoing::Outgoing::open(&p, &way)?));
+                let _ = std::fs::remove_file(&p);
+                match sent {
                     Ok(sent) => {
                         // The tiny picture goes again where that can be done from here.
                         let after = match sent.key {
@@ -267,9 +269,19 @@ impl App {
     }
 }
 
+/// A name of its own for each test: the file of one that still goes up must not change.
+fn test_picture() -> std::path::PathBuf {
+    crate::sys::files::working_folder().join(format!("sharecrab-test-{:x}.png", crate::naming::random_u64()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_tests_at_once_have_a_picture_each() {
+        assert_ne!(test_picture(), test_picture());
+    }
 
     #[test]
     fn a_test_stands_only_beside_its_own_place() {
