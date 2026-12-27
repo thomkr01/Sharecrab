@@ -29,7 +29,10 @@ impl Undo {
     fn take(&mut self, id: u64) -> Option<(Option<u64>, Item)> {
         let Undo::Removed(r) = self else { return None };
         let at = r.items.iter().position(|(_, i)| i.id == id)?;
-        Some(r.items.remove(at))
+        let one = r.items.remove(at);
+        // (Those that stood before it come back before it.)
+        r.items[..at].iter_mut().filter(|(next, _)| *next == one.0).for_each(|(next, _)| *next = Some(id));
+        Some(one)
     }
 
     /// The removed ones, for what still happens to their files.
@@ -84,7 +87,8 @@ fn put_back(items: &mut Vec<Item>, removed: Vec<(Option<u64>, Item)>, imported: 
         all.push(item);
     }
     all.extend(last);
-    for item in lost {
+    // (The last first, so those of one second stay in their order.)
+    for item in lost.into_iter().rev() {
         let at = all.iter().position(|i| i.unix <= item.unix).unwrap_or(all.len());
         all.insert(at, item);
     }
@@ -385,5 +389,31 @@ mod tests {
             assert!(app.undo_removal(cx));
             assert_eq!(app.items.iter().filter(|i| i.path == "91").count(), 1);
         });
+    }
+
+    /// The later one of two comes back first, as its upload ended.
+    #[test]
+    fn one_that_came_back_before_keeps_the_order() {
+        let mut list = items(&[4, 3, 2, 1]);
+        let out = take_out(&mut list, &[4, 3, 2].into());
+        let mut undo = Undo::Removed(Removed { items: out, text: mpsc::channel().1, at: Instant::now(), others: [1].into() });
+        for id in [3, 2] {
+            let one = undo.take(id).unwrap();
+            put_back(&mut list, vec![one], &HashMap::new());
+        }
+        let Undo::Removed(rest) = undo else { unreachable!() };
+        put_back(&mut list, rest.items, &HashMap::new());
+        assert_eq!(ids(&list), [4, 3, 2, 1]);
+    }
+
+    /// The one after them is gone too, and all are of one second.
+    #[test]
+    fn those_of_one_second_come_back_in_their_order() {
+        let mut list = items(&[4, 3, 2, 1]);
+        list.iter_mut().for_each(|i| i.unix = 7);
+        let out = take_out(&mut list, &[4, 3].into());
+        list.retain(|i| i.id != 2);
+        put_back(&mut list, out, &HashMap::new());
+        assert_eq!(ids(&list), [4, 3, 1]);
     }
 }
