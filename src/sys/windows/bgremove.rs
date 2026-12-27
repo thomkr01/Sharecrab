@@ -113,7 +113,7 @@ fn run(model: &Path, kind: LearningModelDeviceKind, input: impl FnOnce(u32, u32)
     use windows::core::{Interface, HSTRING};
     let e = |e: windows::core::Error| e.to_string();
     // (Else the second model crashes, when the thread of the first one has ended.)
-    crate::rec_native::keep_com();
+    crate::os::film::keep_com();
     let m = LearningModel::LoadFromFilePath(&HSTRING::from(model.as_os_str())).map_err(|x| format!("the model can't be read: {x}"))?;
     let taken = m.InputFeatures().map_err(e)?.GetAt(0).map_err(e)?;
     let output = m.OutputFeatures().map_err(e)?.GetAt(0).map_err(e)?;

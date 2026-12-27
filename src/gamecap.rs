@@ -233,9 +233,21 @@ pub fn read_screen(target: Rect, part: Rect, needed: bool) -> Option<Vec<u8>> {
             return None;
         }
         let (device, ctx) = device(&mut kept, &adapter, needed)?;
-        let Ok(dup) = output.DuplicateOutput(&device) else {
-            // A recording reads this screen already: its picture, as GDI's may be an old one.
-            return if needed { crate::rec_native::from_reader(target, part, std::time::Duration::from_millis(1500)) } else { None };
+        let mut tries = 0;
+        let dup = loop {
+            if let Ok(dup) = output.DuplicateOutput(&device) {
+                break dup;
+            }
+            tries += 1;
+            if !needed || tries > 4 {
+                return None;
+            }
+            // A recording reads this screen already: its picture, as GDI's may be an old one. (Or it only has it open for
+            // a moment, as it begins.)
+            if let Some(px) = crate::rec_native::from_reader(target, part, std::time::Duration::from_millis(1500)) {
+                return Some(px);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         };
         // The first frame holds the whole screen; wait briefly for one with content.
         let mut resource: Option<IDXGIResource> = None;

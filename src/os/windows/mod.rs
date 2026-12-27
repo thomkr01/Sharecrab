@@ -3,6 +3,7 @@
 pub mod card;
 pub mod clipboard;
 pub mod files;
+pub mod film;
 pub mod fonts;
 pub mod once;
 pub mod pc;

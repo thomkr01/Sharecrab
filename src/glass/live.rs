@@ -136,7 +136,7 @@ enum Turn {
 
 impl Glass {
     fn run(mut self, inbox: mpsc::Receiver<Order>, tell: impl Fn(State)) {
-        crate::rec_native::keep_com();
+        crate::os::film::keep_com();
         let hooks = unsafe {
             let mut pid = 0;
             let thread = GetWindowThreadProcessId(self.hwnd, Some(&mut pid));
@@ -307,7 +307,7 @@ mod tests {
         if let Some(why) = super::super::missing() {
             return println!("Not here: {why}");
         }
-        crate::rec_native::keep_com();
+        crate::os::film::keep_com();
         unsafe {
             let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, windows::core::w!("STATIC"), None, WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None).unwrap();
             let news = News::new().unwrap();
