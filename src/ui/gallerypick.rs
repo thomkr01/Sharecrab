@@ -46,7 +46,7 @@ fn choices(found: &[usize], items: &[Item], takes: &[&str], gone: &HashSet<Strin
         .filter(|i| {
             let Some(it) = items.get(*i) else { return false };
             let ending = Path::new(&it.path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            (takes.is_empty() || takes.contains(&ending.as_str())) && !gone.contains(&it.path) && seen.insert(it.path.to_lowercase())
+            (takes.is_empty() || takes.contains(&ending.as_str())) && !gone.contains(&it.path) && seen.insert(crate::os::files::one_name(Path::new(&it.path)))
         })
         .collect()
 }
@@ -154,8 +154,12 @@ mod tests {
         let items = [item(1, r"C:\a.mp4"), item(2, r"C:\b.png"), item(3, r"C:\A.MP4"), item(4, r"C:\gone.mp4"), item(5, r"C:\c.WebM")];
         let gone = HashSet::from([r"C:\gone.mp4".to_string()]);
         let found = [4, 3, 2, 1, 0];
-        assert_eq!(choices(&found, &items, &["mp4", "webm"], &gone), [4, 2]);
-        assert_eq!(choices(&found, &items, &[], &gone), [4, 2, 1]);
+        // (On Linux A.MP4 is another file than a.mp4.)
+        let one = cfg!(windows);
+        assert_eq!(choices(&found, &items, &["mp4", "webm"], &gone), if one { &[4, 2][..] } else { &[4, 2, 0] });
+        assert_eq!(choices(&found, &items, &[], &gone), if one { &[4, 2, 1][..] } else { &[4, 2, 1, 0] });
+        let twice = [item(1, "/a.mp4"), item(2, "/a.mp4")];
+        assert_eq!(choices(&[1, 0], &twice, &[], &gone), [1]);
         assert_eq!(choices(&[9], &items, &[], &gone), [0usize; 0]);
     }
 
