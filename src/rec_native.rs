@@ -1530,10 +1530,17 @@ impl Direct {
         self.d.reopen()
     }
 
+    /// A reader's screen is at another place now. (Only one entry changes: a screen that took this place can be there too.)
+    fn moves(all: &mut [Rect], was: Rect, now: Rect) {
+        if let Some(s) = all.iter_mut().find(|s| **s == was) {
+            *s = now;
+        }
+    }
+
     /// The desktop has the same screen at another place now.
     pub fn moved(&mut self, screen: Rect) {
         if let (Some(was), Ok(mut all)) = (self.d.screen.replace(screen), READING.lock()) {
-            all.iter_mut().filter(|s| **s == was).for_each(|s| *s = screen);
+            Self::moves(&mut all, was, screen);
         }
         self.d.origin = (screen.x, screen.y);
     }
@@ -2051,6 +2058,17 @@ mod sound_tests {
 #[cfg(all(test, windows))]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn screens_that_change_places_are_both_still_read() {
+        let at = |x| Rect { x, y: 0, w: 1920, h: 1080 };
+        let (one, two) = ((at(0), at(-1920)), (at(1920), at(0)));
+        for order in [[one, two], [two, one]] {
+            let mut all = vec![at(0), at(1920)];
+            order.into_iter().for_each(|(was, now)| Direct::moves(&mut all, was, now));
+            assert!(all.contains(&at(0)) && all.contains(&at(-1920)));
+        }
+    }
 
     #[test]
     fn a_film_does_not_stand_still() {
