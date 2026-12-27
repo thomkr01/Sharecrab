@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 /// How long the window's thread waits for a file; one that nobody waits for can wait longer.
 pub const SHORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+pub const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Do this with a file, again for so long while `busy` says that another program (a virus scanner, a
 /// sync program) has it.
@@ -70,13 +71,14 @@ pub fn put(made: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The first half of `put`. A large file takes a while, so whoever holds its place (`Placing`) does this before.
 pub fn on_the_drive(made: &Path) -> std::io::Result<()> {
-    let kept = std::fs::OpenOptions::new().write(true).open(made).and_then(|f| f.sync_all());
+    let open = || std::fs::OpenOptions::new().write(true).open(made);
+    let kept = when_free(LONG_WAIT, crate::os::files::used, open).and_then(|f| f.sync_all());
     kept.inspect_err(|_| _ = std::fs::remove_file(made))
 }
 
 /// The second half.
 pub fn put_kept(made: &Path, to: &Path) -> std::io::Result<()> {
-    let done = when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(made, to));
+    let done = when_free(LONG_WAIT, crate::os::files::used, || std::fs::rename(made, to));
     done.inspect_err(|_| _ = std::fs::remove_file(made))
 }
 
@@ -126,7 +128,7 @@ impl Half {
 
     pub fn place(&self, path: &Path) -> std::io::Result<()> {
         let _only = Placing::start(path);
-        std::fs::rename(&self.0, path)
+        when_free(SHORT_WAIT, crate::os::files::used, || std::fs::rename(&self.0, path))
     }
 }
 
@@ -216,6 +218,26 @@ pub mod tests {
             std::thread::sleep(std::time::Duration::from_millis(250));
             drop(held)
         })
+    }
+
+    /// A virus scanner that reads a new file for a moment keeps it neither from its place nor from the drive.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_that_a_scanner_reads_gets_its_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let to = std::env::temp_dir().join(format!("sharecrab-held-{:x}.png", naming::random_u64()));
+        // (1: others may only read.)
+        let read = |file: &Path| let_go_later(std::fs::File::options().read(true).share_mode(1).open(file).unwrap());
+        let half = Half::synced(&to, b"whole").unwrap();
+        let reads = read(&half.0);
+        let done = half.place(&to);
+        reads.join().unwrap();
+        assert!(done.is_ok() && std::fs::read(&to).unwrap() == b"whole");
+        let reads = read(&to);
+        let kept = on_the_drive(&to);
+        reads.join().unwrap();
+        assert!(kept.is_ok() && to.exists());
+        std::fs::remove_file(&to).unwrap();
     }
 
     /// A slow drive holds up only the file that goes there.
