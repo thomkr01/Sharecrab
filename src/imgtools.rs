@@ -188,6 +188,7 @@ pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, 
             b
         }
         "jpg" | "jpeg" | "jfif" => crate::encode::jpeg_bytes(&flatten(img, Rgba([255, 255, 255, 255])), jpeg_quality)?,
+        "webp" => crate::webpfile::file(crate::cores::usable(crate::cores::MOST), img, 4, img.dimensions())?,
         "ico" => icon(img, &[16, 24, 32, 48, 64, 128, 256])?,
         _ => {
             let f = image::ImageFormat::from_extension(&ext).ok_or_else(|| format!("can't save .{ext} files"))?;

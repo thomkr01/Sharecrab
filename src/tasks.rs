@@ -11,7 +11,6 @@ use crate::naming::{self, free_path, NameInfo};
 use crate::savefile::{is_full, read_at_most, write_new, write_whole};
 use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
@@ -219,9 +218,7 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
             return Ok((jpeg_bytes(img, s.jpeg_quality)?, "jpg"));
         }
         ImageFormat::WebP => {
-            let enc = image::codecs::webp::WebPEncoder::new_lossless(Cursor::new(&mut buf));
-            enc.encode(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
-                .map_err(|e| e.to_string())?;
+            buf = crate::webpfile::file(crate::cores::usable(crate::cores::MOST), img, 4, img.dimensions())?;
             "webp"
         }
     };

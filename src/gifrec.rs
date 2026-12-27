@@ -467,17 +467,7 @@ impl GifRecorder {
         let mut batch: Vec<Job> = Vec::new();
         let encode = |j: &Job| -> Result<Vec<u8>, String> {
             let (r, _, px) = j;
-            let mut b = Vec::new();
-            image::codecs::webp::WebPEncoder::new_lossless(&mut b).encode(px, r.w as u32, r.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
-            // Only the picture's own chunk goes into the animation.
-            let at = b.windows(4).position(|w| w == b"VP8L").ok_or("unexpected picture")?;
-            let len = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
-            let end = (at + 8 + len + (len & 1)).min(b.len());
-            let mut chunk = b[at..end].to_vec();
-            if chunk.len() & 1 == 1 {
-                chunk.push(0);
-            }
-            Ok(chunk)
+            crate::webpfile::chunk(1, px, 3, (r.w as u32, r.h as u32))
         };
         let mut flush = |batch: &mut Vec<Job>| -> Result<(), String> {
             let jobs = std::mem::take(batch);

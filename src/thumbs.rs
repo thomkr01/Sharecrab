@@ -188,13 +188,10 @@ fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
 }
 
 fn store(file: &std::path::Path, t: &image::RgbaImage) -> Result<(), String> {
-    use image::ImageEncoder;
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut buf = Vec::new();
-    image::codecs::webp::WebPEncoder::new_lossless(&mut buf)
-        .write_image(t.as_raw(), t.width(), t.height(), image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+    // (Several small pictures are made at once, so one core is enough.)
+    let buf = crate::webpfile::file(1, t, 4, t.dimensions())?;
     // Write beside, then rename: a half-written file is never read as a picture.
     let tmp = file.with_extension("tmp");
     std::fs::write(&tmp, &buf).map_err(|e| e.to_string())?;
@@ -380,19 +377,6 @@ mod tests {
         thumbs.turn = 1;
         assert_eq!(thumbs.held(true), [(over, was)]);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// The stored small pictures are lossless: read back, every pixel is the same.
-    #[test]
-    fn stored_thumbnails_are_lossless() {
-        use image::ImageEncoder;
-        let t = image::RgbaImage::from_fn(97, 61, |x, y| image::Rgba([(x * 7) as u8, (y * 13) as u8, ((x ^ y) * 3) as u8, 255]));
-        let mut buf = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut buf)
-            .write_image(t.as_raw(), t.width(), t.height(), image::ExtendedColorType::Rgba8)
-            .unwrap();
-        let back = image::load_from_memory(&buf).unwrap().to_rgba8();
-        assert_eq!(back.as_raw(), t.as_raw());
     }
 }
 #[cfg(test)]

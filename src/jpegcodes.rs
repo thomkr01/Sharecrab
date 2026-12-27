@@ -3,7 +3,7 @@
 //! the same bit for bit, and only packed files are held in memory, never the picture's values.
 //! A picture can also come in strips, encoded side by side: the file is the same as from one piece.
 
-use crate::cores;
+use crate::{codes, cores};
 use crate::locks::Mutex;
 
 /// Same picture, smaller file. The strips are JPEGs of the same width, from top to bottom; all but the last are a
@@ -404,35 +404,24 @@ fn numbered<'a>(lengths: &'a [u8; 16], symbols: &'a [u8]) -> impl Iterator<Item 
     })
 }
 
-/// The best code lengths of up to 16 bits (the package-merge way): how many codes have each
+/// The best code lengths of up to 16 bits: how many codes have each
 /// length, and the symbols from short to long.
 fn code_lengths(counts: &[u64; 256]) -> ([u8; 16], Vec<u8>) {
     // A code of ones only is not allowed. The entry that counts nothing gets it, and is left out.
     const ONES: usize = 256;
-    let mut single: Vec<(u64, Vec<usize>)> = vec![(0, vec![ONES])];
-    single.extend(counts.iter().enumerate().filter(|(_, n)| **n > 0).map(|(s, n)| (*n, vec![s])));
+    let mut single = vec![(0, ONES)];
+    single.extend(counts.iter().enumerate().filter(|(_, n)| **n > 0).map(|(s, n)| (*n, s)));
     if single.len() == 1 {
-        single.push((1, vec![0])); // not every reader takes an empty table
+        single.push((1, 0)); // not every reader takes an empty table
     }
-    single.sort_by_key(|p| p.0);
-    let mut packs = single.clone();
-    for _ in 1..16 {
-        let pairs = packs.chunks_exact(2).map(|p| (p[0].0 + p[1].0, [&p[0].1[..], &p[1].1[..]].concat()));
-        packs = single.iter().cloned().chain(pairs).collect();
-        packs.sort_by_key(|p| p.0);
-    }
-    let mut length = [0usize; 257];
-    for symbol in packs.iter().take(2 * single.len() - 2).flat_map(|p| &p.1) {
-        length[*symbol] += 1;
-    }
-    let mut symbols: Vec<usize> = single.iter().map(|p| p.1[0]).collect();
-    symbols.sort_by_key(|s| (length[*s], *s));
-    symbols.pop(); // ONES: nothing is longer, and it sorts last
+    let mut made = codes::lengths(single, 16);
+    made.sort_by_key(|(symbol, long)| (*long, *symbol));
+    made.pop(); // ONES: nothing is longer, and it sorts last
     let mut lengths = [0; 16];
-    for s in &symbols {
-        lengths[length[*s] - 1] += 1;
+    for (_, long) in &made {
+        lengths[*long as usize - 1] += 1;
     }
-    (lengths, symbols.iter().map(|s| *s as u8).collect())
+    (lengths, made.iter().map(|(symbol, _)| *symbol as u8).collect())
 }
 
 #[cfg(test)]

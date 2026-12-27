@@ -11,6 +11,7 @@ mod backup;
 mod bgremove;
 mod capture;
 mod cloud;
+mod codes;
 mod colours;
 mod clock;
 mod convert;
@@ -209,6 +210,7 @@ mod vidtools;
 mod viewer;
 mod waves;
 mod webcam;
+mod webpfile;
 mod working;
 mod zoom;
 
