@@ -163,7 +163,9 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
             }
         }
         Some(image::ImageFormat::Png) => {
-            if let Some(mut d) = image::codecs::png::PngDecoder::new(file()?).ok().filter(|d| d.is_apng().unwrap_or(false)) {
+            // (The library reads no moving one with 16 bits for each colour: its still picture is shown.)
+            use image::ImageDecoder;
+            if let Some(mut d) = image::codecs::png::PngDecoder::new(file()?).ok().filter(|d| d.is_apng().unwrap_or(false) && d.color_type().bytes_per_pixel() == d.color_type().channel_count()) {
                 let colours = profile(&mut d);
                 return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most, limit);
             }
