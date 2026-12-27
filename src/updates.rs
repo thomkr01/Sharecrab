@@ -353,7 +353,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
     let opened = background && OPENED.swap(false, std::sync::atomic::Ordering::SeqCst);
     let found = check(&s);
     if let Ok(found) = &found {
-        drop_others(&folder(), found.offered());
+        drop_unoffered(found);
     }
     match found {
         Ok(Found::Newer(r)) => {
@@ -650,6 +650,20 @@ pub fn pending() -> Option<String> {
 /// Held while a downloaded setup is saved, chosen or started, and while older ones are deleted.
 static CHOOSING: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
+/// What was downloaded and isn't offered any more goes, also the program that is ready beside this one.
+fn drop_unoffered(found: &Found) {
+    drop_others(&folder(), found.offered());
+    if found.offered().is_some() || !can_self_update() || held(&setup_name()) {
+        return;
+    }
+    let Ok(_ready) = PREPARING.try_lock() else { return };
+    if !started() && pending().is_none() {
+        if let Err(e) = std::env::current_exe().and_then(|exe| sharecrab_swap::Swap::new(&exe).unprepare()) {
+            crate::applog::line(&format!("The prepared update couldn't be removed: {e}"));
+        }
+    }
+}
+
 /// Delete the downloaded setups of other releases than `version`: its setup is here now, or it's the only one
 /// that is still offered (none: a release can be taken back). (Windows
 /// keeps one that runs. Its fingerprint stays with it, and the next download tries again.)
@@ -658,7 +672,9 @@ fn drop_others(dir: &Path, version: Option<&str>) {
     if STARTED.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    drop_files(dir, |file| part_of(file).is_some_and(|v| Some(v.as_str()) != version));
+    // (One that is just being downloaded stays: the newer one is offered after it.)
+    let now = version.and(progress()).map(|(now, _)| now);
+    drop_files(dir, |file| part_of(file).is_some_and(|v| Some(v.as_str()) != version && Some(&v) != now.as_ref()));
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let setup = name.strip_suffix(".sha256").unwrap_or(&name);
@@ -755,7 +771,7 @@ pub fn surely_offered(version: &str) -> bool {
 pub fn still_offered(shared: &crate::tasks::Shared, version: &str) -> Result<(), NotStarted> {
     let said = match check(&shared.settings()) {
         Ok(found) => {
-            drop_others(&folder(), found.offered());
+            drop_unoffered(&found);
             match found {
                 Found::Newer(r) => match same_file(&r, &folder()).filter(|_| r.version == version) {
                     Some(true) => Ok(()),
@@ -1281,6 +1297,22 @@ mod tests {
         assert_eq!(expected_sha256(&format!("{h}\r\n")).as_deref(), Some(sha256_hex(b"abc").as_str()));
         assert_eq!(expected_sha256(&format!("{h}  Sharecrab-Setup.exe\n")).as_deref(), Some(sha256_hex(b"abc").as_str()));
         assert_eq!(expected_sha256("not a hash"), None);
+    }
+
+    #[test]
+    fn a_running_download_keeps_its_part() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-part-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(part_file("7.0.1", &"a".repeat(64)));
+        std::fs::write(&part, "x").unwrap();
+        *DOWNLOADING.lock().unwrap() = Some("7.0.1".into());
+        drop_others(&dir, Some("7.0.2"));
+        let kept = part.exists();
+        *DOWNLOADING.lock().unwrap() = None;
+        drop_others(&dir, Some("7.0.2"));
+        let gone = !part.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(kept && gone);
     }
 
     /// A downloaded update waits only while it's intact and isn't this very program.

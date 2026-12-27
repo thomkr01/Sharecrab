@@ -72,6 +72,11 @@ impl Swap {
         file.sync_all()
     }
 
+    /// The prepared program isn't wanted any more.
+    pub fn unprepare(&self) -> io::Result<()> {
+        insist(|| missing_is_fine(fs::remove_file(&self.new)))
+    }
+
     /// Puts the prepared program in place. The old one stays beside it until `finish`.
     pub fn put_in(&self) -> io::Result<()> {
         if self.program.exists() {
@@ -104,7 +109,7 @@ impl Swap {
 
     /// The new program works, or the old one is back: the files beside it go.
     pub fn finish(&self) -> io::Result<()> {
-        let new = insist(|| missing_is_fine(fs::remove_file(&self.new)));
+        let new = self.unprepare();
         insist(|| missing_is_fine(fs::remove_file(&self.old))).and(new)
     }
 }
