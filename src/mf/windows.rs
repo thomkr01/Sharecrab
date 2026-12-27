@@ -106,7 +106,7 @@ impl Drop for Writer {
             return;
         }
         // (Fails when no picture was written: then there's nothing to wait for.)
-        let _ = self.close();
+        let _ = self.close(false);
         self.live.iter().for_each(live::Live::close);
     }
 }
@@ -118,8 +118,9 @@ impl Writer {
     }
 
     /// Finishes all writers on a thread of its own, which holds them as long as a stuck driver takes: the
-    /// caller goes on, and nothing is released under the encoder.
-    fn close(&self) -> Result<(), String> {
+    /// caller goes on, and nothing is released under the encoder. `whole`: the video is wanted, so one that is
+    /// still made has its time.
+    fn close(&self, whole: bool) -> Result<(), String> {
         struct Last {
             writers: Vec<IMFSinkWriter>,
             _sinks: Vec<live::Sink>,
@@ -141,13 +142,26 @@ impl Writer {
             let _ = done.send(ended.into_iter().collect::<windows::core::Result<()>>());
         });
         spawned.map_err(|e| e.to_string())?;
-        let ended = answer(&wait, LAST_WAIT, || self.live.as_ref().map(live::Live::taken)).ok_or("The video encoder doesn't answer.")?;
-        ended.map_err(|e| format!("Couldn't finish the video: {e}"))
+        // (A file that isn't written in parts can take long at its end: only one without its card is given up.)
+        let begun = std::time::Instant::now();
+        let made = || match &self.live {
+            _ if !whole => 0,
+            Some(live) => live.taken(),
+            None if self.fault().is_ok() => begun.elapsed().as_nanos() as usize,
+            None => 0,
+        };
+        let ended = answer(&wait, LAST_WAIT, made).ok_or_else(|| self.why("The video encoder doesn't answer.".into()))?;
+        ended.map_err(|e| self.why(format!("Couldn't finish the video: {e}")))
+    }
+
+    /// Why something went wrong: a graphics card that is gone comes before all else.
+    fn why(&self, other: String) -> String {
+        self.fault().err().unwrap_or(other)
     }
 }
 
 /// What comes in the end. None: nothing came for so long, and no more was made meanwhile.
-fn answer<T>(from: &std::sync::mpsc::Receiver<T>, longest: std::time::Duration, made: impl Fn() -> Option<usize>) -> Option<T> {
+fn answer<T>(from: &std::sync::mpsc::Receiver<T>, longest: std::time::Duration, made: impl Fn() -> usize) -> Option<T> {
     let mut was = made();
     loop {
         match (from.recv_timeout(longest), made()) {
@@ -1224,7 +1238,7 @@ impl Writer {
                 live.picture(begin, begin + duration);
                 live.fault()?;
             }
-            self.put(self.stream, sample).map_err(|e| e.to_string())
+            self.put(self.stream, sample).map_err(|e| self.why(e.to_string()))
         }
     }
 

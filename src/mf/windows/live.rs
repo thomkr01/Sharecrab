@@ -377,16 +377,11 @@ impl Writer {
         let rest = self.end_mix();
         match &self.live {
             Some(live) => {
-                let ended = self.close();
+                let ended = self.close(true);
                 live.end().map(|short| short.or(ended.err()).or(rest.err()))
             }
-            // (Its end can take long: Windows writes the whole index then.)
             None => {
-                if let Err(gone) = self.fault() {
-                    let _ = self.close();
-                    return Err(gone);
-                }
-                unsafe { self.writer.Finalize() }.map_err(|e| format!("Couldn't finish the video: {e}"))?;
+                self.close(true)?;
                 // (Without the marks its sounds would play twice.)
                 let marked = self.marked.as_ref().map_or(Ok(()), |path| self.first.borrow().layout().mark(path));
                 Ok(rest.and(marked).err())
@@ -446,11 +441,10 @@ mod tests {
             if left.get() == 8 {
                 slow.send("made").unwrap();
             }
-            Some(left.get())
+            left.get()
         };
         assert_eq!(crate::mf::windows::answer(&answers, short, works), Some("made"));
-        assert_eq!(crate::mf::windows::answer(&answers, short, || Some(4)), None);
-        assert_eq!(crate::mf::windows::answer(&answers, short, || None), None);
+        assert_eq!(crate::mf::windows::answer(&answers, short, || 4), None);
     }
 
     /// A recording that is stopped at once has one picture, which stays for a moment.
