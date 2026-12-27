@@ -187,6 +187,43 @@ fn tools_save_them_as_a_kind_that_can_be_written() {
     }
 }
 
+#[test]
+fn an_animation_keeps_its_movement_without_its_details() {
+    let has = |d: &[u8], word: &[u8]| d.windows(word.len()).any(|w| w == word);
+    // A JPEG XL with details in a box before the picture and in one behind it.
+    let mut jxl = std::fs::read(asset("moving.jxl")).unwrap();
+    if jxl.starts_with(b"\xff\x0a") {
+        let part = |kind: &[u8; 4], d: &[u8]| [&(d.len() as u32 + 8).to_be_bytes()[..], kind, d].concat();
+        jxl = [part(b"JXL ", b"\r\n\x87\n"), part(b"ftyp", b"jxl \0\0\0\0jxl "), part(b"Exif", b"\0\0\0\0PersonalCam"), part(b"jxlc", &jxl), part(b"xml ", b"PersonalName")].concat();
+    }
+    let jxl = Made::new("details.jxl", &jxl);
+    let avif = Made::new("details.avif", &std::fs::read(asset("moving-details.avif")).unwrap());
+    for from in [&jxl.0, &avif.0] {
+        let made = Made(crate::imgtools::strip(from).unwrap());
+        assert_eq!(made.0.extension(), from.extension());
+        let (before, after) = (std::fs::read(from).unwrap(), std::fs::read(&made.0).unwrap());
+        for word in [b"PersonalCam".as_slice(), b"PersonalName"] {
+            assert!(has(&before, word) && !has(&after, word), "{from:?}");
+        }
+        let all = |p: &Path| -> Vec<_> { kind(p).unwrap().frames(p, usize::MAX, LIMIT).unwrap().into_iter().map(|f| (f.delay(), f.into_buffer())).collect() };
+        assert!(all(from).len() > 1 && all(from) == all(&made.0), "{from:?}");
+    }
+    // So are the names in it, and when it was made.
+    let made = Made(crate::imgtools::strip(&avif.0).unwrap());
+    let d = std::fs::read(&made.0).unwrap();
+    assert!(has(&std::fs::read(&avif.0).unwrap(), b"Color") && !has(&d, b"Color"));
+    for (kind, len) in [(b"mvhd", 16), (b"tkhd", 16), (b"mdhd", 16)] {
+        let at = d.windows(4).position(|w| w == kind).unwrap() + 8;
+        assert!(d[at..at + len].iter().all(|b| *b == 0));
+    }
+    // What can't be told apart is not touched, and nothing is written.
+    let mut odd = std::fs::read(&avif.0).unwrap();
+    let at = odd.windows(8).position(|w| w == b"ExifExif").unwrap();
+    odd[at..at + 4].copy_from_slice(b"what");
+    let odd = Made::new("odd.avif", &odd);
+    assert!(crate::imgtools::strip(&odd.0).unwrap_err().contains("nothing was changed"));
+}
+
 /// Little room for the result doesn't make a picture poorer: it is the same one, or none.
 #[test]
 fn little_room_does_not_change_a_picture() {

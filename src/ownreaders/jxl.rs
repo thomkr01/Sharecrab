@@ -43,6 +43,10 @@ enum Numbers {
     Float,
 }
 
+pub fn moves(mut file: &[u8]) -> Result<bool, String> {
+    Ok(open(&mut file)?.basic_info().ok_or(CUT_OFF)?.animation.is_some())
+}
+
 pub fn read(mut file: &[u8], to: &mut Frames) -> Result<(), String> {
     let mut decoder = open(&mut file)?;
     let about = decoder.basic_info().ok_or(CUT_OFF)?.clone();

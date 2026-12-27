@@ -57,6 +57,17 @@ impl Kind {
     }
 }
 
+impl Kind {
+    /// Whether it's an animation. (None of its pictures is unpacked for that.)
+    pub fn moves(self, path: &Path) -> Result<bool, String> {
+        match self {
+            Kind::Photo => Ok(false),
+            Kind::Avif => avif::moves(&whole(path)?),
+            Kind::Jxl => jxl::moves(&whole(path)?),
+        }
+    }
+}
+
 /// A picture file in memory. (Packed, none is as large as the most a picture may take unpacked.)
 fn whole(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;

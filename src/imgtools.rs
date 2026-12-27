@@ -9,6 +9,7 @@ use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
 mod details;
+mod moving;
 mod soft;
 pub use details::metadata;
 #[cfg(test)]
@@ -661,10 +662,27 @@ fn only_turn(path: &Path) -> Option<[u8; 26]> {
     (turn != 1).then_some(data)
 }
 
+const NOT_SAFE: &str = "the details of this animation can't be taken out safely, so nothing was changed";
+
 /// The picture again without anything but its pixels and which way up it is (no camera data, places,
-/// comments). Kinds that Sharecrab only reads become another one (`written_as`).
+/// comments). Kinds that Sharecrab only reads become another one (`written_as`), but an animation stays what it is.
 pub fn strip(path: &Path) -> Result<PathBuf, String> {
-    if crate::ownreaders::kind(path).is_some() {
+    use crate::ownreaders::Kind;
+    if let Some(kind) = crate::ownreaders::kind(path) {
+        if kind.moves(path)? {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let (clean, ext) = if kind == Kind::Jxl { (moving::jxl(&data), "jxl") } else { (moving::avif(data), "avif") };
+            let clean = clean.ok_or(NOT_SAFE)?;
+            let starts = |file: &Path| kind.frames(file, 2, LIMIT).map(|all| all.into_iter().map(|f| f.into_buffer()).collect::<Vec<_>>());
+            let before = starts(path)?;
+            let out = beside(path, "no metadata", ext);
+            crate::savefile::write_whole(&out, &clean).map_err(|e| e.to_string())?;
+            if starts(&out).ok() != Some(before) {
+                _ = std::fs::remove_file(&out);
+                return Err(NOT_SAFE.into());
+            }
+            return Ok(out);
+        }
         let img = open(path)?;
         let out = beside(path, "no metadata", written_as(&img));
         save(&img, &out, 100)?;

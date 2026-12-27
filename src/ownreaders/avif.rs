@@ -12,6 +12,15 @@ pub fn is_one(start: &[u8]) -> bool {
     heif::brands(start).any(|b| b == b"avif" || b == b"avis")
 }
 
+/// (An animation can have a still picture too, for programs that show no animations.)
+fn is_animation(about: &heifer::ImageInfo, file: &[u8]) -> bool {
+    about.has_sequence && (!about.has_primary_image || heif::brands(file).next() == Some(b"avis"))
+}
+
+pub fn moves(file: &[u8]) -> Result<bool, String> {
+    Ok(is_animation(&heifer::read_info(file).map_err(said)?, file))
+}
+
 pub fn read(mut file: Vec<u8>, to: &mut Frames) -> Result<(), String> {
     play_once(&mut file, &TIMES_SHOWN);
     let file = &file[..];
@@ -24,8 +33,7 @@ pub fn read(mut file: Vec<u8>, to: &mut Frames) -> Result<(), String> {
     }
     let colours = parts.as_ref().map_or_else(|| meaning(in_the_track(file), None), colours);
     let how = Options::new().with_max_pixels(to.left / 4);
-    // (An animation can have a still picture too, for programs that show no animations.)
-    if about.has_sequence && (!about.has_primary_image || heif::brands(file).next() == Some(b"avis")) {
+    if is_animation(&about, file) {
         let times = heifer::read_sequence(file).map_err(said)?.map(|s| s.frames).unwrap_or_default();
         for (frame, time) in heifer::decode_sequence_with_options(file, &how).map_err(said)?.zip(times).take(to.most) {
             let img = deep(frame.map_err(said)?)?;
