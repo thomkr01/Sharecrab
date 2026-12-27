@@ -187,11 +187,7 @@ fn convert(frame: &YuvFrame, colours: Yuv, turn: u8, shape: (u32, u32)) -> Resul
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w * h > 33_554_432 {
         return Err("Unsupported video dimensions".into());
     }
-    let mut bgra = vec![0; w * h * 4];
-    for (n, (y, out)) in frame.y.chunks_exact(w).zip(bgra.chunks_exact_mut(w * 4)).enumerate() {
-        let c = n / 2 * (w / 2);
-        colours.row(y, &frame.u[c..c + w / 2], &frame.v[c..c + w / 2], out);
-    }
+    let bgra = colours.picture(w, &frame.y, &frame.u, &frame.v);
     let stored = (w as u32, h as u32);
     let size = crate::marks::squared(stored, shape);
     let bgra = crate::gpu::turned(crate::gpu::stretched(bgra, stored, size)?, size.0 as usize, turn);

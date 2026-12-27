@@ -179,6 +179,26 @@ impl Yuv {
         self.row_any(y, u, v, out)
     }
 
+    /// A whole picture `w` wide as B,G,R,X, on all cores. For an odd width or height the last colour is for one.
+    pub fn picture(&self, w: usize, y: &[u8], u: &[u8], v: &[u8]) -> Vec<u8> {
+        let (h, half) = (y.len() / w.max(1), w.div_ceil(2));
+        let mut bgrx = vec![0; w * h * 4];
+        crate::cores::rows(&mut bgrx, w * 4, |first, part| {
+            let mut wide = vec![0; if w % 2 == 0 { 0 } else { half * 8 }];
+            for (n, out) in (first..).zip(part.chunks_exact_mut(w * 4)) {
+                let (y, c) = (&y[n * w..][..w], n / 2 * half);
+                let (u, v) = (&u[c..][..half], &v[c..][..half]);
+                if w % 2 == 0 {
+                    self.row(y, u, v, out);
+                } else {
+                    self.row(&[y, &y[w - 1..]].concat(), u, v, &mut wide);
+                    out.copy_from_slice(&wide[..w * 4]);
+                }
+            }
+        });
+        bgrx
+    }
+
     /// The same code, built for processors that do eight pixels at a time.
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]

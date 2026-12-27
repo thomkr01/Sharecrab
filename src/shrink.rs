@@ -6,7 +6,8 @@ use std::ops::Range;
 /// Makes pictures smaller for the screen. For the pictures of a video, one is kept: it's faster then.
 #[derive(Default)]
 pub struct Shrink {
-    tool: fast_image_resize::Resizer,
+    /// One for each core that helps.
+    tools: crate::locks::Mutex<Vec<fast_image_resize::Resizer>>,
     /// Every pixel is known to be solid.
     solid: bool,
 }
@@ -19,14 +20,25 @@ impl Shrink {
     /// Four bytes for each pixel (the last is how solid it is).
     pub fn make(&mut self, px: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<RgbaImage> {
         use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
         let mut out = RgbaImage::new(to.0, to.1);
         let clear = !self.solid && px.chunks_exact(4).any(|p| p[3] != 255);
         let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)).use_alpha(clear);
         let src = ImageRef::new(from.0, from.1, px, PixelType::U8x4).ok()?;
-        let mut dst = Image::from_slice_u8(to.0, to.1, &mut out, PixelType::U8x4).ok()?;
-        self.tool.resize(&src, &mut dst, &how).ok()?;
-        drop(dst);
-        Some(out)
+        let (high, made, tools) = (f64::from(from.1) / f64::from(to.1), AtomicBool::new(true), &self.tools);
+        // (Each part looks at the rows beside its own as well, so that no edge is seen.
+        // One that is see-through is copied whole for each part first: one core does that.)
+        let cores = if clear { 1 } else { crate::cores::MOST };
+        crate::cores::rows_on(cores, &mut out, to.0 as usize * 4, |first, part| {
+            let rows = part.len() as u32 / 4 / to.0;
+            let top = first as f64 * high;
+            let how = how.crop(0., top, f64::from(from.0), (f64::from(rows) * high).min(f64::from(from.1) - top));
+            let mut tool = tools.lock().unwrap().pop().unwrap_or_default();
+            let done = Image::from_slice_u8(to.0, rows, part, PixelType::U8x4).is_ok_and(|mut dst| tool.resize(&src, &mut dst, &how).is_ok());
+            made.fetch_and(done, Relaxed);
+            tools.lock().unwrap().push(tool);
+        });
+        made.into_inner().then_some(out)
     }
 }
 
@@ -257,6 +269,26 @@ mod tests {
 
     fn at_scale(img: &RgbaImage, scale: f64, part: &[Range<u32>; 2]) -> RgbaImage {
         super::at_scale(img, [img.width(), img.height()], scale, part)
+    }
+
+    /// The parts that several cores make have no edges between them. (Their sums can be rounded otherwise, by one.)
+    #[test]
+    fn many_cores_make_the_same_picture() {
+        use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+        let mut n = 7u32;
+        let img = RgbaImage::from_fn(1290, 1077, |_, _| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+        });
+        let mut tool = Shrink::new(true);
+        for to in [(1289, 1076), (900, 751), (646, 539), (431, 360), (1290, 700), (3, 2)] {
+            let mut whole = RgbaImage::new(to.0, to.1);
+            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)).use_alpha(false);
+            let from = ImageRef::new(1290, 1077, &img, PixelType::U8x4).unwrap();
+            Resizer::new().resize(&from, &mut Image::from_slice_u8(to.0, to.1, &mut whole, PixelType::U8x4).unwrap(), &how).unwrap();
+            let made = tool.make(&img, (1290, 1077), to).unwrap();
+            assert!(made.iter().zip(whole.iter()).all(|(a, b)| a.abs_diff(*b) <= 1), "{to:?}");
+        }
     }
 
     /// Every pixel of the large picture has the colours of what it lies on, by how much it lies on each.

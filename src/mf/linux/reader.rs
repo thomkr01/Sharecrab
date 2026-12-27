@@ -89,23 +89,11 @@ impl Look {
     }
 
     fn pixels(&self, f: &YuvFrame) -> Answer<(u32, u32, Vec<u8>)> {
-        let (w, h, half) = (f.width, f.height, f.width.div_ceil(2));
+        let (w, h) = (f.width, f.height);
         if w == 0 || h == 0 || w * h > 1 << 27 {
             return Err("Unsupported video dimensions".into());
         }
-        let colours = Yuv::new(self.matrix, self.full, h as u32);
-        let mut bgrx = vec![0; w * h * 4];
-        let mut wide = vec![0; half * 8];
-        for (n, (y, out)) in f.y.chunks_exact(w).zip(bgrx.chunks_exact_mut(w * 4)).enumerate() {
-            let c = n / 2 * half;
-            let (u, v) = (&f.u[c..c + half], &f.v[c..c + half]);
-            if w % 2 == 0 {
-                colours.row(y, u, v, out);
-            } else {
-                colours.row(&[y, &y[w - 1..]].concat(), u, v, &mut wide);
-                out.copy_from_slice(&wide[..w * 4]);
-            }
-        }
+        let bgrx = Yuv::new(self.matrix, self.full, h as u32).picture(w, &f.y, &f.u, &f.v);
         let stored = (w as u32, h as u32);
         let size = crate::marks::squared(stored, self.shape);
         let bgrx = crate::gpu::turned(crate::gpu::stretched(bgrx, stored, size)?, size.0 as usize, self.turn);
@@ -118,14 +106,16 @@ impl Look {
 fn halved(f: &YuvFrame) -> YuvFrame {
     let plane = |px: &[u8], w: usize, (to_w, to_h): (usize, usize)| {
         let mut out = vec![0; to_w * to_h];
-        for (row, two) in out.chunks_exact_mut(to_w).zip(px.chunks(w * 2)) {
-            let (a, b) = two.split_at(w.min(two.len()));
-            let b = if b.len() < w { a } else { b };
-            for ((o, a), b) in row.iter_mut().zip(a.chunks(2)).zip(b.chunks(2)) {
-                let sum = |p: &[u8]| u16::from(p[0]) + u16::from(p[p.len() - 1]);
-                *o = ((sum(a) + sum(b) + 2) / 4) as u8;
+        crate::cores::rows(&mut out, to_w, |first, part| {
+            for (row, two) in part.chunks_exact_mut(to_w).zip(px.chunks(w * 2).skip(first)) {
+                let (a, b) = two.split_at(w.min(two.len()));
+                let b = if b.len() < w { a } else { b };
+                for ((o, a), b) in row.iter_mut().zip(a.chunks(2)).zip(b.chunks(2)) {
+                    let sum = |p: &[u8]| u16::from(p[0]) + u16::from(p[p.len() - 1]);
+                    *o = ((sum(a) + sum(b) + 2) / 4) as u8;
+                }
             }
-        }
+        });
         out
     };
     let size = ((f.width / 2).max(1), (f.height / 2).max(1));
