@@ -22,7 +22,9 @@ pub fn smaller(png: &[u8]) -> Option<Vec<u8>> {
     if matches!(a.color(), image::ColorType::Rgb16 | image::ColorType::Rgba16 | image::ColorType::L16 | image::ColorType::La16) {
         return None;
     }
-    (a.to_rgba8().as_raw() == b.to_rgba8().as_raw()).then_some(out)
+    // (In the same form, as mostly, they are compared as they are.)
+    let same = if a.color() == b.color() { a.as_bytes() == b.as_bytes() } else { a.into_rgba8() == b.into_rgba8() };
+    same.then_some(out)
 }
 
 fn options() -> oxipng::Options {
