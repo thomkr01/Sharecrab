@@ -186,7 +186,8 @@ pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
     };
     let both = job.open_all()?;
     let (same, diff) = it::compare(&both[0], &both[1])?;
-    out.text = format!("{:.3} % of the pixels are identical", same * 100.0);
+    // (Rounded down: 100 is said only when all are.)
+    out.text = format!("{:.3} % of the pixels are identical", (same * 100_000.0).floor() / 1000.0);
     if same < 1.0 {
         job.save(out, &diff, a, "differences", "png")?;
     }
