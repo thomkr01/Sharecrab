@@ -1133,9 +1133,8 @@ fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, (Code, String)> {
     };
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
     std::fs::create_dir_all(&dir).map_err(unsaved)?;
-    let path = free_path(&dir, &name, &ext);
-    write_whole(&path, &data).map_err(unsaved)?;
-    Ok(path)
+    // (Another file of this name can be on its way.)
+    write_new(free_path(&dir, &name, &ext), &data).map_err(unsaved)
 }
 
 /// The upload step of a new capture or recording: asks first when that is chosen.
