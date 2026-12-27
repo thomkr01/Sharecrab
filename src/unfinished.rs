@@ -18,6 +18,9 @@ pub struct About {
     pub size: (u32, u32),
     /// `NameInfo::window`.
     pub window: String,
+    /// It was to have an exact copy, which can't be made any more.
+    #[serde(default)]
+    pub exact: bool,
     /// Of a GIF, which is only written at the end.
     #[serde(default)]
     pub gif: Option<Gif>,
@@ -27,6 +30,13 @@ pub struct About {
     /// How many starts had no room for it.
     #[serde(default)]
     pub no_room: u32,
+}
+
+impl About {
+    /// It was to have an exact copy, and there is none.
+    pub fn lacks_copy(&self) -> bool {
+        self.exact && !Path::new(&self.path).with_extension("webp").exists()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -793,4 +803,19 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
+}
+
+#[test]
+fn a_missing_exact_copy_is_known() {
+    let path = std::env::temp_dir().join(format!("sharecrab-lacks-{:x}.mp4", crate::naming::random_u64()));
+    let mut about = About { path: path.to_string_lossy().into_owned(), exact: true, ..Default::default() };
+    assert!(about.lacks_copy());
+    std::fs::write(path.with_extension("webp"), b"a copy").unwrap();
+    assert!(!about.lacks_copy());
+    std::fs::remove_file(path.with_extension("webp")).unwrap();
+    // The note of a version that didn't write it says nothing about it.
+    let mut old = serde_json::to_value(&about).unwrap();
+    old.as_object_mut().unwrap().remove("exact");
+    about = serde_json::from_value(old).unwrap();
+    assert!(!about.lacks_copy());
 }

@@ -184,6 +184,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         path: target.to_string_lossy().into_owned(),
         size: (w as u32, h as u32),
         window: window_name.clone(),
+        exact: copied,
         gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: !s.plain_gifs() }),
         ..Default::default()
     });
@@ -294,9 +295,13 @@ pub fn finish_broken_off(shared: &Shared) {
         // (It could have come to its end, and only its note was left.)
         if !history::load().iter().any(|i| i.path == about.path) {
             let kind = if about.gif.is_some() { Kind::Gif } else { Kind::Video };
+            let no_copy = about.lacks_copy();
             let item = made(Path::new(&about.path), kind, FROM_SCREEN, about.size, about.window);
             let unix = when.duration_since(std::time::UNIX_EPOCH).map_or(item.unix, |t| t.as_secs());
             shared.send(Event::BrokeOff(Item { time: history::local_time_text(when), unix, ..item }));
+            if no_copy {
+                faults::say("The exact copy of that recording couldn't be made.".into());
+            }
         }
     });
 }
