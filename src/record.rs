@@ -391,13 +391,46 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         // A full drive is the reason for whatever went wrong.
         let folder = rec.target.parent().is_some_and(crate::savefile::nearly_full).then(|| crate::tasks::chosen_folder(&rec.target, &shared.settings()));
         let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::savefile::is_full(folder)), held }));
+        // The exact copy takes a little longer than the recording. Once it is there it's in the gallery too.
+        // `ended`: the recording itself is there. (Else what was said of that is enough on a full drive, and a GIF
+        // has no copy yet.)
+        let copy = |ended: bool| {
+            let job = exact_job.lock().ok().and_then(|mut j| j.take());
+            let path = rec.exact.clone().filter(|_| ended || job.is_some())?;
+            // (Half a copy has another name, and goes by itself later.)
+            let broke = |_| Err("it stopped unexpectedly".into());
+            match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
+                Ok(missed) => {
+                    if missed > 0 {
+                        shared.send(Event::Status(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
+                    }
+                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", rec.size, rec.window.clone());
+                    let file = (path, Some(item.id));
+                    shared.send(Event::Captured(item, None));
+                    Some(file)
+                }
+                Err(e) => {
+                    if ended || folder.is_none() {
+                        faults::report(Code::RecordCopy, e);
+                    }
+                    None
+                }
+            }
+        };
         // Nothing that can be played: "Discard" takes away what there is.
         let failed = |why: String, then: &str| match &folder {
             Some(folder) => {
-                let files = [&rec.begun].into_iter().chain(&rec.sounds).chain(&rec.exact).map(|f| (f.clone(), None)).collect();
+                let files = [&rec.begun].into_iter().chain(&rec.sounds).map(|f| (f.clone(), None)).chain(copy(false)).collect();
                 shared.send(no_room(folder, then, Held::Recording { files, rest: Box::new(|| {}) }));
             }
             None => faults::report_as(Code::Record, then, why),
+        };
+        // (What was recorded is told, before the exact copy is there.)
+        let copy_after = |over: Over| {
+            drop(over);
+            if folder.is_none() {
+                copy(false);
+            }
         };
         let mut stopped = rec.full.get().map(|why| why.to_string());
         match rec.native.finish() {
@@ -413,10 +446,6 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             Err(e) => {
                 // (No start can finish a video without a picture.)
                 let note = note.filter(|_| rec.gif || !unfinished::is_nothing(&rec.begun));
-                // (Its exact copy is there before "Discard" can take it away.)
-                if let Some(job) = exact_job.lock().ok().and_then(|mut j| j.take()).filter(|_| folder.is_some()) {
-                    let _ = job.join();
-                }
                 let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
                 failed(e, match (there, rec.gif) {
                     (true, true) if note.is_some() => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
@@ -428,7 +457,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 if !rec.gif {
                     note.map(unfinished::Note::stays);
                 }
-                return;
+                return copy_after(over);
             }
         }
         let s = shared.settings();
@@ -437,7 +466,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 let _ = std::fs::remove_file(&rec.target);
             }
             failed("no file, or an empty one".into(), "The recording couldn't be saved.");
-            return;
+            return copy_after(over);
         }
         // Nothing about this PC or the time in the file: the same video and sound, untouched.
         if rec.target.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
@@ -460,7 +489,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             }
         };
         let mut files = vec![(rec.target.clone(), Some(item.id))];
-        files.extend(rec.sounds.into_iter().map(|f| (f, None)));
+        files.extend(rec.sounds.iter().map(|f| (f.clone(), None)));
         let ask = match (stopped, &folder) {
             (Some(_), Some(folder)) => Some((folder, rest)),
             (stopped, _) => {
@@ -472,25 +501,8 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             }
         };
         drop(over);
-        let clip = (item.width, item.height);
         shared.send(Event::Captured(item, None));
-        // The exact copy takes a little longer; the recording itself is ready already.
-        let job = exact_job.lock().ok().and_then(|mut j| j.take());
-        if let Some(path) = rec.exact {
-            // (Half a copy has another name, and goes by itself later.)
-            let broke = |_| Err("it stopped unexpectedly".into());
-            match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
-                Ok(missed) => {
-                    if missed > 0 {
-                        shared.send(Event::Status(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
-                    }
-                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", clip, rec.window);
-                    files.push((path, Some(item.id)));
-                    shared.send(Event::Captured(item, None));
-                }
-                Err(e) => faults::report(Code::RecordCopy, e),
-            }
-        }
+        files.extend(copy(true));
         // Asked when all of it is there, so "Discard" takes all of it away.
         if let Some((folder, rest)) = ask {
             shared.send(no_room(folder, "The recording stopped, and is saved up to there.", Held::Recording { files, rest: Box::new(rest) }));
@@ -605,4 +617,36 @@ fn discard_takes_the_sounds_of_a_recording_along() {
         _ => None,
     });
     assert_eq!(files.unwrap(), [(target, None), (sound, None)]);
+}
+
+/// The video's end fails, but its exact copy is whole: it is in the gallery, and "Discard" takes it along. One that isn't
+/// this recording's stays.
+#[test]
+fn an_exact_copy_outlives_its_video() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-copy-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (target, copy) = (dir.join("clip.mp4"), dir.join("clip.webp"));
+    std::fs::write(&copy, b"a copy").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    let ends = |job: fn() -> Result<u64, String>| {
+        let mut rec = broken(&target, Vec::new(), None);
+        rec.exact = Some(copy.clone());
+        *rec.native.exact_job().lock().unwrap() = Some(std::thread::spawn(job));
+        stop(shared.clone(), rec).join().unwrap();
+        let (mut shown, mut discards) = (false, false);
+        for e in rx.try_iter() {
+            match e {
+                Event::Captured(i, _) => shown |= Path::new(&i.path) == copy,
+                Event::NotSaved(n) => discards |= matches!(&n.held, Held::Recording { files, .. } if files.iter().any(|(f, id)| *f == copy && id.is_some())),
+                _ => {}
+            }
+        }
+        (shown, discards)
+    };
+    assert_eq!(ends(|| Ok(0)), (true, false));
+    std::fs::write(dir.join("drive is full"), b"").unwrap();
+    assert_eq!(ends(|| Ok(0)), (true, true));
+    assert_eq!(ends(|| Err("Another file has its name by now".into())), (false, false));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
