@@ -29,7 +29,47 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// How wide the part before the buttons is.
 fn left(s: &State) -> i32 {
-    TEXT_W + if s.mic { MIC_W } else { 0 }
+    time_width(s.limit) + if s.mic { MIC_W } else { 0 }
+}
+
+/// How wide the part with the time is, with room for the longest one.
+fn time_width(limit: u64) -> i32 {
+    thread_local! { static KNOWN: Cell<(u64, i32)> = const { Cell::new((0, TEXT_W)) } }
+    let known = KNOWN.get();
+    if known.0 == limit {
+        return known.1;
+    }
+    let wide = TEXT_W.max(TEXT_X + measured(&text(&State { secs: limit, limit, ..Default::default() }, false)) + GAP);
+    KNOWN.set((limit, wide));
+    wide
+}
+
+/// After the time, before the first button.
+const GAP: i32 = 6;
+
+/// How wide a text of the bar is, in the bar's own units.
+fn measured(text: &str) -> i32 {
+    // (Drawn larger, so that a rounding of each letter counts little.)
+    const LARGER: i32 = 4;
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE { cx: 0, cy: 0 };
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let font = font(TEXT_SIZE * LARGER, TIME_FONT);
+        let old = SelectObject(dc, font as _);
+        GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
+        SelectObject(dc, old);
+        DeleteObject(font as _);
+        DeleteDC(dc);
+    }
+    (size.cx + LARGER - 1) / LARGER
+}
+
+const TIME_FONT: (&str, i32) = ("Segoe UI", 600);
+
+/// A font this many pixels high: its name and weight.
+unsafe fn font(size: i32, (face, weight): (&str, i32)) -> HFONT {
+    CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr())
 }
 
 /// Where the bar goes: under the recorded area, else above it, else inside at the top; always on
@@ -155,7 +195,7 @@ pub unsafe fn update(state: State) {
     }
     let before = STATE.with(|s| s.replace(state));
     if (before != state || sure() != old_sure) && !h.is_null() {
-        if before.mic != state.mic {
+        if left(&before) != left(&state) {
             resize(h, &state);
         }
         InvalidateRect(h, null(), 0);
@@ -245,8 +285,8 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
     let white = rgb(TEXT);
     SetBkMode(dc, TRANSPARENT as _);
     SetTextColor(dc, white);
-    let write = |t: &str, face: &str, weight: i32, from: i32, to: i32| {
-        let font = CreateFontW(-px(TEXT_SIZE as f32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    let write = |t: &str, face: (&str, i32), from: i32, to: i32| {
+        let font = font(px(TEXT_SIZE as f32), face);
         let of = SelectObject(dc, font as _);
         let t: Vec<u16> = t.encode_utf16().collect();
         let mut tr = RECT { left: px(from as f32), top: 0, right: px(to as f32), bottom: r.bottom };
@@ -254,9 +294,10 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         SelectObject(dc, of);
         DeleteObject(font as _);
     };
-    write(&text(&s, sure), "Segoe UI", 600, TEXT_X, TEXT_W);
+    let time = time_width(s.limit);
+    write(&text(&s, sure), TIME_FONT, TEXT_X, time);
     if s.mic {
-        write("\u{E720}", "Segoe MDL2 Assets", 400, TEXT_W, TEXT_W + MIC_W);
+        write("\u{E720}", ("Segoe MDL2 Assets", 400), time, time + MIC_W);
     }
     let at = |i: i32| px((left(&s) + BUTTON * i + BUTTON / 2) as f32);
     let poly = |pts: &[POINT], c: u32| {
@@ -321,6 +362,16 @@ mod tests {
             hide();
             assert_eq!((r.left, r.top, r.right, r.bottom), (300, 300, 700, 360));
         }
+    }
+
+    /// A long recording's time and its limit have room before the buttons. A short one's bar is as before.
+    #[test]
+    fn a_long_time_has_room() {
+        for limit in [5400, 43_200, 86_400] {
+            let s = State { secs: limit, limit, ..Default::default() };
+            assert!(TEXT_X + measured(&text(&s, false)) < left(&s), "{limit}: {}", left(&s));
+        }
+        assert_eq!(left(&State { limit: 60, ..Default::default() }), TEXT_W);
     }
 
     /// The microphone comes and goes beside the time; the buttons stay where they are.
