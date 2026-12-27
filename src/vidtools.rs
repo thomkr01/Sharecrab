@@ -135,8 +135,9 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     Ok(if length > last { length } else { last + step })
 }
 
-fn bgrx(img: &RgbaImage) -> Vec<u8> {
-    img.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect()
+fn bgrx(mut img: RgbaImage) -> Vec<u8> {
+    crate::cores::rows(&mut img, 4, |_, some| some.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]));
+    img.into_raw()
 }
 
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
@@ -155,7 +156,7 @@ pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f6
             None if format != Format::Gif => rec.insert(crate::gifrec::GifRecorder::for_exact(img.width(), img.height())?),
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
-        r.push(&bgrx(&img), t)?;
+        r.push(&bgrx(img), t)?;
         count += 1;
         Ok(())
     })?;
