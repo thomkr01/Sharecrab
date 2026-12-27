@@ -2469,7 +2469,7 @@ impl Stills {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             // (What was read before another reader took over isn't given again.)
-            let (mut from, mut again) = (i64::MIN, self.reader.stuck);
+            let (mut from, mut again) = (i64::MIN, false);
             loop {
                 let (_, flags, time, sample) = match self.reader.read(self.stream) {
                     Err(_) if self.reader.outgrown.is_some() => {
@@ -2480,14 +2480,8 @@ impl Stills {
                     }
                     Err(_) if self.reader.stuck && !again => {
                         again = true;
-                        self.leaves_trim();
-                        // (On its own device, since the decoder still has the other one.)
-                        let (device, gpu) = gpu_manager().unzip();
-                        self.opened.1 = gpu;
-                        self._trim = device.map(Trim);
-                        let (to, new) = self.next;
-                        from = from.max(new);
-                        self.anew(to)?;
+                        from = from.max(self.next.1);
+                        self.opens_again()?;
                         continue;
                     }
                     Err(e) if self.reader.stuck => {

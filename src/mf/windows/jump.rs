@@ -25,7 +25,7 @@ impl Stills {
             let used = std::mem::replace(&mut self.used, true);
             (self.jumped, self.next) = (None, (to, i64::MIN));
             if self.reader.stuck {
-                return Err("Windows' decoder doesn't answer.".into());
+                return self.opens_again();
             }
             if used && can_get_stuck(&self.reader, self.stream) {
                 // (When it's there: the card doesn't take this video, or it got stuck too often.)
@@ -58,6 +58,15 @@ impl Stills {
         std::thread::spawn(move || drop(trim));
     }
 
+    /// After a decoder that doesn't answer: on another device, since that one still has the first.
+    pub(super) unsafe fn opens_again(&mut self) -> Result<(), String> {
+        self.leaves_trim();
+        let (device, gpu) = if many_left() { None } else { gpu_manager() }.unzip();
+        self.opened.1 = gpu;
+        self._trim = device.map(Trim);
+        self.anew(self.next.0)
+    }
+
     fn becomes(&mut self, new: Stills) {
         *self = Stills { used: true, next: self.next, _trim: self._trim.take(), ..new };
     }
@@ -70,7 +79,8 @@ impl Stills {
 }
 
 /// A decoder that doesn't answer after a jump is left behind, and the video is opened once more: it goes on
-/// where it was. When that one doesn't answer either, it's an error. The next video isn't touched by it.
+/// where it was. When that one doesn't answer either, it's an error, and whoever asks again gets one more. The
+/// next video isn't touched by it.
 #[test]
 fn a_decoder_that_never_answers_is_left_behind() {
     use crate::{reading::*, testvideos::*};
@@ -96,7 +106,7 @@ fn a_decoder_that_never_answers_is_left_behind() {
         assert_eq!((DEAF.get(), read.is_ok()), (0, comes));
         match read {
             Ok(picture) => assert_eq!(picture.unwrap().1, right),
-            Err(_) => assert!(video.jump(0).is_err() && video.read().is_err()),
+            Err(_) => assert_eq!(video.read().unwrap().unwrap().1, right),
         }
         // (Windows says that the file is in use, if anything.)
         let to = file.with_extension("moved");
