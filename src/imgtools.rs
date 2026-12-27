@@ -181,6 +181,11 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
 /// What is in a file of this kind.
 pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, String> {
     let ext = ext.to_ascii_lowercase();
+    // (A larger BMP could be written, but not opened again.)
+    let (w, h) = img.dimensions();
+    if matches!(ext.as_str(), "bmp" | "gif") && w.max(h) > 65_535 {
+        return Err(format!("a {} holds at most 65535×65535 pixels, this picture has {w}×{h}", ext.to_uppercase()));
+    }
     Ok(match ext.as_str() {
         "png" => {
             let mut b = Vec::new();
@@ -904,6 +909,25 @@ mod tests {
                 assert!(effect(&img, Effect::Sharpen, s) == imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
             }
         }
+    }
+
+    /// What is saved with the longest side of its kind opens again, and one pixel more is refused.
+    #[test]
+    fn the_longest_picture_opens_again() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-longest-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ext, longest) in [("webp", 16_383), ("jpg", 65_535), ("gif", 65_535), ("bmp", 65_535), ("png", 1_000_000)] {
+            let file = dir.join(format!("a.{ext}"));
+            for (w, h) in [(longest, 1), (1, longest)] {
+                save(&pic(w, h), &file, 90).unwrap();
+                assert_eq!(open(&file).unwrap().dimensions(), (w, h), "{ext}");
+            }
+            for (w, h) in [(longest + 1, 1), (1, longest + 1)] {
+                let said = file_of(&pic(w, h), ext, 90).map(|_| ());
+                assert!(if ext == "png" { said.is_ok() } else { said.is_err_and(|why| why.contains(&longest.to_string())) }, "{ext}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn pic(w: u32, h: u32) -> RgbaImage {
