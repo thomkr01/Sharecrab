@@ -11,7 +11,7 @@ pub const MAYBE_GONE: &str = "may be deleted already";
 pub const NOT_YET: [&str; 2] = ["The last replay is still being saved.", "Replay has nothing to save yet."];
 
 /// Parts of those texts. (The ones above belong to them too.)
-const PLAIN: [&str; 22] = [
+const PLAIN: [&str; 23] = [
     // Not set up yet.
     "app key first",
     "Not signed in to ",
@@ -34,6 +34,7 @@ const PLAIN: [&str; 22] = [
     "This PC can't make H.265",
     "nothing of the GIF is in that time",
     "no pictures in that part of the video",
+    "There is no picture in that part",
     "nothing is left to save",
     "Dropbox takes up to 150 MB",
 ];
