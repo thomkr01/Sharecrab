@@ -80,7 +80,10 @@ pub fn from_light(img: DynamicImage) -> RgbaImage {
 
 /// The same for a picture of other numbers, `step` for each pixel: `light` makes them light values and how solid it is.
 pub fn from_light_values<T: Sync>(from: &[T], step: usize, (w, h): (u32, u32), light: impl Fn(&[T]) -> [f32; 4] + Sync) -> RgbaImage {
-    let peak = from.chunks_exact(step).flat_map(|p| light(p).into_iter().take(3)).filter(|v| v.is_finite()).fold(1.0, f32::max);
+    let brightest = |some: &[T]| some.chunks_exact(step).flat_map(|p| light(p).into_iter().take(3)).filter(|v| v.is_finite()).fold(1.0, f32::max);
+    let part = (from.len() / step).div_ceil(crate::cores::usable(crate::cores::MOST)).max(1 << 16) * step;
+    let parts: Vec<_> = from.chunks(part).collect();
+    let peak = crate::cores::each(parts.len(), &parts, |some| brightest(some)).into_iter().fold(1.0, f32::max);
     let tone = crate::gpu::Tone::picture(peak);
     let mut out = RgbaImage::new(w, h);
     from_rows(from, &mut out, (w as usize * step, w as usize * 4), |a, b| {
