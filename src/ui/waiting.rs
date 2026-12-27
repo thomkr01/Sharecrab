@@ -58,6 +58,41 @@ impl App {
         self.bring_to_front(cx);
     }
 
+    /// The window comes to the front for what was just put into it, or once no fullscreen program is there any more.
+    pub(super) fn come_up(&mut self, cx: &Cx) {
+        self.front_later = true;
+        self.come_up_now(cx);
+    }
+
+    /// The second half, looked at again after each capture and every minute.
+    pub(super) fn come_up_now(&mut self, cx: &Cx) {
+        // (Not into a capture either, which tells when it is over.)
+        if self.front_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
+            self.front_later = false;
+            // (Unless it was opened and answered meanwhile.)
+            if self.qr.is_some() || self.after_upload.is_some() || !self.before_view.is_empty() {
+                self.bring_to_front(cx);
+            }
+        }
+    }
+
+    pub(super) fn in_a_game(&self) -> bool {
+        self.shared.settings().never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some()
+    }
+
+    /// A text that was found or read. (In front of a game the window would throw it out of fullscreen: a message says
+    /// it, and the text waits in the window.)
+    pub(super) fn show_text(&mut self, title: &'static str, text: String, copied: bool, cx: &Cx) {
+        let in_a_game = self.in_a_game();
+        if in_a_game {
+            crate::native::message(if copied { "Text copied" } else { title }, &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()));
+        }
+        self.ocr = Some(OcrView { title, text, copied, link: 0 });
+        if !in_a_game {
+            self.bring_to_front(cx);
+        }
+    }
+
     pub(super) fn reopen_waiting(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.waiting.as_mut() {
             (w.open, w.shown) = (true, false);
@@ -282,7 +317,7 @@ impl App {
 
     /// Something didn't work: said in the window, or as a Windows notification.
     pub(super) fn fail(&mut self, says: String) {
-        self.failure = Some(says.clone());
+        with_the_last(&mut self.failure, &says);
         self.toast(says, true);
         self.tell_failure();
     }
@@ -292,10 +327,10 @@ impl App {
     pub(super) fn tell_failure(&mut self) {
         let shown = visible(self.hwnd) && !window::minimised(self.hwnd);
         if shown || !self.shared.settings().show_notification {
-            self.failure = None;
+            self.failure.clear();
         // (During a capture the window can be away for a moment.)
-        } else if self.failure.is_some() && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
-            let says = self.failure.take().unwrap_or_default();
+        } else if !self.failure.is_empty() && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
+            let says = std::mem::take(&mut self.failure).join("\n");
             // The same again and again, as by auto capture: once a minute.
             if !self.failure_told.as_ref().is_some_and(|(told, at)| *told == says && at.elapsed().as_secs() < 60) {
                 crate::native::failure(&says);
@@ -303,4 +338,20 @@ impl App {
             }
         }
     }
+}
+
+/// Adds this to what went wrong with nobody told yet: each once, and the last three.
+fn with_the_last(all: &mut Vec<String>, says: &str) {
+    all.retain(|before| before != says);
+    all.push(says.into());
+    all.drain(..all.len().saturating_sub(3));
+}
+
+#[test]
+fn several_failures_are_told_together() {
+    let mut all = Vec::new();
+    ["one", "two\nlines", "one", "three", "four"].iter().for_each(|says| with_the_last(&mut all, says));
+    assert_eq!(all, ["one", "three", "four"]);
+    with_the_last(&mut all, "a\nb\nc\nd");
+    assert_eq!(all, ["three", "four", "a\nb\nc\nd"]);
 }

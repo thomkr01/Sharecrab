@@ -103,6 +103,7 @@ impl App {
                 Event::CaptureOver => {
                     self.tell_failure();
                     self.show_waiting(cx);
+                    self.come_up_now(cx);
                     self.show_fault(cx);
                 }
                 Event::NotSaved(n) => self.not_saved(*n, cx),
@@ -135,31 +136,15 @@ impl App {
                     }
                 }
                 Event::Analysis(r) => match r {
-                    Ok(text) => {
-                        self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
-                        self.bring_to_front(cx);
-                    }
+                    Ok(text) => self.show_text("What the picture shows", text, false, cx),
                     Err(e) => faults::report(Code::Analyse, e),
                 },
                 Event::OcrText(r) => {
                     match r {
                         Ok((text, _)) if text.trim().is_empty() => self.fail("No text was found in that area.".into()),
-                        Ok((text, mut copied)) => {
-                            let s = self.shared.settings();
-                            let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
-                            if in_game {
-                                // Popping up now would throw the game out of fullscreen: copy the
-                                // text and leave it waiting in the window for later.
-                                copied = copied || tasks::copy_text(&text);
-                                crate::native::message(
-                                    if copied { "Text copied" } else { "Text found" },
-                                    &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
-                                );
-                                self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
-                            } else {
-                                self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
-                                self.bring_to_front(cx);
-                            }
+                        Ok((text, copied)) => {
+                            let copied = copied || self.in_a_game() && tasks::copy_text(&text);
+                            self.show_text("Text from your screenshot", text, copied, cx);
                         }
                         Err(e) => faults::report(Code::ReadText, e),
                     }
@@ -187,9 +172,7 @@ impl App {
                 Event::Pin(img) => self.add_pin(*img, cx),
                 Event::ShowQr(text) => {
                     self.show_qr(QrView::new(text, false), cx);
-                    if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(cx);
-                    }
+                    self.come_up(cx);
                 }
                 Event::QrFound(codes) => {
                     if codes.is_empty() {
@@ -197,10 +180,7 @@ impl App {
                     } else {
                         let text = codes.join("\n");
                         let copied = tasks::copy_text(&text);
-                        self.ocr = Some(OcrView { title: "QR code", text, copied, link: 0 });
-                        if crate::gamecap::fullscreen_foreground().is_none() {
-                            self.bring_to_front(cx);
-                        }
+                        self.show_text("QR code", text, copied, cx);
                     }
                 }
                 Event::ColorPicked(hex, copied) => {
@@ -322,16 +302,12 @@ impl App {
                 Event::AfterUpload(b) => {
                     let (item, url) = *b;
                     self.after_upload = Some(AfterUploadView { item, url });
-                    if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(cx);
-                    }
+                    self.come_up(cx);
                 }
                 Event::BeforeUpload(b) => {
                     let (item, delete) = *b;
                     self.before_view.push_back(BeforeView { items: vec![item], delete });
-                    if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(cx);
-                    }
+                    self.come_up(cx);
                 }
                 Event::ClipboardPreview(show, content) => match content {
                     Some(c) => {

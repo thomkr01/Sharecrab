@@ -148,7 +148,9 @@ pub struct App {
     nav: crate::nav::Nav<(Page, crate::stats_filter::Filter)>,
     toasts: Vec<Toast>,
     /// What went wrong with nobody told yet, and the last thing told as a Windows notification.
-    failure: Option<String>,
+    failure: Vec<String>,
+    /// Something wants the window in front, and a fullscreen program is there.
+    front_later: bool,
     failure_told: Option<(String, Instant)>,
     /// Drawn again shortly: a toast goes, the recording's time runs.
     ticking: bool,

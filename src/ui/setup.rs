@@ -164,7 +164,8 @@ impl App {
             page: Page::Home,
             nav: Default::default(),
             toasts: Vec::new(),
-            failure: None,
+            failure: Vec::new(),
+            front_later: false,
             failure_told: None,
             ticking: false,
             unseen: false,
@@ -504,6 +505,7 @@ impl App {
             let looked = this.update(cx, |app, cx| {
                 app.tell_failure();
                 app.show_waiting(cx);
+                app.come_up_now(cx);
                 app.silent_update(cx);
             });
             if looked.is_err() {
