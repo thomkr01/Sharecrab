@@ -76,14 +76,16 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Mess
 
 // A screen recording can represent gigabytes of uncompressed GIF frames.
 // Only keep the current frame and a short queue, even for looping files.
-fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+/// `most`: how many bytes one picture of a GIF that plays may take.
+fn stream_gif(path: &Path, most: u64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
     let picture = |mut pixels: image::RgbaImage| {
         let (width, height) = pixels.dimensions();
         pixels.pixels_mut().for_each(|p| p.0.swap(0, 2));
         Output::Picture { width, height, bgra: pixels.into_raw(), whole: (width, height) }
     };
-    // (Another kind of picture that only has the name of a GIF.)
-    if crate::picturefiles::inside(path) != Some(image::ImageFormat::Gif) {
+    // (Another kind of picture that only has the name of a GIF. And one too large to play: its first picture is
+    // shown, as in the editor.)
+    if crate::picturefiles::inside(path) != Some(image::ImageFormat::Gif) || gif(path)?.total_bytes() > most {
         emit(0., picture(crate::picturefiles::still(path)?));
         return Ok(());
     }
@@ -91,9 +93,6 @@ fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<
     let mut loops = 0u32;
     loop {
         let decoder = gif(path)?;
-        if decoder.total_bytes() > LIMIT / 8 {
-            return Err("GIF frame exceeds memory budget".into());
-        }
         let repeat = decoder.loop_count();
         let mut count = 0;
         for frame in decoder.into_frames() {
@@ -194,7 +193,7 @@ impl Source {
             let (mut next, mut kept) = (Some(first), None);
             while let Some(now) = next.take() {
                 let play = || if gif {
-                    stream_gif(&source, |pts, data| now.give(pts, data))
+                    stream_gif(&source, LIMIT / 8, |pts, data| now.give(pts, data))
                 } else {
                     crate::playback::play_on(&wanted, &source, now.at, &mut kept, |pts, data| now.give(pts, data))
                 };
@@ -916,17 +915,18 @@ mod tests {
     #[test]
     fn a_picture_named_gif_is_shown() {
         let file = std::env::temp_dir().join(format!("sharecrab-named-{:x}.gif", crate::naming::random_u64()));
-        for kind in [image::ImageFormat::Png, image::ImageFormat::Gif] {
+        // (With a limit of one byte, the GIF is one that is too large to play.)
+        for (kind, most) in [(image::ImageFormat::Png, LIMIT), (image::ImageFormat::Gif, LIMIT), (image::ImageFormat::Gif, 1)] {
             image::RgbaImage::from_pixel(8, 4, image::Rgba([250, 0, 0, 255])).save_with_format(&file, kind).unwrap();
             let mut shown = Vec::new();
-            stream_gif(&file, |_, p| {
+            stream_gif(&file, most, |_, p| {
                 shown.extend(match p { Output::Picture { width, height, bgra, .. } => Some((width, height, bgra[..4].to_vec())), _ => None });
                 true
             }).unwrap();
             assert_eq!(shown, [(8, 4, vec![0, 0, 250, 255])], "{kind:?}");
         }
         std::fs::write(&file, "x").unwrap();
-        assert!(stream_gif(&file, |_, _| true).is_err());
+        assert!(stream_gif(&file, LIMIT, |_, _| true).is_err());
         std::fs::remove_file(&file).unwrap();
     }
 
