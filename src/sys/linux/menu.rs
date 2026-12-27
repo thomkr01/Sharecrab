@@ -24,6 +24,16 @@ pub fn call_off() {
     }
 }
 
+/// Both ends of what a menu tells when it closes.
+pub struct Soon(Told, async_channel::Receiver<Option<usize>>);
+
+/// A menu comes up for `choose` as soon as the window thread is ready. `call_off` closes it from now on.
+pub fn soon() -> Soon {
+    let (told, chosen) = async_channel::bounded(1);
+    *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
+    Soon(told, chosen)
+}
+
 /// How long to wait for the pointer: it can be hidden, or there is none.
 const NO_POINTER: Duration = Duration::from_millis(400);
 /// How long a window manager may take to give the keyboard to a window that was clicked.
@@ -105,8 +115,7 @@ fn size_of(lines: &[Line], cx: &App) -> Size<Pixels> {
 
 /// Shows these lines and waits for the person. The number of the chosen one, or None. `at`: where the
 /// menu goes instead of to the pointer, in the desktop's units.
-pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, cx: &mut AsyncApp) -> Option<usize> {
-    let (told, chosen) = async_channel::bounded(1);
+pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, Soon(told, chosen): Soon, cx: &mut AsyncApp) -> Option<usize> {
     chosen_in(lines, at, told, chosen, cx).await
 }
 

@@ -698,6 +698,7 @@ pub fn in_tray_menu() -> bool {
 /// The same menu at the pointer; once more closes it.
 pub fn show_tray_menu() {
     let Some(shared) = SHARED.get().filter(|_| super::offers(Action::TrayMenu)) else { return };
+    let menu = super::menu::soon();
     if IN_TRAY_MENU.swap(true, Ordering::SeqCst) {
         return super::menu::call_off();
     }
@@ -714,7 +715,7 @@ pub fn show_tray_menu() {
     }
     window::later(move |cx| {
         cx.spawn(async move |cx| {
-            let line = super::menu::choose(lines, super::over::last_pointed(), cx).await;
+            let line = super::menu::choose(lines, super::over::last_pointed(), menu, cx).await;
             IN_TRAY_MENU.store(false, Ordering::SeqCst);
             if let Some(does) = line.and_then(|i| does.get(i).copied().flatten()) {
                 // The window that had the keyboard before the menu is in front again first.
@@ -1033,12 +1034,13 @@ pub fn quick_task_menu() -> Option<Steps> {
         // (From settings that came over from another desktop.)
         return SHARED.get().map(|s| Steps::from(&s.settings()));
     }
+    let menu = super::menu::soon();
     let tasks = tasks::quick_tasks();
     let lines = tasks.iter().map(|t| t.0).chain(["", "Cancel"]).map(Into::into).collect();
     let (tell, told) = channel();
     window::later(move |cx| {
         cx.spawn(async move |cx| {
-            let _ = tell.send(super::menu::choose(lines, super::over::last_pointed(), cx).await);
+            let _ = tell.send(super::menu::choose(lines, super::over::last_pointed(), menu, cx).await);
         })
         .detach();
     });
