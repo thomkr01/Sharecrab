@@ -394,7 +394,7 @@ impl App {
             self.takeover = None;
         } else {
             // Ask (in a centered window) whether to take the keys back.
-            let tried = self.takeover.as_ref().map(|t| t.tried).unwrap_or(false);
+            let tried = self.takeover.as_ref().is_some_and(|t| t.tried || t.asked);
             self.takeover = Some(Takeover::detect(&p, tried));
             if self.hwnd != 0 {
                 crate::native::message(

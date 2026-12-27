@@ -17,12 +17,14 @@ pub(super) struct Takeover {
     pub(super) sharex: bool,
     /// "Take them over" was already tried once.
     pub(super) tried: bool,
+    /// It was asked for now, and its answer comes later.
+    pub(super) asked: bool,
 }
 
 impl Takeover {
     pub(super) fn detect(problems: &[String], tried: bool) -> Takeover {
         let prtsc = problems.iter().any(|p| p.contains("Print Screen"));
-        Takeover { snipping: prtsc && snipping_uses_print_screen(), sharex: sharex_running(), tried }
+        Takeover { snipping: prtsc && snipping_uses_print_screen(), sharex: sharex_running(), tried, asked: false }
     }
 }
 

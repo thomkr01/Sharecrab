@@ -418,7 +418,7 @@ impl App {
             app.hotkey_problems = vec!["Print Screen (Capture entire screen)".into(), "Ctrl + Print Screen (Capture region)".into()];
             // "tried" shows the prompt as it looks after a take-over that didn't free every key.
             let tried = std::env::var("SHARECRAB_PREVIEW_HOTKEY_PROMPT").is_ok_and(|v| v == "tried");
-            app.takeover = Some(Takeover { snipping: true, sharex: true, tried });
+            app.takeover = Some(Takeover { snipping: true, sharex: true, tried, asked: false });
         }
         if app.shot.is_none() {
             app.read_pictures();

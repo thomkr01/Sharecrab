@@ -32,15 +32,20 @@ impl App {
             .child(strong("These shortcuts can't be used right now:"))
             .children(self.hotkey_problems.iter().map(|s| text(s.clone()).text_color(p.accent)))
             .child(weak(why).max_w_full().mt(px(SPACE_S)));
-        if t.tried {
+        // (Only Print Screen has a setting of Windows.)
+        let print_screen = t.tried && self.hotkey_problems.iter().any(|p| p.starts_with("Print Screen"));
+        if t.tried && !print_screen {
+            body = body.child(text("Some keys are still taken. Close the program that has them, or pick other keys.").max_w_full().text_color(pal().red).mt(px(SPACE_XS)));
+        }
+        if print_screen {
             body = body
                 .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(pal().red).mt(px(SPACE_XS)))
                 .child(reach(div().id("setting").relative()).max_w_full().text_color(p.accent).cursor_pointer().hover(|d| d.underline()).child(PRINT_SCREEN_SETTING).on_click(move |_, w, cx| settings(w, cx)).tip("Opens this page in Windows Settings"));
         }
-        let wide = if t.tried { 104.0 } else { 130.0 };
+        let wide = if print_screen { 104.0 } else { 130.0 };
         let take = App::on(cx, move |app, _, _| {
             if let Some(t) = app.takeover.as_mut() {
-                t.tried = true;
+                t.asked = true;
             }
             app.toast("Taking the hotkeys over…", false);
             take_over_hotkeys(t.snipping, t.sharex);
@@ -50,10 +55,10 @@ impl App {
             app.takeover = None;
         });
         let mut buttons = row().justify_center().mt(px(SPACE_L)).children(CAN_TAKE.then(|| btn("Take them over").main().size(wide, 30.0).click(take)));
-        if t.tried {
+        if print_screen {
             buttons = buttons.child(btn("Windows settings").size(wide, 30.0).tip(format!("Opens {PRINT_SCREEN_SETTING}.\nSwitch it off so Print Screen is free for Sharecrab.")).click(settings));
         }
         buttons = buttons.child(btn("Pick other keys").size(wide, 30.0).click(pick)).child(btn("Not now").size(wide, 30.0).click(App::on(cx, |app, _, _| app.takeover = None)));
-        Some(over("takeover", if t.tried { 500.0 } else { 440.0 }, |_, _| {}, body.child(buttons)).into_any_element())
+        Some(over("takeover", if print_screen { 500.0 } else { 440.0 }, |_, _| {}, body.child(buttons)).into_any_element())
     }
 }
