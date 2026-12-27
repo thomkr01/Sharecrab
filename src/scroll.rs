@@ -24,6 +24,33 @@ struct Row {
 }
 
 impl Row {
+    fn of(r: &[u8]) -> Row {
+        let w = r.len() / 4;
+        let m = margin(w);
+        let inner = w - 2 * m;
+        let mut row = Row {
+            parts: [0; PARTS],
+            detail: [false; PARTS],
+            tone: [0; PARTS],
+            colour: [r[m * 4], r[m * 4 + 1], r[m * 4 + 2], r[m * 4 + 3]],
+        };
+        for p in 0..PARTS {
+            let (a, b) = (m + inner * p / PARTS, m + inner * (p + 1) / PARTS);
+            let px = &r[a * 4..b.max(a + 1).min(w) * 4];
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut sum = 0u64;
+            for pixel in px.chunks_exact(4) {
+                let word = u32::from_le_bytes(pixel.try_into().unwrap());
+                h = (h ^ word as u64).wrapping_mul(0x100_0000_01b3);
+                sum += u64::from(pixel[0]) + 2 * u64::from(pixel[1]) + u64::from(pixel[2]);
+            }
+            row.tone[p] = (sum / (px.len() / 4) as u64) as u16;
+            row.parts[p] = h;
+            row.detail[p] = px.chunks_exact(4).any(|q| q != &px[..4]);
+        }
+        row
+    }
+
     fn plain(&self) -> bool {
         !self.detail.iter().any(|d| *d)
     }
@@ -39,35 +66,9 @@ fn margin(w: usize) -> usize {
 }
 
 fn rows(img: &RgbaImage) -> Vec<Row> {
-    let w = img.width() as usize;
-    let m = margin(w);
-    let inner = w - 2 * m;
-    img.as_raw()
-        .chunks_exact(w * 4)
-        .map(|r| {
-            let mut row = Row {
-                parts: [0; PARTS],
-                detail: [false; PARTS],
-                tone: [0; PARTS],
-                colour: [r[m * 4], r[m * 4 + 1], r[m * 4 + 2], r[m * 4 + 3]],
-            };
-            for p in 0..PARTS {
-                let (a, b) = (m + inner * p / PARTS, m + inner * (p + 1) / PARTS);
-                let px = &r[a * 4..b.max(a + 1).min(w) * 4];
-                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                let mut sum = 0u64;
-                for pixel in px.chunks_exact(4) {
-                    let word = u32::from_le_bytes(pixel.try_into().unwrap());
-                    h = (h ^ word as u64).wrapping_mul(0x100_0000_01b3);
-                    sum += u64::from(pixel[0]) + 2 * u64::from(pixel[1]) + u64::from(pixel[2]);
-                }
-                row.tone[p] = (sum / (px.len() / 4) as u64) as u16;
-                row.parts[p] = h;
-                row.detail[p] = px.chunks_exact(4).any(|q| q != &px[..4]);
-            }
-            row
-        })
-        .collect()
+    let lines: Vec<&[u8]> = img.as_raw().chunks_exact(img.width() as usize * 4).collect();
+    let least = (1usize << 17).div_ceil(img.width() as usize);
+    crate::cores::parts(&lines, least, |_, some| some.iter().map(|line| Row::of(line)).collect())
 }
 
 /// Two rows show the same thing: plain rows exactly, others in at least 3 of every 4 parts that
@@ -635,9 +636,9 @@ impl Stitch {
             let extra = (-self.position) as u32 - self.above;
             self.above += extra;
             self.body.drain(..top * stride);
-            for &byte in raw[..(top + extra as usize) * stride].iter().rev() {
-                self.body.push_front(byte);
-            }
+            let new = &raw[..(top + extra as usize) * stride];
+            self.body.extend(new);
+            self.body.rotate_right(new.len());
         } else if self.position > self.below as i32 {
             let extra = self.position as u32 - self.below;
             self.below += extra;
