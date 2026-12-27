@@ -35,7 +35,8 @@ os.environ["CARGO_PROFILE_DEV_DEBUG"] = "0"
 
 def build(*args):
     """Runs cargo and stops on a failure or on any warning. (cargo's own setting misses those of build.rs.)"""
-    command = ["cargo", *args, "--color", "never"]
+    # (Before the rest: what comes after a "--" goes to the compiler.)
+    command = ["cargo", args[0], "--color", "never", *args[1:]]
     print(">", " ".join(command), flush=True)
     warned = False
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as process:
