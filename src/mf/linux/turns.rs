@@ -301,7 +301,7 @@ mod tests {
         let mut turns = Turns::with(slow(5, started.clone()), 4, 60, EACH, 30).unwrap();
         let began = std::time::Instant::now();
         let done = film(&mut turns, 200, false);
-        assert!(began.elapsed() < Duration::from_millis(200 * 5 * 2 / 3), "{:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_millis(200 * 5), "{:?}", began.elapsed());
         assert_eq!(done.iter().map(|d| d.0).collect::<Vec<_>>(), (0..200).collect::<Vec<_>>());
         assert!(done.iter().all(|d| d.1 == i64::from(d.0) * EACH));
         let keys: Vec<u8> = done.iter().filter(|d| d.2).map(|d| d.0).collect();

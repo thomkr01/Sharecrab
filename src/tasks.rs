@@ -1589,15 +1589,19 @@ mod tests {
     #[test]
     fn saves_keep_their_order() {
         let (done, order) = std::sync::mpsc::channel();
-        let began = std::time::Instant::now();
-        for (n, ms) in [(1, 300), (2, 50), (3, 0)] {
-            let done = done.clone();
+        // (The first one waits until all are taken: this would hang if taking them waited for it.)
+        let (go, first) = std::sync::mpsc::channel::<()>();
+        let mut first = Some(first);
+        for (n, ms) in [(1, 0), (2, 50), (3, 0)] {
+            let (done, first) = (done.clone(), first.take());
             save_in_order(move || {
+                first.into_iter().for_each(|go| go.recv().unwrap());
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 done.send(n).unwrap();
             });
         }
-        assert!(began.elapsed().as_millis() < 200 && saving() && crate::working::working());
+        assert!(saving() && crate::working::working());
+        go.send(()).unwrap();
         // One that fails doesn't stop those after it.
         save_in_order(|| std::panic::resume_unwind(Box::new(())));
         save_in_order(move || done.send(4).unwrap());

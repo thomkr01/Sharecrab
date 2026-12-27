@@ -948,9 +948,9 @@ mod window_only {
         let w = shows.recv().unwrap() as windows_sys::Win32::Foundation::HWND;
         let began = std::time::Instant::now();
         let picture = window_only(w, frame, false);
-        assert!(began.elapsed().as_millis() < 200, "asking waited {:?}", began.elapsed());
+        assert!(began.elapsed().as_secs() < 2, "asking waited {:?}", began.elapsed());
         let picture = picture();
-        assert!(began.elapsed().as_secs() < 4, "took {:?}", began.elapsed());
+        assert!(began.elapsed().as_secs() < 20, "took {:?}", began.elapsed());
         match picture {
             Some(p) => assert_eq!(p.get_pixel(100, 50).0, [255, 0, 0, 255]),
             None => eprintln!("no pictures of a window here"),

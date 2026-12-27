@@ -84,7 +84,8 @@ mod tests {
     #[test]
     fn a_silent_service_is_given_up_on() {
         use std::io::{Read, Write};
-        let ask = |answer: &'static str| {
+        // (The limit is short only where the service stays silent.)
+        let ask = |answer: &'static str, limit: u64| {
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let at = format!("http://{}/", server.local_addr().unwrap());
             let taken = std::thread::spawn(move || {
@@ -95,13 +96,13 @@ mod tests {
                 while let Ok(1..) = c.read(&mut [0; 4096]) {}
             });
             let start = std::time::Instant::now();
-            let said = super::answered(&at, None, "{}".into(), std::time::Duration::from_millis(300));
-            assert!(start.elapsed().as_secs() < 5);
+            let said = super::answered(&at, None, "{}".into(), std::time::Duration::from_millis(limit));
+            assert!(start.elapsed().as_secs() < 60);
             taken.join().unwrap();
             said
         };
-        assert!(ask("").unwrap_err().contains("timeout"));
-        assert!(ask("HTTP/1.1 200 X\r\nContent-Length: 51\r\n\r\n{\"choices\":").unwrap_err().contains("timeout"));
-        assert_eq!(ask("HTTP/1.1 200 X\r\nContent-Length: 47\r\n\r\n{\"choices\":[{\"message\":{\"content\":\" A cat \"}}]}").unwrap(), "A cat");
+        assert!(ask("", 300).unwrap_err().contains("timeout"));
+        assert!(ask("HTTP/1.1 200 X\r\nContent-Length: 51\r\n\r\n{\"choices\":", 300).unwrap_err().contains("timeout"));
+        assert_eq!(ask("HTTP/1.1 200 X\r\nContent-Length: 47\r\n\r\n{\"choices\":[{\"message\":{\"content\":\" A cat \"}}]}", 60_000).unwrap(), "A cat");
     }
 }

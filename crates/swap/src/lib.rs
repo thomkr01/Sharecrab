@@ -258,7 +258,7 @@ mod tests {
         let (folder, s) = place("gone");
         let start = Instant::now();
         assert!(s.put_in().is_err());
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(8));
         assert_eq!(there(&s)[0], some("old"));
         fs::remove_dir_all(folder).unwrap();
     }

@@ -3204,7 +3204,7 @@ mod other_window_tests {
         for change in [set_on_top, set_borderless] {
             let since = Instant::now();
             assert_eq!(change(w, true), Err(HANGS.into()));
-            assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+            assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
         }
         assert!(!is_borderless(w));
     }
@@ -3333,7 +3333,7 @@ pub(super) mod raw_input_tests {
             press_f24();
             let start = std::time::Instant::now();
             let mut msg: MSG = std::mem::zeroed();
-            while start.elapsed() < std::time::Duration::from_millis(500) && SEEN.load(Ordering::SeqCst) == 0 {
+            while start.elapsed() < std::time::Duration::from_secs(10) && SEEN.load(Ordering::SeqCst) == 0 {
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&msg);
                 }

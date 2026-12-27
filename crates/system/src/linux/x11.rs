@@ -903,7 +903,8 @@ mod tests {
             };
             listen(&keys, heard).unwrap()
         };
-        let next = || told.recv_timeout(Duration::from_secs(1)).ok();
+        let next = || told.recv_timeout(Duration::from_secs(20)).ok();
+        let nothing = || told.recv_timeout(Duration::from_secs(1)).is_err();
 
         layout("us");
         let mut listening = ask();
@@ -912,7 +913,7 @@ mod tests {
         for name in ["fr", "us", "fr"] {
             layout(name);
             assert_eq!(next().as_deref(), Some("Moved"), "{name}");
-            assert_eq!(next(), None, "a layout tells once");
+            assert!(nothing(), "a layout tells once");
             drop(listening);
             listening = ask();
             assert!(
@@ -929,7 +930,7 @@ mod tests {
         // The keys stay where they are in these.
         layout("be");
         layout("fr");
-        assert_eq!(next(), None);
+        assert!(nothing());
         // It ends also right after a change.
         layout("us");
         drop(listening);

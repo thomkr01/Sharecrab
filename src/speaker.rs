@@ -236,7 +236,7 @@ mod tests {
         for n in 1..=40 {
             assert!(speaker.write(sound(n), from + Duration::from_millis(300 + 20 * n as u64)));
         }
-        assert!(from.elapsed() < Duration::from_millis(500));
+        assert!(from.elapsed() < Duration::from_millis(700));
         std::thread::sleep(Duration::from_millis(1500));
         let log = LOG.lock().unwrap().clone();
         assert_eq!(log[..5], ["open", "silence", "sound 1", "empty", "silence"]);

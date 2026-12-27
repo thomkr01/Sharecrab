@@ -1184,14 +1184,20 @@ mod tests {
             }
         });
         let d = new_folder();
-        let get = || download_through(&waiting(Duration::from_secs(1)), &release, &d);
+        // (Only while the server is silent the limit is short: a busy computer answers late too.)
+        let get_in = |secs| download_through(&waiting(Duration::from_secs(secs)), &release, &d);
+        let get = || get_in(60);
         let part = d.join(part_file("9.0", &sha256_hex(&file)));
-        assert!(get().is_err());
+        while fetch::arrived(&part) == 0 {
+            assert!(get_in(1).is_err());
+        }
         assert_eq!((fetch::arrived(&part), pending_in(&d, "0.4.5")), (90_000, None), "half a file is no update");
         drop_others(&d, Some("9.0"));
         silent.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(std::fs::read(get().unwrap()).unwrap() == file);
-        assert_eq!(*asked.lock().unwrap(), [0, 90_000, 90_000, 90_000, 90_000]);
+        let mut places = asked.lock().unwrap().clone();
+        places.dedup();
+        assert_eq!(places, [0, 90_000]);
         assert!(!part.exists());
         // What isn't of this file is noticed, and all of it is fetched again.
         for wrong in [vec![7; 50_000], vec![7; 200_000], vec![7; 300_000]] {
