@@ -1002,6 +1002,14 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut failed = 0usize;
         let mut renamed_whole = false;
+        if !moving || !crate::os::files::one_drive(loc, &dest_base) {
+            let new = |p: &Path| !p.strip_prefix(loc).is_ok_and(|rel| dest_base.join(rel).exists());
+            let needed: u64 = listed.iter().filter(|(p, _, _)| new(p)).map(|f| f.1).sum();
+            if let Err(why) = crate::savefile::has_room(&dest_base, needed + crate::savefile::LEAST_ROOM) {
+                skipped.push(format!("files from {}: {why}", loc.display()));
+                continue;
+            }
+        }
         // A folder that only the history names is the person's own: just its pictures and videos go.
         let whole = place_of.is_none_or(|l| l.only.is_none())
             && (sharex_shots.as_ref().is_some_and(|s| same_path(s, loc)) || only_media(loc));
