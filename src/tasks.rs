@@ -18,7 +18,7 @@ use std::sync::Arc;
 mod leftovers;
 mod uploads;
 pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
-pub use uploads::{start_upload, start_upload_with, start_uploads};
+pub use uploads::{start_upload, start_upload_with, start_uploads, upload_packed};
 
 pub enum Event {
     /// With the picture, when its preview is shown and it's at hand.
@@ -96,7 +96,7 @@ pub enum Event {
     /// A capture or recording that its folder couldn't take.
     NotSaved(Box<NotSaved>),
     /// Show what's on the clipboard before uploading it (true: bring the window forward).
-    ClipboardPreview(bool, Option<ClipContent>),
+    ClipboardPreview(bool, Option<(ClipContent, Vec<Option<u64>>)>),
     /// Auto capture switched on or off.
     AutoCapture(bool),
     /// A saved PNG was made smaller in the background. `was`: its size and time before.
@@ -279,6 +279,14 @@ pub enum ClipContent {
     Text(String),
 }
 
+impl ClipContent {
+    /// How large each of the files is. None: a folder, which is packed before it goes up.
+    pub fn sizes(&self) -> Vec<Option<u64>> {
+        let size = |p: &PathBuf| std::fs::metadata(p).map_or(Some(0), |m| (!m.is_dir()).then(|| m.len()));
+        if let ClipContent::Files(list) = self { list.iter().map(size).collect() } else { Vec::new() }
+    }
+}
+
 /// What the clipboard holds: a picture first, then copied files, then text (text that is the path
 /// of a file counts as that file).
 pub fn read_clipboard() -> Option<ClipContent> {
@@ -301,14 +309,15 @@ fn clip_content(mut cb: arboard::Clipboard) -> Option<ClipContent> {
         }
     }
     if let Ok(files) = cb.get().file_list() {
-        let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
+        // (File managers also give the places as text: that isn't what was copied.)
         if !files.is_empty() {
-            return Some(ClipContent::Files(files));
+            return Some(files.into_iter().filter(|p| p.exists()).collect()).filter(|files: &Vec<_>| !files.is_empty()).map(ClipContent::Files);
         }
     }
     let text = cb.get_text().ok().filter(|t| !t.trim().is_empty())?;
     let p = PathBuf::from(text.trim().trim_matches('"'));
-    if p.is_file() {
+    // (Of a folder only the text goes up: it can be the whole drive.)
+    if p.is_absolute() && p.is_file() {
         return Some(ClipContent::Files(vec![p]));
     }
     Some(ClipContent::Text(text))
@@ -376,7 +385,7 @@ pub fn saves_done() {
 }
 
 /// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is
-/// uploaded even when uploading is off), files are uploaded as they are, text is saved as a .txt
+/// uploaded even when uploading is off), files are uploaded as they are, folders packed, text is saved as a .txt
 /// file in the screenshots folder and uploaded.
 pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     let shared = shared.clone();
@@ -410,7 +419,10 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
             after_capture_with(shared, rgba, NameInfo::default(), false, "Clipboard", steps);
         }
-        ClipContent::Files(list) => start_uploads(shared.clone(), list.into_iter().map(added).collect()),
+        ClipContent::Files(list) => {
+            let (folders, files): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.is_dir());
+            upload_packed(shared, folders, files.into_iter().map(added).collect());
+        }
         ClipContent::Text(text) => {
             let s = shared.settings();
             let p = new_path(&s, &NameInfo::default(), false, "txt");

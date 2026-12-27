@@ -178,10 +178,12 @@ pub(super) struct ClipView {
     pub(super) content: tasks::ClipContent,
     /// A text as it's shown, and what's said about it: counted once, it can be very long.
     pub(super) text: (String, String),
+    /// `ClipContent::sizes`.
+    pub(super) sizes: Vec<Option<u64>>,
 }
 
 impl ClipView {
-    pub(super) fn new(content: tasks::ClipContent) -> ClipView {
+    pub(super) fn new((content, sizes): (tasks::ClipContent, Vec<Option<u64>>)) -> ClipView {
         let text = match &content {
             tasks::ClipContent::Text(t) => {
                 let (letters, lines) = (t.chars().count(), t.lines().count().max(1));
@@ -189,7 +191,7 @@ impl ClipView {
             }
             _ => Default::default(),
         };
-        ClipView { content, text }
+        ClipView { content, text, sizes }
     }
 }
 
@@ -209,6 +211,6 @@ pub(super) struct OcrView {
 
 #[test]
 fn a_copied_text_is_counted() {
-    let says = |t: &str| ClipView::new(tasks::ClipContent::Text(t.into())).text.1;
+    let says = |t: &str| ClipView::new((tasks::ClipContent::Text(t.into()), Vec::new())).text.1;
     assert!(says("a").starts_with("Text · 1 character · 1 line · ") && says("ab\nc").starts_with("Text · 4 characters · 2 lines · "));
 }

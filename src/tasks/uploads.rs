@@ -147,6 +147,37 @@ impl Several {
     }
 }
 
+/// Pack each folder, then upload the packages together with `items`.
+pub fn upload_packed(shared: &Arc<Shared>, folders: Vec<PathBuf>, mut items: Vec<Item>) {
+    for folder in folders {
+        shared.send(Event::Status(format!("Packing {}\u{2026}", folder.display())));
+        match faults::run(Code::Pack, || crate::extras::zip_folder(&folder)) {
+            Some(Ok(zip)) => {
+                let item = Item {
+                    id: history::new_id(),
+                    kind: Kind::File,
+                    path: zip.to_string_lossy().into_owned(),
+                    time: naming::now().text(),
+                    unix: naming::unix_time(),
+                    url: String::new(),
+                    uploads: Vec::new(),
+                    source: crate::extras::PACKED.into(),
+                    width: 0,
+                    height: 0,
+                    bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
+                    window: String::new(),
+                    more: Default::default(),
+                };
+                shared.send(Event::Captured(item.clone(), None));
+                items.push(item);
+            }
+            Some(Err(e)) => faults::report(Code::Pack, e),
+            None => {}
+        }
+    }
+    start_uploads(shared.clone(), items);
+}
+
 /// Upload all that was chosen at once.
 pub fn start_uploads(shared: Arc<Shared>, mut items: Vec<Item>) {
     match items.len() {

@@ -227,12 +227,20 @@ impl App {
                     .child(read_only(field("clip-text", shown, |_, _, _| {}).rows(1, 18)).font_family(mono_font()))
             }
             tasks::ClipContent::Files(list) => {
-                let sizes: Vec<u64> = list.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
-                let rows = list.iter().zip(&sizes).enumerate().map(|(i, (p, size))| {
+                let sizes = &v.sizes;
+                let rows = list.iter().zip(sizes).enumerate().map(|(i, (p, size))| {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    row().id(("clip-file", i)).child(text(name)).child(small(human_size(*size)).flex_none()).tip(p.display().to_string())
+                    row().id(("clip-file", i)).child(text(name)).child(small(size.map_or("folder".into(), human_size)).flex_none()).tip(p.display().to_string())
                 });
-                col().child(weak(format!("{} file{} · {}", list.len(), if list.len() == 1 { "" } else { "s" }, human_size(sizes.iter().sum())))).child(scroll("clip-files", col().children(rows)).most(340.0))
+                let (files, folders) = (sizes.iter().flatten().count(), sizes.iter().filter(|s| s.is_none()).count());
+                let mut says = Vec::new();
+                if files > 0 {
+                    says.push(format!("{files} file{} · {}", crate::plaintext::s_of(files), human_size(sizes.iter().flatten().sum())));
+                }
+                if folders > 0 {
+                    says.push(format!("{folders} folder{}, packed first", crate::plaintext::s_of(folders)));
+                }
+                col().child(weak(says.join(" · "))).child(scroll("clip-files", col().children(rows)).most(340.0))
             }
         };
         let upload = App::on(cx, |app, _, _| {

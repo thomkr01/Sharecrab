@@ -178,7 +178,13 @@ pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
         native::show_main();
     }
     let shared = shared.clone();
-    tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game, tasks::read_clipboard())));
+    tasks::after_saves(move || {
+        let found = tasks::read_clipboard().map(|content| {
+            let sizes = content.sizes();
+            (content, sizes)
+        });
+        shared.send(Event::ClipboardPreview(!game, found))
+    });
 }
 
 pub fn pin_clipboard(shared: &Arc<Shared>, _: bool) {

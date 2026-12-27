@@ -114,36 +114,9 @@ impl App {
     }
 
     /// Pack each folder, then upload the packages together with `items`.
-    pub(in crate::ui) fn upload_folders(&mut self, dirs: Vec<PathBuf>, mut items: Vec<Item>) {
+    pub(in crate::ui) fn upload_folders(&mut self, dirs: Vec<PathBuf>, items: Vec<Item>) {
         let shared = self.shared.clone();
-        dirs.iter().for_each(|dir| self.toast(format!("Packing {}…", dir.display()), false));
-        crate::working::spawn_as(Code::Pack, move || {
-            for dir in dirs {
-                match crate::extras::zip_folder(&dir) {
-                    Ok(zip) => {
-                        let item = Item {
-                            id: history::new_id(),
-                            kind: Kind::File,
-                            path: zip.to_string_lossy().into_owned(),
-                            time: crate::naming::now().text(),
-                            unix: crate::naming::unix_time(),
-                            url: String::new(),
-                            uploads: Vec::new(),
-                            source: crate::extras::PACKED.into(),
-                            width: 0,
-                            height: 0,
-                            bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
-                            window: String::new(),
-                            more: Default::default(),
-                        };
-                        shared.send(Event::Captured(item.clone(), None));
-                        items.push(item);
-                    }
-                    Err(e) => faults::report(Code::Pack, e),
-                }
-            }
-            tasks::start_uploads(shared, items);
-        });
+        crate::working::spawn_as(Code::Pack, move || tasks::upload_packed(&shared, dirs, items));
     }
 
     pub(in crate::ui) fn ocr_file(&mut self, p: &Path, cx: &mut Context<Self>) {
