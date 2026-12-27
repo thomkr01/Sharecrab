@@ -154,8 +154,6 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let copied = s.exact_copy && !game;
     let copy_of = |target: &Path| target.with_extension("webp");
     let sounds_of = |target: &Path| if gif { Vec::new() } else { crate::audio::wav_paths(&plan, &target.with_extension("")) };
-    // (An earlier recording whose video is gone can have left its sounds.)
-    let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let sound: Vec<&str> = plan.sources().iter().map(|x| x.label()).collect();
     // The camera first, so the recording starts with its picture; without one it goes on.
     let camera = crate::webcam::CamPlan::of(&s).and_then(|p| {
@@ -176,6 +174,9 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             }
         }
     });
+    // (Now, as a camera can take seconds: another file could get the name meanwhile. And an earlier recording whose
+    // video is gone can have left its sounds.)
+    let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let (exact, sounds) = (copied.then(|| copy_of(&target)), sounds_of(&target));
     let kept = crate::gifrec::Kept::new();
     let begun = if gif { kept.path.clone() } else { target.clone() };
