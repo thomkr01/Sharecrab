@@ -1,7 +1,8 @@
 //! A video or GIF that plays: its decoder, its clock, its sound and the picture that is shown.
 
 use super::files::is_gif;
-use super::near::{Near, Takes};
+use super::near::Near;
+use super::shown::Shown;
 use crate::colours::LIMIT;
 use crate::cutlist::Levels;
 use crate::faults::{self, Code};
@@ -11,8 +12,6 @@ use crate::imgtools::gif;
 use crate::playback::{Audio, Output, View};
 use crate::shrink::Shrink;
 use crate::speaker::Speaker;
-#[cfg(windows)]
-use crate::sys::card::Surface;
 use crate::sys::card::{is_gone, Card};
 use crate::timeline::Scrub;
 use gpui::{RenderImage, Window};
@@ -30,65 +29,6 @@ enum Part {
     Sound(Audio),
     SilentTrack,
     Progress,
-}
-
-/// A picture of a video.
-#[derive(Clone)]
-pub(super) enum Shown {
-    /// With its size in the file: it can have been made smaller for the window.
-    Memory(Fitted, (u32, u32)),
-    /// It never leaves the graphics card, which also makes it the right size.
-    #[cfg(windows)]
-    Card(Arc<Surface>),
-}
-
-impl Shown {
-    /// Its size in the file.
-    pub(super) fn size(&self) -> (u32, u32) {
-        match self {
-            Shown::Memory(_, whole) => *whole,
-            #[cfg(windows)]
-            Shown::Card(p) => crate::sys::card::size(p),
-        }
-    }
-
-    /// What has to be taken off the graphics card afterwards.
-    pub(super) fn uploaded(&self) -> Option<Arc<RenderImage>> {
-        match self {
-            Shown::Memory(p, _) => Some(p.drawn().clone()),
-            #[cfg(windows)]
-            Shown::Card(_) => None,
-        }
-    }
-
-    /// Only what is drawn of it.
-    fn drawn(&self) -> Shown {
-        match self {
-            Shown::Memory(p, whole) => Shown::Memory(Fitted::plain(p.drawn().clone()), *whole),
-            #[cfg(windows)]
-            Shown::Card(p) => Shown::Card(p.clone()),
-        }
-    }
-
-    /// It was made for a smaller window than there is now.
-    fn too_small(&self, room: &Room) -> bool {
-        match self {
-            Shown::Memory(p, whole) => p.size().0 < room.smaller(*whole).unwrap_or(*whole).0,
-            #[cfg(windows)]
-            Shown::Card(_) => false,
-        }
-    }
-}
-
-impl Takes for Shown {
-    fn bytes(&self) -> u64 {
-        match self {
-            Shown::Memory(p, _) => p.bytes(),
-            // (A brightness for each pixel, and two colours for each four.)
-            #[cfg(windows)]
-            Shown::Card(_) => u64::from(self.size().0) * u64::from(self.size().1) * 3 / 2,
-        }
-    }
 }
 
 /// The graphics card that draws the window: the pictures of large video stay on it.

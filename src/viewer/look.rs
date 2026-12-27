@@ -2,7 +2,8 @@
 
 use super::alarm::Alarm;
 use super::files::is_gif;
-use super::video::{Shown, Video, FINISHED, LOADING};
+use super::shown::Shown;
+use super::video::{Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
 use crate::icons::{ask_buttons, ask_delete, ask_head, col, icon, lend, lit, mouse_used, over, pal, screen_palette, text_font, Tipped, BODY};

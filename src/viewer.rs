@@ -9,6 +9,7 @@ mod look;
 mod near;
 mod photo;
 mod program;
+mod shown;
 mod video;
 
 pub use files::{known, supported_file, IMAGES, VIDEOS};
@@ -31,7 +32,8 @@ use crate::picturefiles::still;
 use program::launch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use video::{card, last_time, Shown, Video};
+use shown::Shown;
+use video::{card, last_time, Video};
 
 /// The running Sharecrab, when this is it.
 static HERE: std::sync::OnceLock<Arc<crate::tasks::Shared>> = std::sync::OnceLock::new();

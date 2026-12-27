@@ -1,7 +1,8 @@
 //! The viewer while a video is edited: its playhead, its buttons, its crop, and saving it.
 
 use super::look::Act;
-use super::video::{last_time, Shown};
+use super::shown::Shown;
+use super::video::last_time;
 use super::{Media, Viewer};
 use crate::convert::Format;
 use crate::faults::{self, Code};
