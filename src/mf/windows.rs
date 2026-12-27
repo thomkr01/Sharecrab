@@ -10,6 +10,8 @@ mod play;
 mod sounds;
 
 pub use crate::movie::*;
+#[cfg(test)]
+pub use jump::can_stay;
 pub use play::*;
 use crate::gpu::cut;
 use crate::mixfirst::{Layout, MixFirst};
@@ -2323,12 +2325,17 @@ unsafe fn about(t: &IMFMediaType, w: u32, h: u32) -> bool {
     t.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|s| [((s >> 32) as u32, w), (s as u32, h)].iter().all(blocks))
 }
 
-/// Whether the decoder of `stream` makes pictures of another size than the file says at its start.
-pub(crate) unsafe fn other_size(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<bool> {
+/// What decodes `stream`.
+unsafe fn decoder(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<IMFTransform> {
     use windows::core::Interface;
     let mut decoder = None;
     reader.cast::<IMFSourceReaderEx>()?.GetTransformForStream(stream, 0, None, &mut decoder)?;
-    let size = decoder.ok_or(MF_E_INVALIDMEDIATYPE)?.GetOutputCurrentType(0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+    decoder.ok_or(MF_E_INVALIDMEDIATYPE.into())
+}
+
+/// Whether the decoder of `stream` makes pictures of another size than the file says at its start.
+pub(crate) unsafe fn other_size(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<bool> {
+    let size = decoder(reader, stream)?.GetOutputCurrentType(0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
     Ok(!about(&reader.GetNativeMediaType(stream, 0)?, (size >> 32) as u32, size as u32))
 }
 

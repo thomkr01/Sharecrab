@@ -48,8 +48,8 @@ impl Kept {
     /// For the next place. In an MKV only the first jump of a reader is sure to be right, see `Stills::read`,
     /// and a decoder that can get stuck isn't sent elsewhere.
     fn stays(self, path: &Path) -> Option<Kept> {
-        let Open { reader, stream, gpu, .. } = &self.open;
-        let stuck = unsafe { can_get_stuck(reader, *stream, gpu.is_some()) };
+        let Open { reader, stream, .. } = &self.open;
+        let stuck = unsafe { can_get_stuck(reader, *stream) };
         (crate::mp4meta::is_mp4(path) && !stuck).then_some(self)
     }
 }

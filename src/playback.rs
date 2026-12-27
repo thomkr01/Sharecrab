@@ -840,6 +840,9 @@ pub(crate) mod tests {
             ("on the card", View::new(mf::shared_device().and_then(crate::os::card::shared), Room::default())),
         ];
         for path in [&file, &mkv, &indexed, &turned, &parts] {
+            let stays = path.extension().unwrap() != "mkv";
+            #[cfg(windows)]
+            let stays = stays && mf::can_stay(path);
             for (how, view) in &views {
                 for direct in [false, true] {
                     let mut kept = None;
@@ -867,7 +870,7 @@ pub(crate) mod tests {
                         // (An open one doesn't read more of the file to get there.)
                         assert!(passed[0] <= passed[1], "{what}: {passed:?} pictures on the way");
                         // (Only then is anything gained.)
-                        assert!(!direct || path.extension().unwrap() == "mkv" || kept.is_some(), "{what}: not kept open");
+                        assert!(!direct || !stays || kept.is_some(), "{what}: not kept open");
                     }
                 }
             }

@@ -2,11 +2,17 @@
 
 use super::*;
 
-/// Without the graphics card, a jump while Windows' decoder of H.264 works can make it wait for itself for
-/// ever: one in a few thousand did. One that wasn't read from never did.
-pub(super) unsafe fn can_get_stuck(reader: &Reader, stream: u32, card: bool) -> bool {
+/// On the processor, a jump while Windows' decoder of H.264 works can make it wait for itself for ever: one in
+/// a few thousand did. One that wasn't read from never did.
+pub(super) unsafe fn can_get_stuck(reader: &Reader, stream: u32) -> bool {
     let kind = reader.GetNativeMediaType(stream, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE));
-    !card && reader.size_here().is_none() && kind.is_ok_and(|k| [MFVideoFormat_H264, MFVideoFormat_H264_ES].contains(&k))
+    reader.size_here().is_none() && kind.is_ok_and(|k| [MFVideoFormat_H264, MFVideoFormat_H264_ES].contains(&k)) && !decodes_on_card(reader, stream)
+}
+
+/// Whether the graphics card decodes. It doesn't take every video, and then Windows' decoder does it on the
+/// processor without a word: only then its pictures aren't its own.
+unsafe fn decodes_on_card(reader: &IMFSourceReader, stream: u32) -> bool {
+    super::decoder(reader, stream).and_then(|d| d.GetOutputStreamInfo(0)).is_ok_and(|i| i.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0)
 }
 
 impl Stills {
@@ -16,7 +22,9 @@ impl Stills {
         unsafe {
             let used = std::mem::replace(&mut self.used, true);
             self.jumped = None;
-            if used && can_get_stuck(&self.reader, self.stream, self.opened.1.is_some()) {
+            if used && can_get_stuck(&self.reader, self.stream) {
+                // (When it's there: the card doesn't take this video.)
+                self.opened.1 = None;
                 let mut new = self.another()?;
                 // (Without an index it stays at the beginning. Then this one goes on.)
                 if new.reader.jump(to).map_err(|e| e.to_string())? == 0 && to > 0 && cannot_jump(&new.reader, to) {
@@ -82,4 +90,35 @@ fn a_jump_without_the_graphics_card_takes_a_new_decoder() {
     }
     drop(video);
     std::fs::remove_file(&file).unwrap();
+}
+
+/// A card that doesn't take a video this wide isn't used for it. Then it's the same as without one.
+#[test]
+fn a_video_that_the_card_refuses_is_opened_without_it() {
+    use crate::testvideos::*;
+    use windows::core::Interface;
+    let _s = Session::start().unwrap();
+    let Some((_, card)) = gpu_manager() else { return };
+    for (w, h) in [(320u32, 240u32), (4112, 64)] {
+        let file = temp("wide");
+        exact_pictures(&file, w, h, PLAIN, &[HD; 12]);
+        let taken = unsafe { crate::reading::takes(&card, u64::from(w) << 32 | u64::from(h)) };
+        let mut video = Stills::open(&file, true, &Default::default()).unwrap();
+        assert_eq!(video.opened.1.is_some(), taken, "{w} x {h}");
+        assert!(video.read().unwrap().is_some());
+        assert_eq!(unsafe { decodes_on_card(&video.reader, video.stream) }, taken, "{w} x {h}");
+        let first = video.reader.as_raw();
+        video.jump(0).unwrap();
+        assert_eq!(video.reader.as_raw() == first, taken, "{w} x {h}");
+        assert!(video.read().unwrap().is_some());
+        drop(video);
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+/// Whether what plays `path` can stay open for its next place.
+#[cfg(test)]
+pub fn can_stay(path: &std::path::Path) -> bool {
+    let video = Stills::open(path, true, &Default::default()).unwrap();
+    unsafe { !can_get_stuck(&video.reader, video.stream) }
 }

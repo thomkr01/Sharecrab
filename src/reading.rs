@@ -111,13 +111,39 @@ impl Own {
     }
 }
 
+/// Whether the graphics card decodes H.264 of this size. When it doesn't, Windows' decoder says nothing and does it
+/// on the processor, but it still sets the card up for it: NVIDIA's driver ended the program there, once in some
+/// hundred videos.
+pub unsafe fn takes(card: &IMFDXGIDeviceManager, size: u64) -> bool {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_NV12};
+    let blocks = |n: u32| n.next_multiple_of(16);
+    let how = D3D11_VIDEO_DECODER_DESC { Guid: D3D11_DECODER_PROFILE_H264_VLD_NOFGT, SampleWidth: blocks((size >> 32) as u32), SampleHeight: blocks(size as u32), OutputFormat: DXGI_FORMAT_NV12 };
+    let ask = || -> Result<u32> {
+        let (handle, mut device) = (card.OpenDeviceHandle()?, None::<ID3D11VideoDevice>);
+        let got = card.GetVideoService(handle, &ID3D11VideoDevice::IID, &mut device as *mut _ as *mut *mut std::ffi::c_void);
+        card.CloseDeviceHandle(handle)?;
+        got?;
+        device.ok_or(MF_E_UNSUPPORTED_D3D_TYPE)?.GetVideoDecoderConfigCount(&how)
+    };
+    ask().is_ok_and(|ways| ways > 0)
+}
+
 impl Reader {
-    /// Opens the video at `path`.
+    /// Opens the video at `path`. Not with a graphics card that doesn't take its H.264.
     pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
-        let card = attrs.GetItem(&MF_SOURCE_READER_D3D_MANAGER, None).is_ok();
-        let kinds = (0..).map_while(|i| reader.GetNativeMediaType(i, 0).ok().map(|t| (i, t.GetGUID(&MF_MT_SUBTYPE))));
-        let vp9 = kinds.filter(|(_, kind)| card && *kind == Ok(MFVideoFormat_VP90)).map(|(i, _)| (i, None)).collect();
+        let mut vp9 = Vec::new();
+        if let Ok(card) = attrs.GetUnknown::<IMFDXGIDeviceManager>(&MF_SOURCE_READER_D3D_MANAGER) {
+            for (i, stored) in (0..).map_while(|i| reader.GetNativeMediaType(i, 0).ok().map(|t| (i, t))) {
+                let is = |kinds: &[windows::core::GUID]| stored.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|kind| kinds.contains(&kind));
+                if is(&[MFVideoFormat_VP90]) {
+                    vp9.push((i, None));
+                } else if is(&[MFVideoFormat_H264, MFVideoFormat_H264_ES]) && stored.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|size| !takes(&card, size)) {
+                    return Err(MF_E_UNSUPPORTED_D3D_TYPE.into());
+                }
+            }
+        }
         Ok(Reader { reader, path: path.into(), own: None, begun: false, vp9, outgrown: None, parts: Default::default() })
     }
 
