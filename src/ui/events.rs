@@ -127,7 +127,8 @@ impl App {
                 Event::Exit { ask: false } => {
                     // (On the way out already, and it waits for an answer.)
                     let asks = self.quitting && self.waiting.is_some();
-                    self.forced = true;
+                    // (Only the end of the session leaves no time for an answer. A setup and an uninstaller wait for it.)
+                    self.forced = crate::native::signing_out();
                     self.save_all(cx);
                     self.quit(cx);
                     if asks {

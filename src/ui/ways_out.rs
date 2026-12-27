@@ -206,3 +206,31 @@ pub(super) fn beside_a_window(test: impl FnOnce(&gpui::Entity<App>, gpui::AnyWin
         std::panic::resume_unwind(panic);
     }
 }
+
+/// Only the end of the session leaves no time for a question about a capture that no folder takes.
+#[test]
+fn a_setup_waits_for_an_answer() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_setup_waits_for_an_answer").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        // (Without ending the test.)
+        app.quitting = true;
+        app.shared.send(Event::Exit { ask: false });
+        app.handle_events(cx);
+        assert!(!app.forced);
+        // The question is open already: it stays, with its capture.
+        app.quitting = false;
+        let folder = std::env::temp_dir().join(format!("sharecrab-no-folder-{:x}", crate::naming::random_u64()));
+        std::fs::write(&folder, "a file, where a folder can't be").unwrap();
+        let settings = Settings { screenshots_folder: folder.join("in").to_string_lossy().into_owned(), ..app.shared.settings() };
+        let trouble = tasks::Trouble { path: folder.join("in/a.png"), error: std::io::ErrorKind::NotADirectory.into() };
+        let held = tasks::Held::Capture(Box::new((image::RgbaImage::new(8, 8), as_it_is("Region"))), 100);
+        app.not_saved(*tasks::NotSaved::new(&trouble, &settings, "", held), cx);
+        assert!(app.holds() && !app.quitting);
+        app.shared.send(Event::Exit { ask: false });
+        app.handle_events(cx);
+        assert!(app.quitting && !app.forced && !app.ended, "it waits");
+        let _ = std::fs::remove_file(&folder);
+    });
+}

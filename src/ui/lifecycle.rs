@@ -51,7 +51,7 @@ impl App {
         }
         self.keep_style(cx);
         self.shared.settings().save();
-        if self.at_work() {
+        if self.at_work() || self.holds() {
             crate::updates::only_setup(crate::updates::FINISHING);
         }
         self.end(cx);
