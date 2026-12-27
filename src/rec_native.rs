@@ -847,11 +847,13 @@ impl Duplicator {
 
     /// Did anything in the area (or the pointer over it, when it's recorded) change since the
     /// last call? A changed area is copied (on the graphics card) to be read with `read`.
-    /// None: duplication stopped working (screen mode change, secure desktop...).
+    /// None: duplication stopped working (screen mode change, secure desktop, graphics card gone...).
     fn poll(&mut self, cursor: bool) -> Option<bool> {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::*;
+        // (Windows goes on saying that nothing is new.)
+        crate::os::card::fault(&self.device).ok()?;
         let Source::Screen(dup, _) = &self.from else { return Some(self.poll_window(cursor)) };
         let dup = dup.clone()?;
         unsafe {
@@ -1367,14 +1369,13 @@ fn record_direct(
     };
     let _ = ready.send(Ok(format!("{} — direct from the graphics card", writer.encoder_name())));
 
-    let frame = Duration::from_nanos(1_000_000_000 / fps as u64);
     // The exact copy gets each whole picture too.
     let mut exact = extras.exact.clone().and_then(|p| Exact::start(p, w, h, &exact_slot, discard));
     clock.begin();
     // Sound on the same clock as the picture.
     let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::sound::Chunk>();
     let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
-    let mut pace = Pace::new(frame);
+    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     let mut last_taken: Option<Instant> = None;
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
@@ -1392,7 +1393,8 @@ fn record_direct(
         }
         let Some(changed) = d.changed() else {
             // Not readable for a moment (a Windows prompt, a mode change): the last picture
-            // simply lasts until it is again.
+            // simply lasts until it is again. (With a card that is gone it never is.)
+            result = crate::os::card::fault(d.device());
             d.reopen();
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -1682,11 +1684,10 @@ fn capture_loop(
         d.game = game;
     }
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
-    let mut last_taken: Option<Instant> = None;
+    let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
     let mut made = 0usize;
-    let frame = Duration::from_nanos(1_000_000_000 / fps as u64);
     clock.begin();
-    let mut pace = Pace::new(frame);
+    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     let begun = Instant::now();
     while goes_on(&stop, last_time >= 0, begun) {
@@ -1701,12 +1702,17 @@ fn capture_loop(
             }
             continue;
         }
+        // (Only a graphics card shows one window. One that was lost is mostly back at once.)
+        if window && lost.is_some_and(|at| at.elapsed() >= REFRESH_AT_LEAST) {
+            dupe = extras.window.and_then(|w| Duplicator::of_window(w, area, false));
+            lost = dupe.is_none().then(Instant::now);
+        }
         // What changed since the last tick, as the graphics driver reports it.
         let report = match dupe.as_mut() {
             Some(d) => match d.poll(cursor) {
                 Some(c) => Some(c),
                 None => {
-                    dupe = None;
+                    (dupe, lost) = (None, Some(Instant::now()));
                     None
                 }
             },
@@ -1751,14 +1757,8 @@ fn capture_loop(
                 filled = d.read(&mut buf);
             }
         }
-        if !filled && !game && !window {
-            if let Some(g) = gdi.as_mut() {
-                buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
-                filled = true;
-            }
-        }
-        if !filled && game {
-            // Nothing from the driver yet: try the older way once rather than nothing.
+        if !filled && (game || !window) {
+            // Nothing from the driver (yet): the older way rather than nothing.
             if let Some(g) = gdi.as_mut() {
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;

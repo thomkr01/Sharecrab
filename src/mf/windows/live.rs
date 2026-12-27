@@ -48,6 +48,8 @@ struct Joined {
     last: Option<i64>,
     /// When each picture that is on its way through the encoder is shown, and when it ends (100 ns).
     given: VecDeque<(i64, i64)>,
+    /// How many pictures and packets of sound came.
+    taken: usize,
     /// Why nothing more is taken.
     broken: Option<String>,
 }
@@ -62,11 +64,12 @@ impl Joined {
     }
 
     fn of(to: To, size: (u16, u16)) -> Joined {
-        Joined { to, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), broken: None }
+        Joined { to, size, h264: true, sets: Sets::default(), told: Vec::new(), last: None, given: VecDeque::new(), taken: 0, broken: None }
     }
 
     /// What an encoder made: a picture with its time, or a packet of sound. (What went wrong is kept.)
     fn take(&mut self, track: usize, time: i64, data: &[u8]) {
+        self.taken += 1;
         if self.broken.is_none() {
             let taken = match &mut self.to {
                 To::File(file) if track != PICTURES => file.add(track, data, PACKET, true),
@@ -200,7 +203,7 @@ impl IMFSampleGrabberSinkCallback_Impl for Taker_Impl {
 }
 
 /// Where a writer's encoder puts what it made. (It's only gone once it's shut down.)
-struct Sink(IMFMediaSink);
+pub struct Sink(IMFMediaSink);
 
 impl Drop for Sink {
     fn drop(&mut self) {
@@ -305,6 +308,16 @@ impl Live {
         file.finish()
     }
 
+    /// How many pictures and packets of sound were taken.
+    pub fn taken(&self) -> usize {
+        self.file.now().as_ref().map_or(0, |file| file.taken)
+    }
+
+    /// They have to stay until the writers are finished.
+    pub fn sinks(&self) -> Vec<Sink> {
+        self.sinks.take()
+    }
+
     /// Nothing more goes into the file.
     pub fn close(&self) {
         self.file.now().take();
@@ -362,13 +375,18 @@ impl Writer {
     pub fn end(mut self) -> Result<Option<String>, String> {
         self.finished = true;
         let rest = self.end_mix();
-        // (Each of them, also after one that fails.)
-        let ended: Vec<_> = self.writers().map(|writer| unsafe { writer.Finalize() }).collect();
-        let ended = ended.into_iter().collect::<Result<(), _>>().map_err(|e| format!("Couldn't finish the video: {e}"));
         match &self.live {
-            Some(live) => live.end().map(|short| short.or(ended.err()).or(rest.err())),
+            Some(live) => {
+                let ended = self.close();
+                live.end().map(|short| short.or(ended.err()).or(rest.err()))
+            }
+            // (Its end can take long: Windows writes the whole index then.)
             None => {
-                ended?;
+                if let Err(gone) = self.fault() {
+                    let _ = self.close();
+                    return Err(gone);
+                }
+                unsafe { self.writer.Finalize() }.map_err(|e| format!("Couldn't finish the video: {e}"))?;
                 // (Without the marks its sounds would play twice.)
                 let marked = self.marked.as_ref().map_or(Ok(()), |path| self.first.borrow().layout().mark(path));
                 Ok(rest.and(marked).err())
@@ -415,6 +433,24 @@ mod tests {
     fn joined(what: &str) -> (std::path::PathBuf, Joined) {
         let to = own_place(what);
         (to.clone(), Joined::new(File::create(to).unwrap(), (640, 360), 1, Layout::Together).unwrap())
+    }
+
+    /// One that is slow has its time, and one that lost its graphics card isn't waited for.
+    #[test]
+    fn an_encoder_that_gives_nothing_more_is_given_up() {
+        let short = std::time::Duration::from_millis(20);
+        let (slow, answers) = std::sync::mpsc::channel();
+        let left = std::cell::Cell::new(4);
+        let works = || {
+            left.set(left.get() + 1);
+            if left.get() == 8 {
+                slow.send("made").unwrap();
+            }
+            Some(left.get())
+        };
+        assert_eq!(crate::mf::windows::answer(&answers, short, works), Some("made"));
+        assert_eq!(crate::mf::windows::answer(&answers, short, || Some(4)), None);
+        assert_eq!(crate::mf::windows::answer(&answers, short, || None), None);
     }
 
     /// A recording that is stopped at once has one picture, which stays for a moment.

@@ -15,7 +15,11 @@ pub fn shared(card: Card) -> Option<Card> {
 
 /// Its driver was updated or started over.
 pub fn is_gone(card: &Card) -> bool {
-    unsafe { card.GetDeviceRemovedReason() }.is_err()
+    fault(card).is_err()
+}
+
+pub fn fault(card: &Card) -> Result<(), String> {
+    unsafe { card.GetDeviceRemovedReason() }.map_err(|e| format!("The graphics card stopped: {e}"))
 }
 
 /// The card that draws this window.

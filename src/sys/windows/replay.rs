@@ -228,7 +228,7 @@ impl Eyes for Screen {
         self.direct.set_game(game_on(self.screen));
     }
     fn fault(&self) -> Result<(), String> {
-        unsafe { self.direct.device().GetDeviceRemovedReason() }.map_err(|e| format!("The graphics card stopped: {e}"))
+        crate::os::card::fault(self.direct.device())
     }
 }
 

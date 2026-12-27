@@ -87,12 +87,12 @@ pub struct Writer {
     feeder: Option<std::cell::RefCell<Feeder>>,
     /// The graphics card handed to Windows' video pipeline (kept alive with it).
     _gpu: Option<IMFDXGIDeviceManager>,
-    _trim: Option<Trim>,
+    trim: Option<Trim>,
     /// `finish` was called: nothing is left to wait for.
     finished: bool,
 }
 
-/// How long letting go of a writer waits for its encoder.
+/// How long the end of a video waits for an encoder that gives nothing.
 const LAST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Every way out of a video that isn't `finish` (replay switched off, a fault) ends
@@ -103,28 +103,55 @@ impl Drop for Writer {
         if self.finished {
             return;
         }
+        // (Fails when no picture was written: then there's nothing to wait for.)
+        let _ = self.close();
+        self.live.iter().for_each(live::Live::close);
+    }
+}
+
+impl Writer {
+    /// Its graphics card is gone. (The encoder doesn't always say so: it can wait for it without an end.)
+    fn fault(&self) -> Result<(), String> {
+        self.trim.as_ref().map_or(Ok(()), |card| crate::os::card::fault(&card.0))
+    }
+
+    /// Finishes all writers on a thread of its own, which holds them as long as a stuck driver takes: the
+    /// caller goes on, and nothing is released under the encoder.
+    fn close(&self) -> Result<(), String> {
         struct Last {
             writers: Vec<IMFSinkWriter>,
-            live: Option<live::Live>,
+            _sinks: Vec<live::Sink>,
         }
         // (Media Foundation's objects are used from any thread of its apartment, which the
         // thread below joins.)
         unsafe impl Send for Last {}
-        let last = Last { writers: self.writers().cloned().collect(), live: self.live.take() };
+        // (The pictures last: the sound is whole when their encoder is stuck.)
+        let mut writers: Vec<_> = self.writers().cloned().collect();
+        writers.reverse();
+        let last = Last { writers, _sinks: self.live.as_ref().map(live::Live::sinks).unwrap_or_default() };
         let (done, wait) = std::sync::mpsc::channel();
-        // On a thread of its own, which holds the writer as long as a stuck driver takes: the
-        // caller goes on, and nothing is released under the encoder.
         let spawned = std::thread::Builder::new().name("video-end".into()).spawn(move || {
             let last = last;
             let _session = Session::start();
-            // (Fails when no picture was written: then there's nothing to wait for.)
-            last.writers.iter().for_each(|writer| unsafe { _ = writer.Finalize() });
-            last.live.iter().for_each(live::Live::close);
+            // (Each of them, also after one that fails.)
+            let ended: Vec<_> = last.writers.iter().map(|writer| unsafe { writer.Finalize() }).collect();
             drop(last);
-            let _ = done.send(());
+            let _ = done.send(ended.into_iter().collect::<windows::core::Result<()>>());
         });
-        if spawned.is_ok() {
-            let _ = wait.recv_timeout(LAST_WAIT);
+        spawned.map_err(|e| e.to_string())?;
+        let ended = answer(&wait, LAST_WAIT, || self.live.as_ref().map(live::Live::taken)).ok_or("The video encoder doesn't answer.")?;
+        ended.map_err(|e| format!("Couldn't finish the video: {e}"))
+    }
+}
+
+/// What comes in the end. None: nothing came for so long, and no more was made meanwhile.
+fn answer<T>(from: &std::sync::mpsc::Receiver<T>, longest: std::time::Duration, made: impl Fn() -> Option<usize>) -> Option<T> {
+    let mut was = made();
+    loop {
+        match (from.recv_timeout(longest), made()) {
+            (Ok(it), _) => return Some(it),
+            (Err(_), now) if now == was => return None,
+            (Err(_), now) => was = now,
         }
     }
 }
@@ -1187,6 +1214,7 @@ impl Writer {
     }
 
     pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
+        self.fault()?;
         unsafe {
             sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
             if let Some(live) = &self.live {
@@ -1287,7 +1315,7 @@ impl Writer {
             let marked = if let Target::File(path) = to { Some(path.to_path_buf()) } else { None };
             writer.BeginWriting().map_err(|e| e.to_string())?;
             let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, first: first.into(), ended: Default::default(), marked, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
+            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, first: first.into(), ended: Default::default(), marked, name, feeder, _gpu: gpu.map(|g| g.1), trim, finished: false })
         }
     }
 
