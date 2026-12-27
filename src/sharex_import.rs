@@ -718,7 +718,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             st.record_fps = f.clamp(1.0, 120.0) as u32;
         }
         if let Some(f) = num(&["CaptureSettings", "GIFFPS"]) {
-            st.gif_fps = f.clamp(1.0, 60.0) as u32;
+            st.gif_fps = f.clamp(1.0, crate::pace::MOST_RATE.into()) as u32;
         }
         if let Some(b) = flag(&["CaptureSettings", "ScreenRecordShowCursor"]) {
             st.record_cursor = b;

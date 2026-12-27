@@ -198,7 +198,7 @@ pub(super) fn sound_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> D
 }
 
 pub(super) fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
-    let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").boxed();
+    let fps = num("gif-fps", s.gif_fps as f64, 1.0..=crate::pace::MOST_RATE.into(), App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").boxed();
     let reset = App::put(cx, |s, ()| s.reset_recording());
     div()
         .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))

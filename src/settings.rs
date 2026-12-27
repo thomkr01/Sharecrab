@@ -1140,6 +1140,7 @@ impl Settings {
     }
 
     fn from_file(mut self) -> Settings {
+        self.gif_fps = self.gif_fps.clamp(1, crate::pace::MOST_RATE);
         for (i, h) in std::mem::take(&mut self.replay_rows) {
             self.hotkeys.insert(i.min(self.hotkeys.len()), h);
         }
@@ -1226,6 +1227,14 @@ mod tests {
         }
         set_internal_viewer(false);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A GIF holds 50 pictures a second. A file from before could say 60.
+    #[test]
+    fn a_gif_has_no_more_pictures_than_it_can_hold() {
+        for (said, is) in [(60, 50), (50, 50), (15, 15), (0, 1)] {
+            assert_eq!(Settings::parse(&format!("{{\"gif_fps\":{said}}}")).unwrap().gif_fps, is);
+        }
     }
 
     /// Settings that couldn't be read at the start aren't written over: not while the file can't be opened, and

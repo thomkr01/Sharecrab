@@ -113,7 +113,7 @@ fn whole(id: &'static str, v: u32, range: RangeInclusive<f64>, cx: &Context<App>
 
 /// Pictures a second, `most` at most.
 fn rate(c: &Choices, most: f64, cx: &Context<App>) -> NumBox {
-    num("fps", c.fps, 1.0..=most, put(cx, |c, v| c.fps = v)).tenths().boxed()
+    num("fps", c.fps.min(most), 1.0..=most, put(cx, |c, v| c.fps = v)).tenths().boxed()
 }
 
 /// "From [..] to [..]", added to a row.
@@ -209,7 +209,7 @@ pub(super) fn part(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Div 
 pub(super) fn gif(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div {
     page.with.plain_colours = s.plain_gifs();
     let c = &page.with;
-    span(wrap(), c, cx).child(text("Frames a second")).child(rate(c, 50.0, cx)).child(text("Width (0 = as it is)")).child(whole("width", c.w, 0.0..=4000.0, cx, |c| &mut c.w))
+    span(wrap(), c, cx).child(text("Frames a second")).child(rate(c, Format::Gif.most_rate(), cx)).child(text("Width (0 = as it is)")).child(whole("width", c.w, 0.0..=4000.0, cx, |c| &mut c.w))
 }
 
 pub(super) fn windows(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Div {
@@ -265,7 +265,7 @@ pub(super) fn video(page: &mut ToolPage, s: &Settings, wake: &Wake, cx: &Context
     let width = wrap().child(text("Width")).child(whole("vwidth", c.vwidth, 0.0..=8192.0, cx, |c| &mut c.vwidth));
     let size = card_below("\u{E740}", "Size and part", "Width 0 keeps the size. Times are in seconds.", span(width, c, cx));
     let last = if f.animation() {
-        card_below("\u{E916}", "Pictures a second", "More makes it smoother and bigger.", wrap().child(rate(c, 60.0, cx)))
+        card_below("\u{E916}", "Pictures a second", "More makes it smoother and bigger.", wrap().child(rate(c, f.most_rate(), cx)))
     } else {
         card_switch("sound", "\u{E767}", "Sound", "Keep the video's sound.", c.sound, put(cx, |c, v| c.sound = v))
     };

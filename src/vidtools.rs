@@ -156,25 +156,22 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
 #[allow(clippy::too_many_arguments)]
 pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
-    let mut count = 0;
-    let end = frames(from, start, secs, fps, width, &edit.look, edit.crop, &edit.parts, |img, t| {
+    let end = frames(from, start, secs, fps.clamp(1.0, format.most_rate()), width, &edit.look, edit.crop, &edit.parts, |img, t| {
         let r = match rec.as_mut() {
             Some(r) => r,
             None if format != Format::Gif => rec.insert(crate::gifrec::GifRecorder::for_exact(img.width(), img.height())?),
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
-        r.push(&img, t)?;
-        count += 1;
-        Ok(())
+        r.push(&img, t)
     })?;
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
     rec.look = edit.look.clone();
-    match format {
+    let count = match format {
         Format::Gif => rec.finish(to, end, !edit.plain_colours)?,
         Format::WebP => rec.finish_exact(to, end, &Default::default())?,
         _ => rec.finish_apng(to, end)?,
     };
-    Ok(format!("{count} picture{}, {:.1} s", crate::plaintext::s_of(count), end as f64 / S))
+    Ok(format!("{count} picture{}, {:.1} s", crate::plaintext::s_of(count as usize), end as f64 / S))
 }
 
 /// Save the parts `edit` names as a new file beside the video, an "mp4" or a "gif" (15 pictures
@@ -304,7 +301,7 @@ mod tests {
             made.write_frame(&gif::Frame { width: 8, height: 8, delay: 0, buffer: vec![colour; 64].into(), ..Default::default() }).unwrap();
         }
         drop(made);
-        assert!(gif_trim(&from, &to, 0., 0.).unwrap().starts_with("3 of 3"));
+        assert!(gif_trim(&from, &to, 0., 0.).unwrap().starts_with("3 of 3 pictures kept, 0.30 s"));
         [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 

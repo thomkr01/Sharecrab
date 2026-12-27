@@ -154,6 +154,11 @@ impl Format {
         }
     }
 
+    /// The most pictures a second that an animation is made with.
+    pub fn most_rate(self) -> f64 {
+        if self == Format::Gif { crate::pace::MOST_RATE.into() } else { 60. }
+    }
+
     /// Made from pictures taken a number of times a second (no sound).
     pub fn animation(self) -> bool {
         matches!(self, Format::Gif | Format::WebP | Format::Apng)
@@ -201,7 +206,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         Format::Gif | Format::WebP | Format::Apng => {
             let secs = if o.end > o.start { o.end - o.start } else { 0.0 };
             let edit = mf::Edit { look: look.clone(), plain_colours: o.plain_colours, ..Default::default() };
-            crate::vidtools::to_animation(from, to, o.format, o.start, secs, o.fps.clamp(1.0, 60.0), o.width, &edit).map(|made| made + ", no sound.")
+            crate::vidtools::to_animation(from, to, o.format, o.start, secs, o.fps, o.width, &edit).map(|made| made + ", no sound.")
         }
     }
 }
