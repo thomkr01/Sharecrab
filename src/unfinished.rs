@@ -277,10 +277,11 @@ fn gif(about: &mut About, left: &Gif) -> Result<Option<SystemTime>, String> {
         let made = savefile::half_name(&to);
         pictures = gifrec::finish_left(kept, &made, left.dither)?;
         if pictures > 0 {
+            savefile::on_the_drive(&made).map_err(|e| e.to_string())?;
             let _only = crate::os::files::Placing::start(&to);
             // (Its name is only taken at the end, and another one can have it by now.)
             to = crate::naming::free_path(&folder, &to.file_stem().unwrap_or_default().to_string_lossy(), "gif");
-            savefile::put(&made, &to).map_err(|e| e.to_string())?;
+            savefile::put_kept(&made, &to).map_err(|e| e.to_string())?;
         }
     }
     let _ = std::fs::remove_file(kept);

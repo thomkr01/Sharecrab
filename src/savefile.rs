@@ -64,19 +64,31 @@ pub fn half_name(file: &Path) -> PathBuf {
 
 /// Puts a file made under such a name into its place, once all of it is on the drive. If it can't, it's removed.
 pub fn put(made: &Path, to: &Path) -> std::io::Result<()> {
+    on_the_drive(made)?;
+    put_kept(made, to)
+}
+
+/// The first half of `put`. A large file takes a while, so whoever holds its place (`Placing`) does this before.
+pub fn on_the_drive(made: &Path) -> std::io::Result<()> {
     let kept = std::fs::OpenOptions::new().write(true).open(made).and_then(|f| f.sync_all());
-    let done = kept.and_then(|()| when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(made, to)));
+    kept.inspect_err(|_| _ = std::fs::remove_file(made))
+}
+
+/// The second half.
+pub fn put_kept(made: &Path, to: &Path) -> std::io::Result<()> {
+    let done = when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(made, to));
     done.inspect_err(|_| _ = std::fs::remove_file(made))
 }
 
 /// The same for a file whose name was free when it was begun: another one that has it by now stays as it is.
 pub fn put_new(made: &Path, to: &Path) -> Result<(), String> {
+    on_the_drive(made).map_err(|e| e.to_string())?;
     let _only = Placing::start(to);
     if to.metadata().is_ok_and(|m| m.len() > 0) {
         let _ = std::fs::remove_file(made);
         return Err("Another file has its name by now".into());
     }
-    put(made, to).map_err(|e| e.to_string())
+    put_kept(made, to).map_err(|e| e.to_string())
 }
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
@@ -197,6 +209,27 @@ pub fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slow drive holds up only the file that goes there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_one_waits_while_a_file_goes_to_the_drive() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-slow-{:x}", naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (made, to) = (dir.join("made.tmp"), dir.join("film.webp"));
+        // (Opening this one waits for a reader. That one gets it once the other end is on its way to the drive.)
+        assert!(std::process::Command::new("mkfifo").arg(&made).status().unwrap().success());
+        let held = Placing::start(&to);
+        let (from, file) = (made.clone(), to.clone());
+        let puts = std::thread::spawn(move || put_new(&from, &file));
+        let (tell, told) = std::sync::mpsc::channel();
+        let reads = std::thread::spawn(move || tell.send(std::fs::File::open(made)));
+        let before = told.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        let _ = (puts.join(), reads.join());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(before.is_ok(), "it waits for its place first");
+    }
 
     /// A job that is given up while it still gets ready makes no file, and none made later is held up by it.
     #[test]
