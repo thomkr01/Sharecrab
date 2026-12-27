@@ -109,6 +109,16 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Mess
 // A screen recording can represent gigabytes of uncompressed GIF frames.
 // Only keep the current frame and a short queue, even for looping files.
 fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+    let picture = |mut pixels: image::RgbaImage| {
+        let (width, height) = pixels.dimensions();
+        pixels.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        Output::Picture { width, height, bgra: pixels.into_raw(), whole: (width, height) }
+    };
+    // (Another kind of picture that only has the name of a GIF.)
+    if crate::picturefiles::inside(path) != Some(image::ImageFormat::Gif) {
+        emit(0., picture(crate::picturefiles::still(path)?));
+        return Ok(());
+    }
     let mut pts = 0.;
     let mut loops = 0u32;
     loop {
@@ -121,20 +131,7 @@ fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<
         for frame in decoder.into_frames() {
             let frame = frame.map_err(|e| e.to_string())?;
             let (num, den) = frame.delay().numer_denom_ms();
-            let mut pixels = frame.into_buffer();
-            let (width, height) = pixels.dimensions();
-            for p in pixels.pixels_mut() {
-                p.0.swap(0, 2);
-            }
-            if !emit(
-                pts,
-                Output::Picture {
-                    width,
-                    height,
-                    bgra: pixels.into_raw(),
-                    whole: (width, height),
-                },
-            ) {
+            if !emit(pts, picture(frame.into_buffer())) {
                 return Ok(());
             }
             pts += (num as f64 / den as f64 / 1000.).max(0.01);
@@ -853,6 +850,24 @@ impl Video {
 mod tests {
     use super::*;
     use crate::replay::tests::until;
+
+    /// A PNG with the name of a GIF is shown all the same.
+    #[test]
+    fn a_picture_named_gif_is_shown() {
+        let file = std::env::temp_dir().join(format!("sharecrab-named-{:x}.gif", crate::naming::random_u64()));
+        for kind in [image::ImageFormat::Png, image::ImageFormat::Gif] {
+            image::RgbaImage::from_pixel(8, 4, image::Rgba([250, 0, 0, 255])).save_with_format(&file, kind).unwrap();
+            let mut shown = Vec::new();
+            stream_gif(&file, |_, p| {
+                shown.extend(match p { Output::Picture { width, height, bgra, .. } => Some((width, height, bgra[..4].to_vec())), _ => None });
+                true
+            }).unwrap();
+            assert_eq!(shown, [(8, 4, vec![0, 0, 250, 255])], "{kind:?}");
+        }
+        std::fs::write(&file, "x").unwrap();
+        assert!(stream_gif(&file, |_, _| true).is_err());
+        std::fs::remove_file(&file).unwrap();
+    }
 
     /// A held time line stops the video, and letting go leaves it playing or paused as it was.
     #[test]

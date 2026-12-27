@@ -118,6 +118,14 @@ fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize, 
     Ok(result)
 }
 
+/// What a picture file is by its first bytes. None: nothing known. (Text such as SVG has no sign.)
+pub fn inside(path: &Path) -> Option<image::ImageFormat> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut start)).ok()?;
+    image::guess_format(&start).ok()
+}
+
 /// A picture file's frames, `most` at most. More bytes than `limit` in the frames of an animation are an error.
 fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
     let file = || {
@@ -128,8 +136,8 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
     if let Some(kind) = crate::ownreaders::kind(path) {
         return kind.frames(path, most, limit);
     }
-    match crate::plaintext::extension(path).as_str() {
-        "svg" => {
+    match inside(path) {
+        None if crate::plaintext::extension(path) == "svg" => {
             let mut options = resvg::usvg::Options::default();
             // SVG files opened from Explorer must not read linked local files.
             options.image_href_resolver.resolve_string = Box::new(|_, _| None);
@@ -145,14 +153,14 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
             resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
             return Ok(vec![Frame::new(crate::icons::straight(pixmap))]);
         }
-        // (Only for their animations. Whatever else is in a file with such a name is told by its first bytes.)
-        "webp" => {
+        // (Only for their animations.)
+        Some(image::ImageFormat::WebP) => {
             if let Some(mut d) = image::codecs::webp::WebPDecoder::new(file()?).ok().filter(|d| d.has_animation()) {
                 let colours = profile(&mut d);
                 return frames(d.into_frames(), colours, most, limit);
             }
         }
-        "png" | "apng" => {
+        Some(image::ImageFormat::Png) => {
             if let Some(mut d) = image::codecs::png::PngDecoder::new(file()?).ok().filter(|d| d.is_apng().unwrap_or(false)) {
                 let colours = profile(&mut d);
                 return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most, limit);
@@ -330,7 +338,7 @@ mod tests {
     /// A picture with the name of another kind opens like any other.
     #[test]
     fn a_name_that_is_wrong_does_no_harm() {
-        for name in ["png", "webp", "jpg"] {
+        for name in ["png", "webp", "jpg", "gif", "svg"] {
             for kind in [image::ImageFormat::Jpeg, image::ImageFormat::Png, image::ImageFormat::WebP] {
                 let file = std::env::temp_dir().join(format!("sharecrab-named-{:x}.{name}", crate::naming::random_u64()));
                 image::RgbImage::new(8, 4).save_with_format(&file, kind).unwrap();
