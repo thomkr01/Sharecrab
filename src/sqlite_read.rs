@@ -121,22 +121,19 @@ impl<'a> Db<'a> {
     }
 
     /// A table's rows in row-id order, each with its values (the row id filled into its
-    /// INTEGER PRIMARY KEY column, and columns added later filled with NULL).
+    /// INTEGER PRIMARY KEY column). One from before a column was added is shorter: that column is NULL.
     pub fn read(&self, t: &Table) -> R<Vec<Vec<Value>>> {
         Ok(self
             .rows(t.root)?
             .into_iter()
             .map(|(rowid, mut v)| {
-                v.resize(t.columns.len().max(v.len()), Value::Null);
                 for (x, real) in v.iter_mut().zip(&t.real) {
                     if let (true, Value::Int(i)) = (*real, &*x) {
                         *x = Value::Real(*i as f64);
                     }
                 }
-                if let Some(i) = t.rowid_column {
-                    if v[i] == Value::Null {
-                        v[i] = Value::Int(rowid);
-                    }
+                if let Some(x) = t.rowid_column.and_then(|i| v.get_mut(i)).filter(|x| **x == Value::Null) {
+                    *x = Value::Int(rowid);
                 }
                 v
             })
@@ -413,7 +410,10 @@ mod tests {
             let t = db.table("history").unwrap();
             assert_eq!(t.columns, ["Id", "FilePath", "DateTime", "Type", "Size", "Data", "Tags"]);
             assert_eq!(t.rowid_column, Some(0));
-            let ours = db.read(&t).unwrap();
+            let mut ours = db.read(&t).unwrap();
+            // (Not filled up: with thousands of columns, many short rows would take all memory.)
+            assert_eq!((ours[0].len(), ours[3000].len()), (6, 7));
+            ours.iter_mut().for_each(|row| row.resize(7, Value::Null));
             let c = rusqlite::Connection::open(&path).unwrap();
             let mut st = c.prepare("SELECT Id, FilePath, DateTime, Type, Size, Data, Tags FROM History ORDER BY Id").unwrap();
             let theirs: Vec<Vec<Value>> = st
