@@ -232,6 +232,7 @@ pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, 
         "jpg" | "jpeg" | "jfif" => crate::encode::jpeg_bytes(&flatten(img, Rgba([255, 255, 255, 255])), jpeg_quality)?,
         "webp" => crate::webpfile::file(crate::cores::usable(crate::cores::MOST), img, 4, img.dimensions())?,
         "ico" => icon(img, &[16, 24, 32, 48, 64, 128, 256])?,
+        "gif" if !opaque(img) => see_through_gif(img)?,
         _ => {
             let f = image::ImageFormat::from_extension(&ext).ok_or_else(|| format!("can't save .{ext} files"))?;
             let mut c = std::io::Cursor::new(Vec::new());
@@ -239,6 +240,39 @@ pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, 
             c.into_inner()
         }
     })
+}
+
+/// A GIF of a picture whose pixels are solid or clear. (The library takes the colour that is nearest to "clear" for it. That
+/// can be black, and then all that is black is clear.)
+fn see_through_gif(img: &RgbaImage) -> Result<Vec<u8>, String> {
+    let (Ok(w), Ok(h)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
+        return Err("it's too large for a GIF".into());
+    };
+    // (The clear ones get a colour that is there, so that none is made for them.)
+    let any = img.pixels().find(|p| p[3] > 0).copied().unwrap_or(Rgba([0, 0, 0, 255])).0;
+    let mut solid = each_pixel(img, |p| if p[3] > 0 { p } else { any });
+    let mut frame = gif::Frame::from_rgba_speed(w, h, &mut solid, 1);
+    let colours = frame.palette.get_or_insert_default();
+    let places = frame.buffer.to_mut();
+    let clear = if colours.len() < 3 * 256 {
+        colours.extend([0; 3]);
+        colours.len() / 3 - 1
+    } else {
+        // The rarest one makes room: its pixels get the nearest of the others.
+        let mut used = [0u32; 256];
+        img.pixels().zip(&*places).filter(|(p, _)| p[3] > 0).for_each(|(_, n)| used[*n as usize] += 1);
+        let rare = (0..256).min_by_key(|n| used[*n]).unwrap_or(0);
+        let of = |n: usize| [0, 1, 2].map(|c| i32::from(colours[n * 3 + c]));
+        let far = |n: usize| of(n).into_iter().zip(of(rare)).map(|(a, b)| (a - b).pow(2)).sum::<i32>();
+        let near = (0..256).filter(|n| *n != rare).min_by_key(|n| far(*n)).unwrap_or(0) as u8;
+        places.iter_mut().filter(|n| **n == rare as u8).for_each(|n| *n = near);
+        rare
+    } as u8;
+    places.iter_mut().zip(img.pixels()).filter(|(_, p)| p[3] == 0).for_each(|(n, _)| *n = clear);
+    frame.transparent = Some(clear);
+    let mut file = Vec::new();
+    gif::Encoder::new(&mut file, w, h, &[]).and_then(|mut to| to.write_frame(&frame)).map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
@@ -955,6 +989,25 @@ mod tests {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
         let sharp = Adjust { sharpness: 80.0, ..Default::default() };
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
+    }
+
+    /// Only what is clear in the picture is clear in its GIF, also when the nearest colour is black.
+    #[test]
+    fn black_stays_solid_in_a_gif() {
+        let mut noise = 3u32;
+        let mut img = RgbaImage::from_fn(320, 200, |x, y| {
+            if x < 310 {
+                return Rgba([0, 0, 0, 255]);
+            }
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Rgba([x as u8, y as u8, (noise >> 24) as u8, 255])
+        });
+        img.put_pixel(0, 0, Rgba([0; 4]));
+        let few = RgbaImage::from_fn(9, 9, |x, y| if x == y { Rgba([0; 4]) } else { Rgba([0, 0, x as u8, 255]) });
+        for (img, clear) in [(img, 1), (few, 9), (RgbaImage::new(3, 2), 6)] {
+            let back = image::load_from_memory(&file_of(&img, "gif", 100).unwrap()).unwrap().into_rgba8();
+            assert!(back.pixels().filter(|p| p[3] == 0).count() == clear && back.pixels().zip(img.pixels()).all(|(a, b)| a[3] == b[3]));
+        }
     }
 
     /// The size of a result is known before its pictures are read.
