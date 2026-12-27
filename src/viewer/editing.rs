@@ -149,7 +149,7 @@ impl Viewer {
             // (What the person stopped is no fault.)
             let done = crate::vidtools::export(&from, format, sound, &how).map_err(|e| if how.look.stopped() { e } else { faults::noted(Code::Convert, &e) });
             if done.is_ok() {
-                crate::keptedits::take(&crate::settings::data_dir(), &from);
+                crate::keptedits::drop_own(&from);
             }
             done
         });

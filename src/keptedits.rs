@@ -2,6 +2,7 @@
 //! its own, the next start says so, and the video's editor goes on with them.
 
 use crate::cutlist::State;
+use crate::locks::Mutex;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -54,26 +55,43 @@ fn tell(file: &Path) -> std::io::Result<()> {
     crate::savefile::write_whole(file, &serde_json::to_vec(&kept)?)
 }
 
+/// The files that this program wrote. Another window of the same video keeps an edit of its own.
+static OWN: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+/// What this program kept of a video isn't needed: it's saved, or kept anew.
+pub fn drop_own(video: &Path) {
+    OWN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(of, file)| {
+        if of == video {
+            let _ = std::fs::remove_file(file);
+        }
+        of != video
+    });
+}
+
 pub fn keep(data: &Path, video: &Path, cuts: &State) {
-    take(data, video);
+    drop_own(video);
     let made = || {
         let kept = Kept { video: video.into(), was: as_it_is(video)?, told: false, cuts: cuts.clone() };
         std::fs::create_dir_all(data.join(FOLDER))?;
-        write(&data.join(FOLDER).join(format!("{:016x}.json", crate::naming::random_u64())), &kept)
+        let file = data.join(FOLDER).join(format!("{:016x}.json", crate::naming::random_u64()));
+        write(&file, &kept)?;
+        OWN.lock().unwrap_or_else(|e| e.into_inner()).push((video.into(), file));
+        std::io::Result::Ok(())
     };
     if let Err(e) = made() {
         crate::applog::line(&format!("Error: an unsaved video edit wasn't kept: {e}"));
     }
 }
 
-/// The cuts that were kept for a video. They are the editor's from now on.
+/// The cuts that were kept for a video. They are the editor's from now on. (Of several, each call gives one.)
 pub fn take(data: &Path, video: &Path) -> Option<State> {
     let name = crate::os::files::one_name(video);
-    let (file, kept) = all(data).find(|(_, k)| crate::os::files::one_name(&k.video) == name)?;
-    // (On a drive that isn't there now: kept until it is.)
-    let fits = kept.fits()?;
-    let _ = std::fs::remove_file(file);
-    fits.then_some(kept.cuts)
+    all(data).filter(|(_, k)| crate::os::files::one_name(&k.video) == name).find_map(|(file, kept)| {
+        // (On a drive that isn't there now: kept until it is.)
+        let fits = kept.fits()?;
+        let _ = std::fs::remove_file(file);
+        fits.then_some(kept.cuts)
+    })
 }
 
 /// What to say at a start, once for each edit. One whose video is gone or changed is let go.
@@ -97,6 +115,35 @@ pub fn news(data: &Path) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::cutlist::CutList;
+
+    /// Each window is a program of its own: the second one leaves alone what the first kept.
+    #[test]
+    fn two_windows_keep_an_edit_each() {
+        let data = std::env::temp_dir().join(format!("sharecrab-kept-two-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&data).unwrap();
+        let video = data.join("a.mp4");
+        std::fs::write(&video, "a").unwrap();
+        let [one, two, three] = [4., 6., 8.].map(|at| {
+            let mut list = CutList::new(10., 1);
+            assert!(list.split(at));
+            list.state().clone()
+        });
+        keep(&data, &video, &one);
+        // (The other program knows nothing of it.)
+        OWN.lock().unwrap().retain(|(of, _)| *of != video);
+        keep(&data, &video, &two);
+        // The same window once more: its last edit counts.
+        keep(&data, &video, &three);
+        let back = [take(&data, &video), take(&data, &video)];
+        assert!(back.contains(&Some(one.clone())) && back.contains(&Some(three)) && take(&data, &video).is_none());
+        // Saved: only its own goes.
+        keep(&data, &video, &one);
+        OWN.lock().unwrap().retain(|(of, _)| *of != video);
+        keep(&data, &video, &two);
+        drop_own(&video);
+        assert_eq!((take(&data, &video), take(&data, &video)), (Some(one), None));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn an_unsaved_edit_comes_back_once() {
