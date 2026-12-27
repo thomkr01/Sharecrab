@@ -9,32 +9,40 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendE
 
 /// So many blocks of sound wait beside the pictures. (A block can be as short as 2.5 ms.)
 const SOUNDS: usize = 32;
-/// Pictures that come faster than this many seconds take half the room, so there are twice as many: else they
-/// hold up the sound again.
-const FAST: f64 = 1. / 80.;
+/// So many parts has the room of one picture.
+const PARTS: usize = 4;
+
+/// Pictures that come fast take less of the room, so that more of them wait: else they hold up the sound again.
+fn parts(after: f64) -> usize {
+    match after {
+        ..0.00625 => 1,
+        ..0.0125 => 2,
+        _ => PARTS,
+    }
+}
 
 pub(super) struct Giver<T> {
     to: SyncSender<(usize, T)>,
-    /// One for each half picture that waits.
-    halves: SyncSender<()>,
+    /// One for each part of a picture that waits.
+    parts: SyncSender<()>,
 }
 
 pub(super) struct Taker<T> {
     from: Receiver<(usize, T)>,
-    halves: Receiver<()>,
+    parts: Receiver<()>,
 }
 
 pub(super) fn queue<T>(pictures: usize) -> (Giver<T>, Taker<T>) {
-    let ((to, from), (give, take)) = (sync_channel(pictures * 2 + SOUNDS), sync_channel(pictures * 2));
-    (Giver { to, halves: give }, Taker { from, halves: take })
+    let ((to, from), (give, take)) = (sync_channel(pictures * PARTS + SOUNDS), sync_channel(pictures * PARTS));
+    (Giver { to, parts: give }, Taker { from, parts: take })
 }
 
 impl<T> Giver<T> {
     /// Waits until there is room for a picture that comes so long after the one before. False: nobody takes it any
     /// more.
     pub(super) fn picture(&self, one: T, after: f64) -> bool {
-        let halves = if after < FAST { 1 } else { 2 };
-        (0..halves).all(|_| self.halves.send(()).is_ok()) && self.to.send((halves, one)).is_ok()
+        let parts = parts(after);
+        (0..parts).all(|_| self.parts.send(()).is_ok()) && self.to.send((parts, one)).is_ok()
     }
 
     /// The same for all that is no picture.
@@ -50,9 +58,9 @@ impl<T> Giver<T> {
 
 impl<T> Taker<T> {
     pub(super) fn try_recv(&self) -> Result<T, TryRecvError> {
-        let (halves, one) = self.from.try_recv()?;
+        let (parts, one) = self.from.try_recv()?;
         // (They were put there before the picture was.)
-        self.halves.try_iter().take(halves).for_each(drop);
+        self.parts.try_iter().take(parts).for_each(drop);
         Ok(one)
     }
 }
@@ -68,12 +76,12 @@ mod tests {
     /// each number of pictures a second, and never more pictures than there may be.
     #[test]
     fn pictures_do_not_hold_up_the_sound() {
-        for (each_second, most, block) in [(30, 3, 21), (60, 3, 21), (60, 5, 21), (120, 6, 21), (60, 3, 3)] {
+        for (each_second, most, block) in [(30, 3, 21), (60, 3, 21), (60, 5, 21), (120, 6, 21), (240, 12, 21), (60, 3, 3)] {
             // Two seconds: (time in ms, whether it's a picture).
             let mut all: Vec<(u32, bool)> = (0..each_second * 2).map(|n| (n * 1000 / each_second, true)).collect();
             all.extend((0..2000 / block).map(|n| (n * block, false)));
             all.sort_unstable();
-            let (to, from) = queue(if each_second > 80 { most / 2 } else { most });
+            let (to, from) = queue(match each_second { 240 => most / 4, 120 => most / 2, _ => most });
             let given = Arc::new(AtomicUsize::new(0));
             let gives = std::thread::spawn({
                 let (all, given) = (all.clone(), given.clone());
