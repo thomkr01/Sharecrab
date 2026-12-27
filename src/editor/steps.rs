@@ -107,6 +107,15 @@ fn go(from: &mut Vec<Step>, to: &mut Vec<Step>, (base, shapes, number): State) -
     (step.picture.onto(&base), step.shapes, step.number)
 }
 
+/// A change that is no step yet.
+impl super::Editor {
+    /// Something was moved, and the button is still down: that is a change too.
+    pub(super) fn dragged(&self) -> bool {
+        use super::SelDrag::*;
+        matches!(&self.sel_drag, Some(Move { orig, .. } | Resize { orig, .. } | Point { orig, .. } | Rotate { orig, .. }) if *orig != self.shapes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{shapes::{Kind, Style}, Editor, Tool};

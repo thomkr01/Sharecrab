@@ -273,7 +273,7 @@ impl Editor {
 
     /// Edits that aren't saved yet (a text still being typed counts).
     pub fn unsaved(&self) -> bool {
-        self.changed || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
+        self.changed || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
     }
 
     /// Closing it now would lose something: edits, or a new capture that isn't finished.
@@ -316,6 +316,7 @@ impl Editor {
     /// The finished picture, with a text still being typed put in first.
     pub fn finish(&mut self) -> RgbaImage {
         self.commit_typing();
+        self.end_select_drag(f32::INFINITY);
         self.flatten()
     }
 
@@ -346,8 +347,9 @@ impl Editor {
         }
         self.commit_typing();
         if t != Tool::Select {
+            // (What was moved up to here is a step. A box that isn't done picks nothing.)
+            self.end_select_drag(f32::INFINITY);
             self.selected.clear();
-            self.sel_drag = None;
         }
         self.tool = t;
     }
@@ -357,6 +359,7 @@ impl Editor {
         if self.selected.is_empty() {
             return;
         }
+        self.end_select_drag(f32::INFINITY);
         if !self.sel_snapped {
             self.snapshot();
             self.sel_snapped = true;
@@ -435,7 +438,6 @@ impl Editor {
             return;
         }
         self.commit_typing();
-        self.sel_drag = None;
         self.snapshot();
         let here: Vec<_> = self.shapes.iter().filter_map(Shape::step).collect();
         self.step.number_copies(&here, shapes.iter_mut().filter_map(Shape::step_mut));
@@ -540,6 +542,7 @@ impl Editor {
     /// Retype a text that's already placed.
     fn edit_text(&mut self, i: usize) {
         self.commit_typing();
+        self.end_select_drag(f32::INFINITY);
         self.sel_snapped = false;
         if let Some(Shape { kind: Kind::Text(text), place: Place::Spot { pos, .. }, style }) = self.shapes.get(i).cloned() {
             self.style = Style { color: style.color, size: style.size, back: style.back, ..self.style };
@@ -944,7 +947,9 @@ impl Editor {
         }
     }
 
+    /// (A drag that is still held is a step of its own before that.)
     fn snapshot(&mut self) {
+        self.end_select_drag(f32::INFINITY);
         self.steps.add(self.shapes.clone(), self.step);
         self.changed = true;
     }
@@ -955,6 +960,7 @@ impl Editor {
 
     fn undo(&mut self) {
         self.commit_typing();
+        self.end_select_drag(f32::INFINITY);
         self.drop_selection();
         if self.steps.can_undo() {
             let now = self.state();
@@ -968,6 +974,7 @@ impl Editor {
         if self.editing.is_some() {
             self.commit_typing();
         }
+        self.end_select_drag(f32::INFINITY);
         self.drop_selection();
         if self.steps.can_redo() {
             let now = self.state();
@@ -2724,6 +2731,79 @@ mod tests {
         e.undo();
         assert_eq!((e.shapes[0].style.color, e.shapes[1].style.color == blue), (blue, false));
         assert_ne!(e.shapes[1].style.color, Color32::from_rgb(250, 0, 0));
+    }
+
+    /// Moved since it was saved, and the button is still down: that is a change.
+    #[test]
+    fn a_drag_after_saving_is_unsaved() {
+        let mut e = white(400, 300);
+        let text = e.text(pos2(20.0, 40.0), "one".into());
+        e.add_for_test(text);
+        e.mark_saved(7);
+        assert_eq!(e.saved(), Some(7));
+        e.selected = vec![0];
+        e.sel_drag = Some(SelDrag::Move { start: pos2(20.0, 40.0), orig: e.shapes.clone() });
+        assert_eq!(e.saved(), Some(7), "nothing was moved yet");
+        e.drag_select(pos2(90.0, 90.0), 1.0, false, false);
+        assert!(e.unsaved() && e.saved().is_none());
+    }
+
+    /// Redo with nothing to redo, in the middle of a drag: what was moved is a step and a change.
+    #[test]
+    fn redo_during_a_drag_keeps_the_move_as_a_change() {
+        let mut e = white(400, 300);
+        let text = e.text(pos2(20.0, 40.0), "one".into());
+        e.add_for_test(text);
+        e.mark_saved(7);
+        let was = e.shapes.clone();
+        e.selected = vec![0];
+        e.sel_drag = Some(SelDrag::Move { start: pos2(20.0, 40.0), orig: was.clone() });
+        e.drag_select(pos2(90.0, 90.0), 1.0, false, false);
+        assert!(e.shapes != was);
+        e.redo();
+        assert!(e.unsaved() && e.saved().is_none());
+        e.undo();
+        assert!(e.shapes == was);
+    }
+
+    /// A key that changes what is dragged, before the button is let go: two steps, in their order.
+    #[test]
+    fn a_change_during_a_drag_comes_after_it() {
+        let mut e = white(400, 300);
+        let text = e.text(pos2(20.0, 40.0), "one".into());
+        e.add_for_test(text);
+        let was = e.shapes.clone();
+        e.selected = vec![0];
+        for snapped in [false, true] {
+            e.sel_snapped = snapped;
+            e.sel_drag = Some(SelDrag::Move { start: pos2(20.0, 40.0), orig: was.clone() });
+            e.drag_select(pos2(90.0, 90.0), 1.0, false, false);
+            let moved = e.shapes.clone();
+            e.edit_selected(|s| s.shift(vec2(1.0, 0.0)));
+            assert!(e.sel_drag.is_none() && e.shapes != moved);
+            e.undo();
+            assert!(e.shapes == moved);
+            e.undo();
+            assert!(e.shapes == was);
+            e.selected = vec![0];
+        }
+    }
+
+    /// The key of another tool in the middle of a drag: what was moved can be undone, and isn't lost by closing.
+    #[test]
+    fn a_tool_taken_during_a_drag_ends_it() {
+        let mut e = white(400, 300);
+        let text = e.text(pos2(20.0, 40.0), "one".into());
+        e.add_for_test(text);
+        let was = e.shapes.clone();
+        (e.selected, e.changed) = (vec![0], false);
+        e.sel_drag = Some(SelDrag::Move { start: pos2(20.0, 40.0), orig: was.clone() });
+        e.drag_select(pos2(90.0, 90.0), 1.0, false, false);
+        assert!(e.shapes != was);
+        e.set_tool(Tool::Rect);
+        assert!(e.changed && e.sel_drag.is_none());
+        e.undo();
+        assert!(e.shapes == was);
     }
 
     /// Whatever tool is taken and used while a text is typed, its words are in the picture.
