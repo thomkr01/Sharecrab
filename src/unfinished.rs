@@ -244,6 +244,10 @@ fn has_room(about: &About) -> Result<(), String> {
     };
     // For a GIF, and for its pictures, which are read into another such file.
     let kept = Path::new(&gif.kept);
+    // (Its GIF is there already: the pictures only go.)
+    if !kept.is_file() || gifrec::is_done(kept) {
+        return Ok(());
+    }
     let bytes = kept.metadata().map_or(0, |m| m.len());
     let working = crate::os::files::working_folder();
     if crate::os::files::one_drive(&working, folder) {
@@ -595,5 +599,30 @@ mod tests {
         assert!(super::film(&film).is_err());
         assert_eq!(std::fs::read(&film).unwrap(), b"half a film");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its GIF is in its place, and only the exact copy broke off: nothing needs room, and the pictures go.
+    /// One that does need it waits.
+    #[test]
+    fn only_what_needs_room_waits_for_it() {
+        const NAME: &str = "unfinished::tests::only_what_needs_room_waits_for_it";
+        if crate::oldfiles::in_a_folder_of_its_own(NAME).is_none() {
+            return;
+        }
+        for done in [true, false] {
+            let dir = own_folder("room");
+            let (film, kept) = (dir.join("film.gif"), dir.join("pictures.tmp"));
+            std::fs::write(&film, b"a GIF").unwrap();
+            std::fs::write(&kept, if done { "done, and pictures" } else { "pictures" }).unwrap();
+            std::fs::write(dir.join("drive is full"), b"").unwrap();
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+            let runs = note_in(&folder(), &About { path: film.to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
+            let note = runs.path.clone();
+            std::mem::ManuallyDrop::new(runs).file = None;
+            finish_all(|_, _| {});
+            assert_eq!((kept.exists(), note.exists()), (!done, !done));
+            let _ = std::fs::remove_file(&note);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
