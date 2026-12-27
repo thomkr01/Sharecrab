@@ -180,7 +180,14 @@ pub(super) fn effect(job: &Job, out: &mut Outcome) -> Result<(), String> {
 pub(super) fn beautify(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let [a, b] = job.with.colours;
     let edge = 2 * job.with.pad;
-    job.each_on(job.at_once(|(w, h)| (w.saturating_add(edge), h.saturating_add(edge))), out, "beautified", None, |i| Ok(it::beautify(&i, job.with.pad, job.with.radius, a, b)))
+    job.each_on(job.at_once(|(w, h)| (w.saturating_add(edge), h.saturating_add(edge))), out, "beautified", None, |i| {
+        let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+        // (One that couldn't be opened again.)
+        if pixels((i.width() + edge, i.height() + edge)) > crate::colours::LARGEST {
+            return Err(TOO_BIG.into());
+        }
+        Ok(it::beautify(&i, job.with.pad, job.with.radius, a, b))
+    })
 }
 
 pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
