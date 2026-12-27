@@ -136,7 +136,11 @@ pub(super) fn resize(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn thumbnail(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let Choices { small, h, .. } = job.with;
-    let (w, h) = (if small == 0 { SMALL_WIDTH } else { small }, if h == 0 { small.max(SMALL_WIDTH) } else { h });
+    // (The side that isn't given has no limit.)
+    let (w, h) = match (small, h) {
+        (0, 0) => (SMALL_WIDTH, SMALL_WIDTH),
+        (w, h) => (if w == 0 { u32::MAX } else { w }, if h == 0 { u32::MAX } else { h }),
+    };
     job.each(out, "thumbnail", None, |i| {
         let (w, h) = (w.min(i.width()), h.min(i.height()));
         Ok(crate::shrink::thumbnail(i, w, h))

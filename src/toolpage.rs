@@ -422,6 +422,20 @@ mod tests {
     /// Files are worked on side by side, but the new ones come in the order of the chosen ones, each with a name of
     /// its own, and a file that can't be read ends it with those before it saved.
     #[test]
+    fn a_small_picture_keeps_its_shape() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-small-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wide.png");
+        RgbaImage::new(4000, 500).save(&file).unwrap();
+        for ((small, h), is) in [((0, 200), (1600, 200)), ((400, 0), (400, 50)), ((0, 0), (256, 32)), ((400, 400), (400, 50))] {
+            let mut out = Outcome::default();
+            work::Job { tool: Tool::Thumbnail, files: vec![file.clone()], with: Choices { small, h, ..Default::default() }, look: Default::default() }.run(&mut out).unwrap();
+            assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), is, "{small} {h}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn many_files_keep_their_order() {
         let dir = std::env::temp_dir().join(format!("sharecrab-many-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
