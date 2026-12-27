@@ -175,7 +175,7 @@ impl App {
             let _ = std::fs::create_dir_all(crate::applog::folder());
             tasks::open_path(&crate::applog::folder());
         });
-        let keep_sub = format!("Each save keeps the previous copy plus one a week, as ShareX; this keeps only the newest {} weekly ones.", s.backup_keep);
+        let keep_sub = format!("Each save keeps the previous copy plus one a week, as ShareX; this keeps only the newest {} weekly ones of the settings. All of the history's stay.", s.backup_keep);
         let keep = num("backup-keep", s.backup_keep as f64, 1.0..=100.0, App::put(cx, |s, v: f64| s.backup_keep = v as u32)).enabled(s.backup_cleanup);
         let export = App::on(cx, |app, _, cx| {
             let t = crate::naming::now();

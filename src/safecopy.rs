@@ -1,6 +1,6 @@
 //! The copies in Backup: every save of the settings and the history keeps the previous good copy there,
 //! plus one copy per week (named "settings-2026-11-W48.json"); old weekly copies
-//! are kept unless clean-up is on (then the newest 10 stay).
+//! are kept. Clean-up keeps only the newest ones of the settings.
 
 use std::path::{Path, PathBuf};
 
@@ -80,7 +80,8 @@ pub fn dated(file: &Path) -> std::io::Result<Vec<PathBuf>> {
     };
     let all = folder.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>()?;
     let mut dated: Vec<PathBuf> = all.into_iter().filter(|p| is_dated(&part(p.file_name()))).collect();
-    dated.sort(); // the names sort by date
+    // The names sort by date, but for a week that lies in two years: January can begin in week 53, and December end in week 1.
+    dated.sort_by_cached_key(|p| part(p.file_name()).replace("-01-W5", "-01-W-5").replace("-12-W01", "-12-W~"));
     Ok(dated)
 }
 
@@ -113,6 +114,17 @@ pub fn check(file: &Path, written: std::io::Result<()>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_week_in_two_years_is_in_its_place() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-weeks-{:x}", crate::naming::random_u64()));
+        let weeks = ["2026-12-W53", "2027-01-W53", "2027-01-W01", "2027-01-W04", "2029-12-W52", "2029-12-W01", "2030-01-W01"];
+        std::fs::create_dir_all(dir.join("Backup")).unwrap();
+        weeks.iter().for_each(|w| std::fs::write(dir.join(format!("Backup/settings-{w}.json")), "").unwrap());
+        let found = super::dated(&dir.join("settings.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.iter().map(|p| p.file_stem().unwrap().to_str().unwrap()).eq(weeks.iter().map(|w| format!("settings-{w}"))), "{found:?}");
+    }
+
     #[test]
     fn iso_weeks() {
         assert_eq!(super::iso_week(2026, 11, 23), 48);
