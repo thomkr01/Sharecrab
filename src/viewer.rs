@@ -9,6 +9,7 @@ mod look;
 mod near;
 mod photo;
 mod program;
+mod queue;
 mod shown;
 mod video;
 

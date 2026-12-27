@@ -2,6 +2,7 @@
 
 use super::files::is_gif;
 use super::near::Near;
+use super::queue::{queue, Giver, Taker};
 use super::shown::Shown;
 use crate::colours::LIMIT;
 use crate::cutlist::Levels;
@@ -19,7 +20,7 @@ use image::{AnimationDecoder, Frame, ImageDecoder};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,9 @@ type Message = Result<(f64, Part), String>;
 
 /// What the decoder makes, ready to be drawn. On a thread of its own, so the next picture is decoded
 /// meanwhile.
-fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Message>, solid: bool, room: &Room, slow: &AtomicBool) {
+fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: Giver<Message>, solid: bool, room: &Room, slow: &AtomicBool) {
     let mut tool = Shrink::new(solid);
+    let mut before = f64::MIN;
     loop {
         let Ok(next) = made.recv() else { return };
         let message = match next {
@@ -65,8 +67,11 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Mess
         // (How far it is on the way to its place is only worth telling when somebody looks: the decoder doesn't
         // wait for that.)
         let gone = match message {
-            Ok((_, Part::Progress)) => matches!(ready.try_send(message), Err(TrySendError::Disconnected(_))),
-            _ => ready.send(message).is_err(),
+            Ok((_, Part::Progress)) => !ready.offer(message),
+            // (A GIF has no sound to hold up.)
+            Ok((_, Part::Picture(_))) if !solid => !ready.picture(message, f64::MAX),
+            Ok((pts, Part::Picture(_))) => !ready.picture(message, pts - std::mem::replace(&mut before, pts)),
+            _ => !ready.give(message),
         };
         if gone {
             return;
@@ -126,13 +131,13 @@ struct Run {
 
 /// What is made from one place on.
 struct Made {
-    rx: Receiver<Message>,
+    rx: Taker<Message>,
     run: Arc<Run>,
 }
 
 impl Made {
     fn nothing() -> Made {
-        Made { rx: sync_channel(0).1, run: Default::default() }
+        Made { rx: queue(0).1, run: Default::default() }
     }
 }
 
@@ -162,7 +167,7 @@ fn from_here(at: f64, view: &View, solid: bool, slow: &Arc<AtomicBool>) -> (Go, 
     // Backpressure caps the number of full-size decoded frames.
     let (to, made) = sync_channel(1);
     // (Pictures on the graphics card are there at once, and take its memory.)
-    let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
+    let (ready, rx) = queue(if view.card.is_some() { 3 } else { 5 });
     let (room, slow, run) = (view.room.clone(), slow.clone(), Arc::new(Run::default()));
     faults::spawn(Code::Action, move || prepare(made, ready, solid, &room, &slow));
     (Go { at, to, run: run.clone() }, Made { rx, run })
@@ -1006,9 +1011,9 @@ mod tests {
             let (tx, made) = sync_channel(3);
             (0..3).for_each(|n| tx.send(Ok((n as f64, Output::Picture { width: 40, height: 20, bgra: vec![255; 3200], whole: (40, 20) }))).unwrap());
             drop(tx);
-            let (ready, rx) = sync_channel(3);
+            let (ready, rx) = queue(3);
             prepare(made, ready, true, &room, &v.slow);
-            rx.iter().filter(|m| matches!(m, Ok((_, Part::Picture(Shown::Memory(p, _)))) if p.fits(&room))).count()
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| matches!(m, Ok((_, Part::Picture(Shown::Memory(p, _)))) if p.fits(&room))).count()
         };
         (0..9).for_each(|_| v.keep_pace(0.3));
         v.keep_pace(0.);
@@ -1095,7 +1100,12 @@ mod tests {
         };
         let alone = users();
         let mut v = Video::open(file.clone(), 0., &Room::default(), Arc::default(), Some(card.clone()));
-        let first = v.source.made.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+        let mut first = None;
+        until("the first picture", || {
+            first = v.source.made.rx.try_recv().ok();
+            first.is_some()
+        });
+        let first = first.unwrap().unwrap();
         assert!(matches!(first.1, Part::Picture(Shown::Card(_))) && users() > alone);
         drop(first);
         v.rest();
