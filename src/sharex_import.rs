@@ -57,10 +57,9 @@ fn is_media(p: &Path) -> bool {
 
 /// What one of ShareX's pictures or videos is, by its ending.
 pub fn kind(file: &Path) -> Kind {
-    match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-        "gif" => Kind::Gif,
-        "mp4" | "webm" | "mkv" | "avi" | "mov" => Kind::Video,
-        _ => Kind::Image,
+    match Kind::of(file) {
+        Kind::File => Kind::Image,
+        kind => kind,
     }
 }
 

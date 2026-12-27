@@ -26,7 +26,7 @@ impl Kind {
     pub fn of(path: &Path) -> Kind {
         match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("gif") => Kind::Gif,
-            Some("mp4" | "webm" | "mkv" | "mov") => Kind::Video,
+            Some(_) if crate::videothumb::is_video(path) => Kind::Video,
             Some(e) if PICTURES.contains(&e) => Kind::Image,
             _ => Kind::File,
         }
