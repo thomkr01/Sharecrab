@@ -215,16 +215,19 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     let (w, h) = shots.first().map(|s| s.0.dimensions()).ok_or("no pictures could be read")?;
     let gap = 6;
     let mut out = RgbaImage::from_pixel(cols * w + (cols + 1) * gap, rows * (h + 20) + (rows + 1) * gap, image::Rgba([24, 24, 24, 255]));
-    for (i, (img, t)) in shots.iter().enumerate() {
-        let (c, r) = (i as u32 % cols, i as u32 / cols);
-        let (x, y) = (gap + c * (w + gap), gap + r * (h + 20 + gap));
+    let place = |i: usize| (gap + i as u32 % cols * (w + gap), gap + i as u32 / cols * (h + 20 + gap));
+    for (i, (img, _)) in shots.iter().enumerate() {
+        let (x, y) = place(i);
         image::imageops::replace(&mut out, img, x as i64, (y + 20) as i64);
-        let label = format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0);
-        let mut pm = tiny_skia::Pixmap::new(out.width(), out.height()).ok_or("too big")?;
-        pm.data_mut().copy_from_slice(out.as_raw());
-        crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
-        out = RgbaImage::from_raw(out.width(), out.height(), pm.data().to_vec()).ok_or("too big")?;
     }
+    let size = out.dimensions();
+    let mut pm = tiny_skia::IntSize::from_wh(size.0, size.1).and_then(|size| tiny_skia::Pixmap::from_vec(out.into_raw(), size)).ok_or("too big")?;
+    for (i, (_, t)) in shots.iter().enumerate() {
+        let (x, y) = place(i);
+        let label = format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0);
+        crate::letters::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
+    }
+    let out = RgbaImage::from_raw(size.0, size.1, pm.take()).ok_or("too big")?;
     crate::imgtools::save(&out, to, 100)?;
     Ok(format!("{} picture{} from a {:.1} s video.", shots.len(), crate::plaintext::s_of(shots.len()), length))
 }
