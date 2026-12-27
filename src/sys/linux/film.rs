@@ -392,6 +392,7 @@ pub fn capture_loop(
         match frames.try_send(Frame { px: buf, time: t }) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
+                last_taken = None; // (What changed is still to come.)
                 dropped.fetch_add(1, Ordering::Relaxed);
                 made -= 1;
             }

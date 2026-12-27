@@ -661,7 +661,11 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
         }
         // (Now, not once it's drawn: a large picture takes long enough to be late for its sound.)
         let seen = clock.ticks();
-        let Some(picture) = eyes.draw() else { continue };
+        let Some(picture) = eyes.draw() else {
+            // (What changed is still to come.)
+            last_taken = None;
+            continue;
+        };
         // The time begins with the first picture.
         clock.begin();
         if ears.is_none() {
@@ -1047,6 +1051,11 @@ pub mod tests {
         /// A new output can be opened, the old one can't.
         replaced: AtomicBool,
         broken: AtomicBool,
+        /// Something changes once.
+        changes: AtomicBool,
+        /// So many of the next pictures can't be drawn.
+        refuses: AtomicUsize,
+        drawn: AtomicUsize,
         /// The microphone is gone.
         unplugged: AtomicBool,
         opened: AtomicUsize,
@@ -1065,6 +1074,9 @@ pub mod tests {
                 gone: false.into(),
                 replaced: false.into(),
                 broken: false.into(),
+                changes: false.into(),
+                refuses: 0.into(),
+                drawn: 0.into(),
                 unplugged: false.into(),
                 opened: 0.into(),
                 listening: Default::default(),
@@ -1204,7 +1216,7 @@ pub mod tests {
     impl Eyes for FakeEyes {
         fn changed(&mut self) -> Option<bool> {
             self.knobs.gone.fetch_or(self.knobs.dark.load(Ordering::SeqCst), Ordering::SeqCst);
-            (!self.knobs.gone.load(Ordering::SeqCst)).then(|| !self.knobs.still.load(Ordering::SeqCst))
+            (!self.knobs.gone.load(Ordering::SeqCst)).then(|| self.knobs.changes.swap(false, Ordering::SeqCst) || !self.knobs.still.load(Ordering::SeqCst))
         }
         fn reopen(&mut self) -> bool {
             let dark = self.knobs.dark.load(Ordering::SeqCst);
@@ -1218,6 +1230,10 @@ pub mod tests {
             true
         }
         fn draw(&mut self) -> Option<Picture> {
+            if self.knobs.refuses.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return None;
+            }
+            self.knobs.drawn.fetch_add(1, Ordering::SeqCst);
             // How bright the flash is says how long after its second this picture was taken (1 step
             // for 2 ms, 255 is on the dot): a busy PC takes some late, and `watch` allows for that.
             let into = open(&self.knobs.clock).as_ref().map(|c| c.ticks() % SECOND).filter(|t| *t < SECOND / 10);
@@ -1262,6 +1278,28 @@ pub mod tests {
         let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
         v.sort();
         v
+    }
+
+    /// A change whose picture couldn't be drawn is there with the next one, not only when a still screen is read again.
+    #[test]
+    fn a_change_waits_for_no_refresh() {
+        let pc = Fake::default();
+        pc.0.still.store(true, Ordering::SeqCst);
+        let _r = Replay::on(plan(2), pc.clone()).unwrap();
+        let drawn = || pc.0.drawn.load(Ordering::SeqCst);
+        // (Of three tries the quickest: a busy PC can be late.)
+        let quickest = (0..3).map(|_| {
+            let before = drawn();
+            until("a picture of the still screen", || drawn() > before);
+            let before = drawn();
+            pc.0.refuses.store(1, Ordering::SeqCst);
+            pc.0.changes.store(true, Ordering::SeqCst);
+            let from = Instant::now();
+            until("the change", || drawn() > before);
+            from.elapsed()
+        });
+        let quickest = quickest.min().unwrap();
+        assert!(quickest < Duration::from_millis(250), "{quickest:?}");
     }
 
     #[test]

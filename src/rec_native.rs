@@ -1432,6 +1432,7 @@ fn record_direct(
             continue;
         }
         let Some(tex) = d.draw() else {
+            last_taken = None; // (What changed is still to come.)
             dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         };
@@ -1696,7 +1697,7 @@ fn capture_loop(
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
-    let (mut only_driver, mut driver_gave) = (false, false);
+    let (mut only_driver, mut driver_gave, mut missed) = (false, false, false);
     // Since when there is no picture from the driver.
     let mut gone = None::<Instant>;
     let mut made = 0usize;
@@ -1739,7 +1740,7 @@ fn capture_loop(
         }
         // However still the screen is, a fresh picture now and then (in case a change wasn't
         // reported); games are only ever read through the driver (the older way gives black).
-        let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
+        let refresh = missed || last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
         let origin = dupe.as_ref().map_or((area.x, area.y), |d| d.origin);
         let ring_now = ring_in(extras.highlight, origin);
@@ -1747,6 +1748,7 @@ fn capture_loop(
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
+        let again = std::mem::replace(&mut missed, true); // (Until the encoder has it.)
         // A buffer to fill: one the encoder handed back, or a new one while there are few.
         let mut buf = match free.try_recv() {
             Ok(b) => b,
@@ -1755,14 +1757,14 @@ fn capture_loop(
                 vec![0u8; len]
             }
             Err(_) => {
-                dropped.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(u64::from(report != Some(false)), Ordering::Relaxed);
                 continue;
             }
         };
         // An HDR screen is only read through the driver (the older way has other colours).
         let hdr = dupe.as_ref().is_some_and(|d| d.screen_hdr.is_some());
         only_driver |= hdr || game;
-        let from_driver = report == Some(true) || ((game || hdr || window || cam_now != cam_seq) && report.is_some());
+        let from_driver = report == Some(true) || ((game || hdr || window || again || cam_now != cam_seq) && report.is_some());
         let mut filled = false;
         if from_driver {
             if let (Some(d), Some(g)) = (dupe.as_mut(), gdi.as_mut()) {
@@ -1806,9 +1808,9 @@ fn capture_loop(
         last_time = t;
         last_taken = Some(Instant::now());
         match frames.try_send(Frame { px: buf, time: t }) {
-            Ok(()) => {}
+            Ok(()) => missed = false,
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                dropped.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(u64::from(report != Some(false)), Ordering::Relaxed);
                 made -= 1; // that buffer is gone; another may be made
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
@@ -2808,6 +2810,73 @@ pub mod tests {
             let _ = tx.send(());
         });
         assert!(rx.recv_timeout(Duration::from_secs(15)).is_ok(), "failed, or closing the session hangs");
+    }
+
+    /// A change that came while the encoder had no room is there as soon as it has, not only when a still window is read again.
+    #[test]
+    fn a_change_waits_for_no_refresh() {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let _turn = one_at_a_time();
+        if let Some(why) = screen_busy(None) {
+            return not_compared(why);
+        }
+        let name: Vec<u16> = "Static\0".encode_utf16().collect();
+        let frame = Rect { x: -20_000, y: -20_000, w: 200, h: 100 };
+        let null = std::ptr::null_mut();
+        let w = unsafe { CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name.as_ptr(), std::ptr::null(), WS_POPUP, frame.x, frame.y, frame.w, frame.h, null, null, null, std::ptr::null()) };
+        assert!(!w.is_null());
+        let paint = |level: u8| unsafe {
+            let (dc, brush) = (GetDC(w), CreateSolidBrush(0x010101 * level as u32));
+            FillRect(dc, &windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 200, bottom: 100 }, brush);
+            DeleteObject(brush as _);
+            ReleaseDC(w, dc);
+            GdiFlush();
+        };
+        // Layered: Windows keeps what is painted outside the screens too.
+        unsafe { SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA) };
+        unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
+        paint(10);
+        let (tx, frames) = sync_channel::<Frame>(1);
+        let (give_back, free) = std::sync::mpsc::channel();
+        let (stop, dropped): (Arc<AtomicBool>, Arc<AtomicU64>) = Default::default();
+        let extras = Extras { window: crate::capture::picked_window(w, frame), ..Default::default() };
+        let (stop2, dropped2) = (stop.clone(), dropped.clone());
+        let film = std::thread::spawn(move || capture_loop(frame, 60, false, false, stop2, dropped2, Default::default(), tx, free, Arc::new(RecClock::default()), extras));
+        let until = |level: u8| {
+            let from = Instant::now();
+            while from.elapsed() < Duration::from_secs(5) {
+                let Ok(f) = frames.recv_timeout(Duration::from_secs(2)) else { break };
+                let there = f.px[0] == level;
+                let _ = give_back.send(f.px);
+                if there {
+                    return from.elapsed();
+                }
+            }
+            Duration::MAX
+        };
+        let mut quickest = Duration::MAX;
+        for i in 1..=3u8 {
+            // One picture waits, so the next has no room.
+            until(i * 40 - 30);
+            let before = dropped.load(Ordering::SeqCst);
+            paint(i * 40);
+            let from = Instant::now();
+            let mut second = false;
+            while dropped.load(Ordering::SeqCst) == before && from.elapsed() < Duration::from_secs(3) {
+                if !second && from.elapsed() > Duration::from_millis(100) {
+                    paint(i * 40 + 10);
+                    second = true;
+                }
+                unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+            }
+            quickest = quickest.min(until(i * 40 + 10));
+        }
+        stop.store(true, Ordering::SeqCst);
+        drop(frames);
+        let _ = film.join();
+        unsafe { DestroyWindow(w) };
+        assert!(quickest < Duration::from_millis(250), "{quickest:?}");
     }
 
     /// `busy`: why the window's pictures may stop coming now; then they aren't waited for.
