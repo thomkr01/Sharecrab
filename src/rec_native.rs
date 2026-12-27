@@ -157,8 +157,8 @@ impl Default for Extras {
 /// How many frames may wait for the encoder before new ones are dropped.
 pub(crate) const QUEUE: usize = 4;
 
-/// An exact copy that's still being written: how many pictures it lacks, or why there's none.
-pub type ExactJob = JoinHandle<Result<u64, String>>;
+/// An exact copy that's still being written: where it is and how many pictures it lacks, or why there's none.
+pub type ExactJob = JoinHandle<Result<(PathBuf, u64), String>>;
 type ExactSlot = Arc<crate::locks::Mutex<Option<ExactJob>>>;
 
 /// The most an exact copy may need while recording (compressed, on disk).
@@ -196,8 +196,8 @@ impl Exact {
                     rec.push(&f.px, f.time)?;
                     let _ = free_tx.send(f.px);
                 }
-                put_exact(&mut rec, &out, end, &discard)?;
-                Ok(missed2.load(Ordering::SeqCst))
+                let out = put_exact(&mut rec, &out, end, &discard)?;
+                Ok((out, missed2.load(Ordering::SeqCst)))
             })
             .ok()?;
         if let Ok(mut s) = slot.lock() {
@@ -1895,11 +1895,16 @@ fn encode_mp4(
     written(result, writer.end(), count, lost)
 }
 
-/// The exact copy comes to its place only whole, as the GIF does.
-fn put_exact(rec: &mut GifRecorder, out: &Path, end: i64, discard: &AtomicBool) -> Result<(), String> {
+/// The exact copy comes to its place only whole, as the GIF does. Where that is: another file can have its name by now.
+fn put_exact(rec: &mut GifRecorder, out: &Path, end: i64, discard: &AtomicBool) -> Result<PathBuf, String> {
     let made = crate::savefile::half_name(out);
     rec.finish_exact(&made, end, discard)?;
-    crate::savefile::put_new(&made, out)
+    crate::savefile::on_the_drive(&made).map_err(|e| e.to_string())?;
+    let _only = crate::os::files::Placing::start(out);
+    let name = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let to = crate::naming::free_path(out.parent().unwrap_or(Path::new("")), &name(out.file_stem()), &name(out.extension()));
+    crate::savefile::put_kept(&made, &to).map_err(|e| e.to_string())?;
+    Ok(to)
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
@@ -1953,7 +1958,7 @@ fn encode_gif(
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
             crate::faults::part_of(crate::faults::Code::RecordCopy);
-            put_exact(&mut rec, &to, end, &discard).map(|_| 0)
+            put_exact(&mut rec, &to, end, &discard).map(|to| (to, 0))
         }).ok();
     }
     Ok((n, cut, None))
@@ -2014,8 +2019,10 @@ mod sound_tests {
             tx.send(Frame { px: Vec::new(), time: 10_000_000 }).unwrap();
             drop(tx);
             let job = slot.lock().unwrap().take().unwrap();
-            let _ = job.join().unwrap();
+            let (made, beside) = (job.join().unwrap(), dir.join("film (1).webp"));
             assert!(std::fs::read(&out).is_ok_and(|left| left == b"a screenshot"), "thrown away: {thrown_away}");
+            assert!(beside.exists() != thrown_away && made.is_ok_and(|m| m.0 == beside) != thrown_away);
+            let _ = std::fs::remove_file(beside);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3042,7 +3049,7 @@ pub mod tests {
             let job = rec.exact_job();
             let done = rec.finish().unwrap();
             let job = job.lock().unwrap().take().expect("no exact copy");
-            let missed = job.join().unwrap().unwrap();
+            let (_, missed) = job.join().unwrap().unwrap();
             assert_eq!(missed, 0);
             let file = std::io::BufReader::new(std::fs::File::open(&exact).unwrap());
             let shown = image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames().unwrap();

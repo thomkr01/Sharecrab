@@ -405,11 +405,11 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         // has no copy yet.)
         let copy = |ended: bool| {
             let job = exact_job.lock().ok().and_then(|mut j| j.take());
-            let path = rec.exact.clone().filter(|_| ended || job.is_some())?;
+            rec.exact.as_ref().filter(|_| ended || job.is_some())?;
             // (Half a copy has another name, and goes by itself later.)
             let broke = |_| Err("it stopped unexpectedly".into());
             match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
-                Ok(missed) => {
+                Ok((path, missed)) => {
                     if missed > 0 {
                         shared.send(Event::Status(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
                     }
@@ -638,10 +638,12 @@ fn an_exact_copy_outlives_its_video() {
     std::fs::write(&copy, b"a copy").unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
-    let ends = |job: fn() -> Result<u64, String>| {
+    let at = copy.clone();
+    let ends = |missed: Result<u64, String>| {
+        let (at, job) = (at.clone(), move |at: PathBuf| missed.map(|m| (at, m)));
         let mut rec = broken(&target, Vec::new(), None);
         rec.exact = Some(copy.clone());
-        *rec.native.exact_job().lock().unwrap() = Some(std::thread::spawn(job));
+        *rec.native.exact_job().lock().unwrap() = Some(std::thread::spawn(move || job(at)));
         stop(shared.clone(), rec).join().unwrap();
         let (mut shown, mut discards) = (false, false);
         for e in rx.try_iter() {
@@ -653,10 +655,10 @@ fn an_exact_copy_outlives_its_video() {
         }
         (shown, discards)
     };
-    assert_eq!(ends(|| Ok(0)), (true, false));
+    assert_eq!(ends(Ok(0)), (true, false));
     std::fs::write(dir.join("drive is full"), b"").unwrap();
-    assert_eq!(ends(|| Ok(0)), (true, true));
-    assert_eq!(ends(|| Err("Another file has its name by now".into())), (false, false));
+    assert_eq!(ends(Ok(0)), (true, true));
+    assert_eq!(ends(Err("no room".into())), (false, false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
