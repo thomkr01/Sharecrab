@@ -1431,7 +1431,9 @@ fn record_direct(
     if let Some(s) = sound {
         s.finish();
     }
-    write_sound(&writer, &sound_rx, &mut lost);
+    // (Once no picture can be written, no sound can either: that is told already.)
+    let mut after = None;
+    write_sound(&writer, &sound_rx, if result.is_ok() { &mut lost } else { &mut after });
     if let Some((p, pt)) = pending.take() {
         if result.is_ok() {
             result = writer.write_sample(&p, (end - pt).max(1));
@@ -1886,7 +1888,8 @@ fn encode_mp4(
     if let Some(s) = sound {
         s.finish();
     }
-    write_sound(&writer, &sound_rx, &mut lost);
+    let mut after = None;
+    write_sound(&writer, &sound_rx, if result.is_ok() { &mut lost } else { &mut after });
     if let Some(p) = pending.take() {
         if result.is_ok() {
             result = writer.write(&p.px, p.time, duration);
@@ -1904,8 +1907,7 @@ fn put_exact(rec: &mut GifRecorder, out: &Path, end: i64, discard: &AtomicBool) 
     let _only = crate::os::files::Placing::start(out);
     let name = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
     let to = crate::naming::free_path(out.parent().unwrap_or(Path::new("")), &name(out.file_stem()), &name(out.extension()));
-    crate::savefile::put_kept(&made, &to).map_err(|e| e.to_string())?;
-    Ok(to)
+    crate::savefile::put_kept(&made, &to).map(|_| to).map_err(|e| e.to_string())
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.

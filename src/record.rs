@@ -445,15 +445,17 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         };
         let mut stopped = rec.full.get().map(|why| why.to_string());
         match rec.native.finish() {
-            Ok(crate::rec_native::Done { cut: Some(why), .. }) => {
-                stopped.get_or_insert(why);
+            Ok(d) => {
+                // (One cause for both is told once.)
+                let silent = d.silent.filter(|why| d.cut.as_ref() != Some(why));
+                stopped = stopped.or(d.cut);
+                if d.dropped > d.frames / 10 && d.dropped > 5 {
+                    shared.send(Event::Status(format!("{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.", d.dropped)));
+                }
+                if let Some(why) = silent {
+                    faults::report(Code::RecordSound, why);
+                }
             }
-            Ok(crate::rec_native::Done { silent: Some(why), .. }) => faults::report(Code::RecordSound, why),
-            Ok(d) if d.dropped > d.frames / 10 && d.dropped > 5 => shared.send(Event::Status(format!(
-                "{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.",
-                d.dropped
-            ))),
-            Ok(_) => {}
             Err(e) => {
                 // (No start can finish a video without a picture.)
                 let note = note.filter(|_| rec.gif || !unfinished::is_nothing(&rec.begun));
