@@ -124,17 +124,33 @@ const COMMAND: usize = 0x5343_434D;
 /// And the message with the file type the video editor saved in, for the settings.
 const EDITOR_FORMAT: usize = 0x5343_5646;
 
+/// The number of what this program asks for. (It's sent again when the other one doesn't answer.)
+static ONCE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::naming::random_u64() as usize | 1);
+
+/// Whether what has this number comes for the first time.
+fn is_new(what: usize, number: usize) -> bool {
+    static LAST: crate::locks::Mutex<Vec<(usize, usize)>> = crate::locks::Mutex::new(Vec::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let new = !last.contains(&(what, number));
+    if new {
+        // (Several can wait for an answer at once.)
+        let old = last.len().saturating_sub(99);
+        last.drain(..old);
+        last.push((what, number));
+    }
+    new
+}
+
 /// Open a picture in the running Sharecrab's editor. False when none is running.
 pub fn edit_in_running(p: &std::path::Path) -> bool {
     let path = std::path::absolute(p).unwrap_or_else(|_| p.into());
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    send_running(EDIT_FILE, path.as_os_str(), 0)
+    send_running(EDIT_FILE, path.as_os_str(), *ONCE)
 }
 
 /// Run a command in the running Sharecrab (another version can count the actions in another way, so by its
 /// name). False when none is running.
 pub fn run_in_running(action: Action) -> bool {
-    static ONCE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::naming::random_u64() as usize | 1);
     // (The picker comes to the front.)
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     action.info().command.is_some_and(|(_, words)| send_running(COMMAND, words.as_ref(), *ONCE))
@@ -643,12 +659,14 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let text: Vec<u16> = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             let text = std::ffi::OsString::from_wide(&text);
             if data.dwData == EDIT_FILE {
-                shared.send(Event::EditFile(text.into()));
+                // (An older Sharecrab sends no number.)
+                if wp == 0 || is_new(EDIT_FILE, wp) {
+                    shared.send(Event::EditFile(text.into()));
+                }
             } else if data.dwData == COMMAND {
                 let words = text.to_string_lossy();
                 let Some((_, action)) = crate::action::commands().into_iter().find(|c| c.0 == words) else { return 0 };
-                static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                if LAST.swap(wp, Ordering::SeqCst) != wp {
+                if is_new(COMMAND, wp) {
                     // (Not in here: the program that asks waits for this.)
                     run(action, false);
                 }
@@ -3874,6 +3892,14 @@ pub mod adminkeys {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Asked again, as no answer came in time.
+        #[test]
+        fn what_is_asked_twice_is_done_once() {
+            use crate::sys::windows::native::is_new;
+            assert!(is_new(1, 11) && is_new(1, 12) && is_new(2, 11));
+            assert!(!is_new(1, 11) && !is_new(1, 12) && !is_new(2, 11));
+        }
 
         /// The hotkeys are found on Sharecrab's window, only while they're set; nothing typed as text is,
         /// and nothing Windows gives us itself.
