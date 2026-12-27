@@ -156,7 +156,11 @@ unsafe fn does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_MOUSEWHEEL => {
-            let notches = ((wp >> 16) as u16 as i16) as i32 / 120;
+            // (A touchpad turns it by small parts of a notch: they add up.)
+            static TURNED: AtomicI32 = AtomicI32::new(0);
+            let turned = TURNED.load(Ordering::SeqCst) + ((wp >> 16) as u16 as i16) as i32;
+            let notches = turned / 120;
+            TURNED.store(turned % 120, Ordering::SeqCst);
             let shift = GetKeyState(VK_SHIFT as i32) < 0;
             longer(w, notches * if shift { 10 } else { 50 });
             0
