@@ -111,17 +111,21 @@ struct Several {
     /// Each with its place.
     links: Mutex<Vec<(usize, String)>>,
     failed: AtomicUsize,
-    /// Why the first one failed.
-    why: Mutex<Option<String>>,
+    /// The first one that failed, and why.
+    why: Mutex<Option<(String, String)>>,
     elsewhere: Mutex<Option<String>>,
     /// Of all of them: whether they were stopped.
     way: Arc<Way>,
 }
 
+/// Only the first one is kept.
+fn first<T>(to: &Mutex<Option<T>>, what: T) {
+    to.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(what);
+}
+
 impl Several {
     /// Takes one after the other, until none is left. Several threads do.
     fn work(&self, shared: &Arc<Shared>, s: &Settings) {
-        let put = |to: &Mutex<Option<String>>, what: String| _ = to.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(what);
         while self.failed.load(Ordering::SeqCst) < FAILURES {
             let n = self.next.fetch_add(1, Ordering::SeqCst);
             let Some(item) = self.items.get(n) else { return };
@@ -131,7 +135,7 @@ impl Several {
                 return;
             }
             let says = format!("Uploading {} of {} to {}…", n + 1, self.items.len(), s.service.short());
-            let Some(Ok(sent)) = send_one(shared, s, item, says, &way, Turn::queue(&way)).map(|sent| sent.map_err(|e| put(&self.why, e))) else {
+            let Some(Ok(sent)) = send_one(shared, s, item, says, &way, Turn::queue(&way)).map(|sent| sent.map_err(|e| first(&self.why, (item.file_name(), e)))) else {
                 // (A file that is gone, or that the host doesn't take, says nothing about the next one.)
                 if !way.file_broke() {
                     self.failed.fetch_add(1, Ordering::SeqCst);
@@ -141,7 +145,7 @@ impl Several {
             self.failed.store(0, Ordering::SeqCst);
             let url = shortened(s, sent.link);
             self.links.lock().unwrap_or_else(|e| e.into_inner()).push((n, url.clone()));
-            sent.note.into_iter().for_each(|note| put(&self.elsewhere, note));
+            sent.note.into_iter().for_each(|note| first(&self.elsewhere, note));
             shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key: sent.key, copied: None, quiet: true });
         }
     }
@@ -203,18 +207,24 @@ fn start_upload_all(shared: Arc<Shared>, items: Vec<Item>) {
         several.work(&shared, &s);
         // (One that broke off was told.)
         others.into_iter().for_each(|other| _ = other.join());
-        let take = |from: &Mutex<Option<String>>| from.lock().unwrap_or_else(|e| e.into_inner()).take();
         let mut links = std::mem::take(&mut *several.links.lock().unwrap_or_else(|e| e.into_inner()));
         links.sort_unstable();
         let links: Vec<String> = links.into_iter().map(|l| l.1).collect();
         let copied = (s.copy_url && !links.is_empty()).then(|| copy_text(&links.join("\n")));
         let stopped = several.way.stopped();
         shared.send(Event::Status(uploaded_of(links.len(), all, copied, stopped)));
-        take(&several.elsewhere).into_iter().for_each(|note| say_other_place(&shared, note));
-        if let Some(why) = take(&several.why).filter(|_| !stopped) {
-            faults::report(Code::Upload, why);
+        several.elsewhere.lock().unwrap_or_else(|e| e.into_inner()).take().into_iter().for_each(|note| say_other_place(&shared, note));
+        let why = several.why.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((name, why)) = why.filter(|_| !stopped) {
+            faults::report_as(Code::Upload, not_uploaded(&name, &why, all - links.len()), why);
         }
     });
+}
+
+/// Which file couldn't be uploaded, and how many more.
+fn not_uploaded(name: &str, why: &str, failed: usize) -> String {
+    let more = if failed > 1 { format!(" and {} more", failed - 1) } else { String::new() };
+    format!("Couldn't upload {name}{more}: {why}")
 }
 
 /// What is said after several uploads: only what was done.
@@ -235,6 +245,8 @@ fn several_uploads_say_only_what_was_done() {
     assert_eq!(uploaded_of(1, 3, Some(true), false), "1 of 3 files uploaded, link copied");
     assert_eq!(uploaded_of(2, 3, Some(false), false), "2 of 3 files uploaded, but the links couldn't be copied");
     assert_eq!(uploaded_of(0, 3, None, true), "Upload stopped: 0 of 3 files uploaded");
+    assert_eq!(not_uploaded("a.mp4", "it is too large", 1), "Couldn't upload a.mp4: it is too large");
+    assert_eq!(not_uploaded("a.mp4", "it is too large", 3), "Couldn't upload a.mp4 and 2 more: it is too large");
 }
 
 /// Files that were deleted while they waited don't stop the others.
