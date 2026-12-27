@@ -378,7 +378,7 @@ impl Writer {
         match &self.live {
             Some(live) => {
                 let ended = self.close(true);
-                live.end().map(|short| short.or(ended.err()).or(rest.err()))
+                live.end().map(|short| short.or(ended.err()).or(rest.err())).map_err(|e| self.why(e))
             }
             None => {
                 self.close(true)?;
