@@ -362,6 +362,11 @@ impl VideoEdit {
         format!("Only {} is heard. Mute it to hear the others.", name(0, self.list.rows().len(), self.list.layout))
     }
 
+    /// Something is on its way that it shows: how far a save is, pictures or sound.
+    pub fn waits(&self) -> bool {
+        self.saving || self.strip.waits() || !self.waves.done()
+    }
+
     /// What it says under the time line.
     pub fn status(&self) -> String {
         if !self.note.is_empty() {
@@ -387,7 +392,7 @@ impl VideoEdit {
     }
 
     /// The time line, `width` wide. `touch` gets the pointer on it (and gives it to `Self::touch`).
-    pub fn element(&mut self, width: f32, retired: &mut Vec<Arc<RenderImage>>, window: &mut Window, touch: impl Fn(Touch, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    pub fn element(&mut self, width: f32, retired: &mut Vec<Arc<RenderImage>>, touch: impl Fn(Touch, &mut Window, &mut App) + 'static) -> impl IntoElement {
         let tracks = self.list.rows().len();
         let area = Rect::from_min_size(pos2(0., 0.), vec2(width, Layout::height(tracks)));
         let time = Layout { all: area, tracks }.time();
@@ -432,9 +437,6 @@ impl VideoEdit {
                     .collect()
             })
             .collect();
-        if self.strip.waits() || !self.waves.done() {
-            window.request_animation_frame();
-        }
         let (head, trimmed, selected) = (self.list.line_of(self.head), self.list.trimmed(), self.selected);
         let (drawn, belong) = (self.drawn.clone(), self.list.layout);
         let paint = move |b: &mut Brush, all: Rect, _: bool| {

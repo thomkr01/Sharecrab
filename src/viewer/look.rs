@@ -202,7 +202,8 @@ impl Viewer {
         };
         match video.tick(stop, window) {
             Some(at) => self.alarm.get_or_insert_with(|| Alarm::new(cx)).ring(at),
-            None if video.stands_still() => self.alarm = None,
+            // (`edit_line` needs it while something is on its way.)
+            None if video.stands_still() && self.edit.is_none() => self.alarm = None,
             None => {}
         }
     }
@@ -404,9 +405,14 @@ impl Viewer {
         let edit = self.edit.as_mut()?;
         let width = f32::from(window.viewport_size().width);
         let touched = cx.weak_entity();
-        let timeline = edit.element(width, &mut self.retired, window, move |t, _, cx| {
+        let timeline = edit.element(width, &mut self.retired, move |t, _, cx| {
             let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
         });
+        // (So often is enough for how far a save is, and for pictures and sound that come one by one.)
+        const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
+        if edit.waits() && matches!(&self.media, Media::Video(video) if video.stands_still()) {
+            self.alarm.get_or_insert_with(|| Alarm::new(cx)).ring(std::time::Instant::now() + LOOK_AGAIN);
+        }
         let says = edit.look.says().filter(|_| edit.saving).unwrap_or_else(|| edit.status());
         let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
             let by = e.delta.pixel_delta(px(20.));

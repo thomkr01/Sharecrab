@@ -74,9 +74,6 @@ impl Viewer {
     /// Keeps the playhead and the picture together, and playing on what's kept. Gives where that ends.
     pub(super) fn edit_tick(&mut self, window: &mut Window) -> Option<f64> {
         let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return None };
-        if edit.saving {
-            window.request_animation_frame();
-        }
         if !video.waiting {
             if let Some(t) = edit.want.take() {
                 video.step(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.), edit.step);
