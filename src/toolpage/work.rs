@@ -57,7 +57,7 @@ impl Job {
     /// The same for so many files side by side. They are saved in their order, and none after the first error.
     fn each_on(&self, at_once: usize, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String> + Sync) -> Result<(), String> {
         cores::in_order(at_once, self.files.iter(), |p| {
-            let img = f(open(p)?)?;
+            let img = f(open(p)?).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(Made::new(&img, p, ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img))))
         }, |made: Result<_, String>| made?.save(out, what))
     }
@@ -119,7 +119,7 @@ impl<'a> Made<'a> {
     }
 
     fn save(self, out: &mut Outcome, what: &str) -> Result<(), String> {
-        let bytes = self.bytes?;
+        let bytes = self.bytes.map_err(|e| format!("{}: {e}", self.beside.display()))?;
         let to = it::beside(self.beside, what, &self.ext);
         crate::savefile::write_whole(&to, &bytes).map_err(|e| e.to_string())?;
         out.files.push(to);
@@ -204,7 +204,7 @@ pub(super) fn metadata(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn strip(job: &Job, out: &mut Outcome) -> Result<(), String> {
     for p in &job.files {
-        out.files.push(it::strip(p)?);
+        out.files.push(it::strip(p).map_err(|e| format!("{}: {e}", p.display()))?);
     }
     Ok(())
 }
