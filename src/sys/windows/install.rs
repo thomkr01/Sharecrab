@@ -735,15 +735,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     let _ = std::fs::remove_dir(&p.dir);
     done.push(format!("Program removed from {}", p.dir.display()));
     let cache = crate::updates::folder();
-    if let Ok(files) = std::fs::read_dir(&cache) {
-        for file in files.flatten() {
-            let name = file.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("Sharecrab-Setup-") && (name.ends_with(".exe") || name.ends_with(".exe.sha256")) {
-                let _ = std::fs::remove_file(file.path());
-            }
-        }
-    }
+    crate::updates::remove_downloads(&cache);
     let _ = std::fs::remove_dir(&cache);
     sharecrab_swap::clean_unpacked(&std::env::temp_dir(), None);
     // (Always: it can be read again, and nobody would remove the text of a picture that's deleted later.)

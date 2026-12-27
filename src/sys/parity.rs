@@ -76,7 +76,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
     ("titlebar.rs", 6, "the bar has the measures and the look of the system's own"),
     ("units.rs", 7, "Windows always records H.264 and H.265, and Linux only in a build that has them"),
-    ("updates.rs", 3, "how an update is started, with little of the processor"),
+    ("updates.rs", 4, "how an update is started, with little of the processor; the downloads that Windows' uninstaller removes"),
     ("viewer.rs", 1, "where a window goes back to, which only its place on Windows asks"),
     ("viewer/files.rs", 2, "iPhone photos, which cost a licence on Linux"),
     ("viewer/look.rs", 1, "pictures that stay on the graphics card"),

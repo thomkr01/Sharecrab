@@ -694,8 +694,7 @@ fn setup_file(version: &str) -> String {
 /// "Sharecrab-Setup-0.1-beta2.exe" → "0.1-beta2".
 fn version_of(name: &str) -> Option<String> {
     let (start, end) = crate::install::SETUP;
-    let v = name.strip_prefix(start)?.strip_suffix(end)?;
-    (!v.is_empty()).then(|| v.to_string())
+    name.strip_prefix(start)?.strip_suffix(end).filter(|v| !v.is_empty()).map(Into::into)
 }
 
 /// What has arrived of a setup, until it is whole. It bears the fingerprint that the whole file must have, so a
@@ -709,14 +708,20 @@ fn part_of(name: &str) -> Option<String> {
     version_of(name.strip_suffix(".part")?.rsplit_once('.')?.0)
 }
 
-/// Delete all other parts than these.
-fn drop_parts(dir: &Path, keep: impl Fn(&str) -> bool) {
+/// Delete the files with such names.
+fn drop_files(dir: &Path, goes: impl Fn(&str) -> bool) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if part_of(&name).is_some() && !keep(&name) {
+        if goes(&name) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// Every downloaded setup goes, with its fingerprint and what has arrived of one.
+#[cfg(any(windows, test))]
+pub fn remove_downloads(dir: &Path) {
+    drop_files(dir, |name| part_of(name).or_else(|| version_of(name.strip_suffix(".sha256").unwrap_or(name))).is_some());
 }
 
 /// The downloaded update waiting to be installed, if there is one: intact (checked again against
@@ -762,7 +767,7 @@ fn drop_others(dir: &Path, version: Option<&str>) {
     if STARTED.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    drop_parts(dir, |part| part_of(part).as_deref() == version);
+    drop_files(dir, |file| part_of(file).is_some_and(|v| Some(v.as_str()) != version));
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let setup = name.strip_suffix(".sha256").unwrap_or(&name);
@@ -1018,7 +1023,7 @@ fn download_through(agent: &ureq::Agent, r: &Release, dir: &Path) -> Result<Path
     let want = expected_sha256(&get_text(agent, sum_url)?).ok_or("the release's .sha256 file can't be read")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let name = part_file(&r.version, &want);
-    drop_parts(dir, |part| part == name);
+    drop_files(dir, |file| part_of(file).is_some() && file != name);
     let part = dir.join(name);
     let _shown = Downloading::start(&r.version, 0);
     loop {
@@ -1193,6 +1198,19 @@ mod tests {
     /// Gives up after so long a silence.
     fn waiting(silence: Duration) -> ureq::Agent {
         ureq::Agent::config_builder().timeout_recv_response(Some(silence)).timeout_per_read(Some(silence)).build().new_agent()
+    }
+
+    /// Taking Sharecrab off leaves no download behind, also none that broke off, and touches nothing else.
+    #[test]
+    fn no_download_stays() {
+        let d = new_folder();
+        for name in [setup_file("9.0"), format!("{}.sha256", setup_file("9.0")), part_file("9.1", &"a".repeat(64)), "mine.exe".into()] {
+            std::fs::write(d.join(name), "x").unwrap();
+        }
+        remove_downloads(&d);
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(left, ["mine.exe"]);
     }
 
     fn new_folder() -> PathBuf {
