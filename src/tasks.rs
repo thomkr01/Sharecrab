@@ -1024,7 +1024,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         let saved_png = (ext == "png").then_some(&bytes[..]);
         faults::attempt(Code::CopyPicture, || copy_image_with(&img, saved_png));
     }
-    tell_codes();
+    // (What they say is copied last, after the file or its path.)
     let path = if st.save && st.save_dialog {
         // After-capture step "Save image to file with dialog".
         let suggested = new_path(&s, &info, window_capture, ext);
@@ -1037,6 +1037,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
             Some(p) => p,
             None => {
                 shared.send(Event::Status("Not saved (Save as was cancelled).".into()));
+                tell_codes();
                 return true;
             }
         }
@@ -1054,6 +1055,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
             path
         }
         Err(e) => {
+            tell_codes();
             // Nowhere to put it: the window keeps it, with the steps that are left.
             let steps = Steps { beautify: false, effects: false, annotate: false, copy_image: false, pin: false, save_dialog: false, analyze: false, qr: false, ocr: false, ..st };
             let kept = (img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps), held: None });
@@ -1094,6 +1096,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     if st.copy_file {
         copy(|file| copy_file(Path::new(file)), &item.path);
     }
+    tell_codes();
     if st.show_in_folder {
         show_in_folder(&path);
     }
