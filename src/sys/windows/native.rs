@@ -1294,6 +1294,12 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
     if down && k.VKey == VK_ESCAPE && actions::delay_runs() && !IN_TRAY_MENU.load(Ordering::SeqCst) {
         actions::call_off_delay();
     }
+    let at = GetMessageTime() as u32;
+    if down && !made_up(k.MakeCode as u32, k.Flags & 2 != 0) {
+        // (Read long after it, the keys can be others than at the press.)
+        let held = || if windows_sys::Win32::System::SystemInformation::GetTickCount().wrapping_sub(at) < 100 { held_now() } else { u8::MAX };
+        forget_old(k.VKey as u32, at, held);
+    }
     if let Some(row) = combo_press(k.VKey as u32, k.MakeCode as u32, k.Flags & 2 != 0, down) {
         // (With the time of the press: this can be read long after it.)
         PostMessageW(hwnd, WM_KEY_COMBO, row, GetMessageTime() as LPARAM);
@@ -1302,6 +1308,31 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
 
 /// Modifier keys held now, as Windows reported them.
 static HELD_MODS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// When Windows last reported that one of them, or another key, went down or is held, in ms.
+static MODS_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static KEY_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Before a press at `at` (ms): a key that was let go where Sharecrab isn't told (the lock screen, Ctrl+Alt+Del, a window
+/// of an administrator) isn't held any more. `held`: the modifiers that are held now, only asked when they went down some
+/// time ago. (One that was let go just now can have been held at the press.)
+fn forget_old(vk: u32, at: u32, held: impl FnOnce() -> u8) {
+    if modifier_bit(vk) != 0 {
+        return MODS_AT.store(at, Ordering::SeqCst);
+    }
+    // (A held key is reported again and again.)
+    if at.wrapping_sub(KEY_AT.swap(at, Ordering::SeqCst)) > 2500 {
+        HELD_KEY.store(0, Ordering::SeqCst);
+    }
+    if at.wrapping_sub(MODS_AT.load(Ordering::SeqCst)) > 2000 {
+        HELD_MODS.fetch_and(held(), Ordering::SeqCst);
+    }
+}
+
+/// The modifiers that Windows says are held at this moment.
+unsafe fn held_now() -> u8 {
+    [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().filter(|vk| GetAsyncKeyState(*vk as i32) < 0).fold(0, |all, vk| all | modifier_bit(vk as u32))
+}
+
 /// The key last pressed and still held (so a held key repeating isn't a new press).
 static HELD_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -1339,11 +1370,15 @@ fn modifier_bit(vk: u32) -> u8 {
     }
 }
 
+/// Print Screen comes with a made-up Shift (scan code 2A or 36, marked extended) on many keyboards: it isn't a Shift press.
+fn made_up(scan: u32, extended: bool) -> bool {
+    extended && (scan == 0x2A || scan == 0x36)
+}
+
 /// One key going down or up: Sharecrab's hotkey when it is one. Returns the row to run.
 fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> {
-    // Print Screen comes with a made-up Shift (scan code 2A or 36, marked extended) on many
-    // keyboards: it isn't a Shift press. Keys Windows can't name (255) aren't hotkeys.
-    if (extended && (scan == 0x2A || scan == 0x36)) || vk == 0xFF {
+    // (Keys Windows can't name are 255.)
+    if made_up(scan, extended) || vk == 0xFF {
         return None;
     }
     let bit = modifier_bit(vk);
@@ -3233,6 +3268,20 @@ mod hotkey_watch_tests {
         combo_press(VK_RCONTROL as u32, 0x1D, true, true);
         combo_press(VK_RSHIFT as u32, 0x36, false, true);
         assert_eq!(combo_press('G' as u32, 0x22, false, true), Some(3));
+        // Ctrl and Shift are let go on another desktop: G alone isn't a hotkey then, and Print Screen is plain.
+        combo_press('G' as u32, 0x22, false, false);
+        forget_old(VK_CONTROL as u32, 1000, || 0);
+        forget_old('G' as u32, 3000, || panic!("not asked so soon"));
+        forget_old('G' as u32, 3001, || M_CTRL);
+        assert_eq!(combo_press('G' as u32, 0x22, false, true), None);
+        forget_old(snap, 4000, || 0);
+        assert_eq!(combo_press(snap, 0x37, true, true), Some(1));
+        // Held it is reported again soon. Let go there, the next press is a new one.
+        forget_old(snap, 6500, || 0);
+        assert_eq!(combo_press(snap, 0x37, true, true), None);
+        forget_old(snap, 9001, || 0);
+        assert_eq!(combo_press(snap, 0x37, true, true), Some(1));
+        combo_press(snap, 0x37, true, false);
         // Windows' own hotkey too, a moment later: once.
         assert_eq!(pressed_at(WM_HOTKEY, 0x2C_0002, 500), 500, "the keys aren't a time");
         assert_eq!((pressed_at(WM_KEY_COMBO, 480, 500), pressed_at(WM_KEY_COMBO, 0, 500)), (480, 500));
