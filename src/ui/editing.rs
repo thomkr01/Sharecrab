@@ -379,6 +379,10 @@ impl App {
         }
         let saved = self.save_new_picture(img, as_it_is("Edited"))?;
         ed.update(cx, |ed, _| ed.mark_saved(saved.0.id));
+        // (Its bytes are there only for a PNG.)
+        if saved.2.is_some() && self.shared.settings().shrink_png {
+            crate::squeeze::later(&self.shared, saved.0.id, Path::new(&saved.0.path));
+        }
         Ok(saved)
     }
 
