@@ -177,7 +177,8 @@ impl View {
 fn step(seconds_per_point: f64) -> (f64, u32) {
     const STEPS: [(f64, u32); 15] = [(0.1, 2), (0.2, 4), (0.5, 5), (1., 10), (2., 4), (5., 5), (10., 10), (15., 3), (30., 6), (60., 6), (120., 4), (300., 5), (600., 10), (1800., 6), (3600., 6)];
     let least = seconds_per_point * APART as f64;
-    STEPS.into_iter().find(|s| s.0 >= least).unwrap_or((7200., 4))
+    // (However long a damaged file says that it is.)
+    STEPS.into_iter().find(|s| s.0 >= least).unwrap_or(((least / 7200.).ceil().max(1.) * 7200., 4))
 }
 
 /// "1:24", or "1:02:03" from an hour on: how every time in a video is written.
@@ -242,6 +243,14 @@ pub fn handle(x: f32, top: f32, bottom: f32, start: bool) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ruler_has_few_marks_at_any_length() {
+        for length in [1., 60., 1e4, 1e6, 9.2e11] {
+            let (every, marks) = step(length / 800.);
+            assert!(length / every * marks as f64 <= 800., "{length}");
+        }
+    }
 
     #[test]
     fn zoom_keeps_the_place_and_scroll_stays_inside() {
