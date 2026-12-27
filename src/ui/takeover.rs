@@ -48,18 +48,19 @@ pub(super) fn snipping_uses_print_screen() -> bool {
     !crate::autostart::print_screen_is_free()
 }
 
+/// (The window's thread asks this, so no other program is started for it.)
 #[cfg(windows)]
 pub(super) fn sharex_running() -> bool {
-    hidden_output("tasklist", &["/FI", "IMAGENAME eq ShareX.exe", "/NH"]).to_ascii_lowercase().contains("sharex.exe")
+    !crate::compare::sharex_running().is_empty()
 }
 
 #[cfg(not(windows))]
-pub(super) fn snipping_uses_print_screen() -> bool {
+pub(super) fn sharex_running() -> bool {
     false
 }
 
 #[cfg(not(windows))]
-pub(super) fn sharex_running() -> bool {
+pub(super) fn snipping_uses_print_screen() -> bool {
     false
 }
 
