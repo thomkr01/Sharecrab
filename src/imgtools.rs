@@ -587,8 +587,7 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
     // (Each size takes a look at the whole picture.)
     let pics = crate::cores::each(crate::cores::usable(4), sizes, |s| {
         // Fit inside a transparent square.
-        let k = (*s as f32 / img.width() as f32).min(*s as f32 / img.height() as f32);
-        let small = crate::shrink::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), FilterType::Lanczos3);
+        let small = crate::shrink::within(img, *s, FilterType::Lanczos3);
         let mut sq = RgbaImage::new(*s, *s);
         crate::shrink::put(&mut sq, &small, ((s - small.width()) / 2, (s - small.height()) / 2));
         let mut b = std::io::Cursor::new(Vec::new());
@@ -961,6 +960,11 @@ mod tests {
     }
 
     /// In parts on all cores it's the very picture that the library makes at once.
+    #[test]
+    fn an_icon_fills_its_square() {
+        let ico = icon(&RgbaImage::from_pixel(97, 97, Rgba([9, 9, 9, 255])), &[16]).unwrap();
+        assert!(image::load_from_memory(&ico).unwrap().into_rgba8().pixels().all(|p| p[3] == 255));
+    }
     #[test]
     fn sharpens_as_the_library_does() {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
