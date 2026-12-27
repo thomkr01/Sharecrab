@@ -20,6 +20,19 @@ pub struct Kept {
     pub why: String,
 }
 
+impl Kept {
+    /// The files that couldn't be deleted, each with its cause. Fine when there are none.
+    pub fn those(stay: &[(&std::path::Path, std::io::Error)]) -> Result<(), Kept> {
+        let Some((first, why)) = stay.first() else { return Ok(()) };
+        let which = match stay.len() {
+            1 => first.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            n => format!("{n} files"),
+        };
+        let says = if stay.iter().all(|(_, e)| files::used(e)) { format!("Another program uses {which}.") } else { format!("Couldn't delete {which}: {why}") };
+        Err(Kept { says, why: why.to_string() })
+    }
+}
+
 /// A moment on the person's clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stamp {

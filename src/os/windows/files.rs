@@ -238,13 +238,7 @@ fn all_that_can(paths: &[&Path], mut job: impl FnMut(&[&Path]) -> Result<(), i32
         }
     };
     stay.append(&mut failed);
-    let Some((first, why)) = stay.first() else { return Ok(()) };
-    let which = match stay.len() {
-        1 => first.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        n => format!("{n} files"),
-    };
-    let says = if stay.iter().all(|(_, e)| used(e)) { format!("Another program uses {which}.") } else { format!("Couldn't delete {which}: {why}") };
-    Err(Kept { says, why: why.to_string() })
+    Kept::those(&stay)
 }
 
 /// What a number of Windows' own delete says: it has some that mean something else everywhere else.

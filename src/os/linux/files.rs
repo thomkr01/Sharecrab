@@ -349,7 +349,7 @@ pub fn recycle(paths: &[&Path], _owner: isize) -> Result<(), Kept> {
     for path in paths {
         if let Err(e) = sharecrab_linux::trash::put(path) {
             super::log(&format!("A file didn't go to {BIN}: {e:#}"));
-            left.push(path);
+            left.push(*path);
             why = format!("{e:#}");
         }
     }
@@ -369,16 +369,14 @@ pub fn recycle(paths: &[&Path], _owner: isize) -> Result<(), Kept> {
     if sure == rfd::MessageDialogResult::Cancel {
         return Err(Kept { says: format!("{name} can't go to {BIN}, and this desktop couldn't ask whether to delete {it} for good."), why });
     }
-    let mut kept = Ok(());
-    if sure == rfd::MessageDialogResult::Yes {
-        for path in left {
-            // (The others are deleted all the same.)
-            if let Err(e) = std::fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
-                kept = Err(Kept { says: e.to_string(), why: e.to_string() });
-            }
-        }
-    }
-    kept
+    if sure == rfd::MessageDialogResult::Yes { delete_all(&left) } else { Ok(()) }
+}
+
+/// For good. One that can't go doesn't stop the others.
+fn delete_all(paths: &[&Path]) -> Result<(), Kept> {
+    let failed = |path: &&Path| std::fs::remove_file(path).err().filter(|e| e.kind() != io::ErrorKind::NotFound);
+    let stay: Vec<_> = paths.iter().filter_map(|path| Some((*path, failed(path)?))).collect();
+    Kept::those(&stay)
 }
 
 /// Open for writing, once no other that opens it so has it open. (Any program can write in it here:
@@ -414,6 +412,20 @@ mod tests {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// (A folder can't be deleted as a file.)
+    #[test]
+    fn files_that_stay_are_named_or_counted() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-stays-{:x}", crate::naming::random_u64()));
+        let [a, b, c] = ["a", "b", "c"].map(|n| dir.join(n));
+        [&a, &b].iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+        std::fs::write(&c, "c").unwrap();
+        let says = |paths: &[&Path]| delete_all(paths).err().map(|kept| kept.says).unwrap_or_default();
+        assert!(says(&[&a, &c]).starts_with("Couldn't delete a: ") && !c.exists());
+        assert!(says(&[&a, &b, &c]).starts_with("Couldn't delete 2 files: "));
+        assert_eq!(says(&[&c]), "");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
