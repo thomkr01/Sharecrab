@@ -207,8 +207,16 @@ pub fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Something that another program has for a moment, such as a file that a virus scanner reads.
+    pub fn let_go_later<T: Send + 'static>(held: T) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            drop(held)
+        })
+    }
 
     /// A slow drive holds up only the file that goes there.
     #[cfg(target_os = "linux")]

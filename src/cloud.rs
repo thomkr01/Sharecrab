@@ -729,10 +729,7 @@ pub mod tests {
             let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = first.local_addr().unwrap().port();
             assert!(port_once_free(port, ms(150)).is_err(), "it is taken for good");
-            std::thread::spawn(move || {
-                std::thread::sleep(ms(250));
-                drop(first);
-            });
+            crate::savefile::tests::let_go_later(first);
             port_once_free(port, ms(5000)).is_ok()
         };
         assert!((0..3).any(|_| gets()));

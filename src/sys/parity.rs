@@ -49,7 +49,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
     ("playback.rs", 5, "pictures that stay on the graphics card"),
     ("rec_native.rs", 49, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
-    ("record.rs", 7, "light of HDR screens, and what is known about a window and a game"),
+    ("record.rs", 8, "light of HDR screens, what is known about a window and a game, and a file that another program has open"),
     ("replay.rs", 6, "light of HDR screens, and how each encoder keeps its parts"),
     ("replay/films.rs", 1, "on Linux, the thread that looks after the films ends only when none is left"),
     ("settings.rs", 2, "which keys GNOME leaves free"),

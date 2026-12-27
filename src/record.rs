@@ -277,11 +277,14 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle
         // (Named here, or it would go before this thread begins.)
         let _note = rec.note;
         rec.native.discard();
-        let _ = std::fs::remove_file(&rec.begun);
-        for f in rec.sounds {
-            let _ = std::fs::remove_file(f);
-        }
-        shared.send(Event::Status("Recording thrown away.".into()));
+        // (A virus scanner or a sync program can have a new file for a moment.)
+        let gone = |f: &PathBuf| crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::remove_file(f));
+        let mut left = [&rec.begun].into_iter().chain(&rec.sounds).filter_map(|f| {
+            let why = gone(f).err().filter(|e| e.kind() != std::io::ErrorKind::NotFound)?;
+            Some(format!("Couldn't delete {}: {why}", f.display()))
+        });
+        let left: Vec<String> = left.by_ref().collect();
+        shared.send(if left.is_empty() { Event::Status("Recording thrown away.".into()) } else { Event::Failed(left.join("\n")) });
     })
 }
 
@@ -654,4 +657,20 @@ fn an_exact_copy_outlives_its_video() {
     assert_eq!(ends(|| Ok(0)), (true, true));
     assert_eq!(ends(|| Err("Another file has its name by now".into())), (false, false));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A virus scanner that has the new file for a moment doesn't keep it from being thrown away.
+#[cfg(windows)]
+#[test]
+fn a_recording_that_another_program_reads_is_thrown_away_too() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let target = std::env::temp_dir().join(format!("sharecrab-read-{:x}.mp4", naming::random_u64()));
+    std::fs::write(&target, b"a video").unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    let other = std::fs::OpenOptions::new().read(true).share_mode(0).open(&target).unwrap();
+    let reads = crate::savefile::tests::let_go_later(other);
+    abort(shared, broken(&target, Vec::new(), None)).join().unwrap();
+    reads.join().unwrap();
+    assert!(!target.exists());
 }
