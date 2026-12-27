@@ -1536,10 +1536,13 @@ impl Room {
         div().absolute().inset_0().child(canvas(look, |_, _, _, _| {}).size_full())
     }
 
-    /// A picture's size here when it's too large for it.
+    /// A picture's size here when it's too large for it, or for the graphics card.
     pub fn smaller(&self, (w, h): (u32, u32)) -> Option<(u32, u32)> {
-        let (rw, rh) = self.get();
-        if rw == 0 || rh == 0 || (w <= rw && h <= rh) {
+        let (rw, rh) = match self.get() {
+            (0, _) | (_, 0) => (MOST_DRAWN, MOST_DRAWN),
+            (w, h) => (w.min(MOST_DRAWN), h.min(MOST_DRAWN)),
+        };
+        if w <= rw && h <= rh {
             return None;
         }
         let k = (rw as f64 / w as f64).min(rh as f64 / h as f64);
@@ -1549,7 +1552,8 @@ impl Room {
 }
 
 /// A picture (or animation) with a copy at exactly the size it's shown at, when that's smaller. The
-/// graphics card looks at four pixels for each one it draws, so a picture made much smaller by it is rough.
+/// graphics card looks at four pixels for each one it draws, so a picture made much smaller by it is rough. One that
+/// is too large for the graphics card always has such a copy.
 #[derive(Clone)]
 pub struct Fitted {
     pub full: Arc<RenderImage>,
@@ -4091,7 +4095,9 @@ mod tests {
         let (_stop, reading) = crate::picturefiles::reading();
         let read = reading.picture(&file, false);
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(pixels_of(&read.unwrap(), 0), (3, MOST_DRAWN));
+        // (Its own pixels are there for a nearer look.)
+        let shown = Fitted::new(read.unwrap(), &Room::default());
+        assert_eq!((shown.size(), pixels_of(shown.drawn(), 0)), ((4, 20_000), (3, MOST_DRAWN)));
     }
 
     /// A drag and the time until it's read again need the smallest copy.

@@ -190,13 +190,15 @@ fn first(path: &Path, want: Want) -> Result<Frame, String> {
     Ok(frames.swap_remove(0))
 }
 
-/// As the window draws them: blue, green, red, and no larger than the graphics card can.
+/// As the window draws them: blue, green, red. An animation is no larger than the graphics card can draw; a still
+/// picture keeps its size, for a nearer look (`Fitted` makes the copy that is drawn).
 fn frames_to_draw(path: &Path, limit: u64) -> Result<Vec<Frame>, String> {
     const MOST: u32 = crate::icons::MOST_DRAWN;
     let mut data = decode(path, usize::MAX, limit)?;
+    let moves = data.len() > 1;
     for frame in &mut data {
         let (w, h) = frame.buffer().dimensions();
-        if w.max(h) > MOST {
+        if moves && w.max(h) > MOST {
             let to = |side: u32| (side as u64 * MOST as u64 / w.max(h) as u64).max(1) as u32;
             let small = crate::shrink::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
             *frame = Frame::from_parts(small, 0, 0, frame.delay());
