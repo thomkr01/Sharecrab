@@ -98,8 +98,14 @@ impl Drop for Meanwhile {
             unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
             1
         }
-        if let Some(thread) = self.thread.filter(|_| !self.shows.is_finished()) {
+        let Some(thread) = self.thread else { return };
+        // (It can still be on its way to the screen.)
+        for _ in 0..100 {
+            if self.shows.is_finished() {
+                break;
+            }
             unsafe { EnumThreadWindows(thread, Some(close), 0) };
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }
