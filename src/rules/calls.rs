@@ -274,7 +274,7 @@ const RULES: &[Rule] = &[
             ("viewer/alarm.rs", 2, "a thread of its own"),
             ("viewer/editing.rs", 1, "the file that is shown, after a save that failed"),
             ("viewer/files.rs", 3, "the file that is shown, and its folder at a step to the next one"),
-            ("viewer/video.rs", 2, "the video's own threads"),
+            ("viewer/video.rs", 3, "the video's own threads"),
         ],
         wrong: &[
             "fn a(p: &Path) { if p.exists() {} }",
