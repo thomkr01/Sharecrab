@@ -74,6 +74,11 @@ impl Job {
         if self.files.len() < 2 || cores::usable(2) == 1 { 1 } else { cores::pictures(4, self.files.iter().map(size).max().unwrap_or(0)) }
     }
 
+    /// All the pictures, for a tool that needs them at the same time.
+    fn open_all(&self) -> Result<Vec<RgbaImage>, String> {
+        cores::each(self.at_once(|size| size), &self.files, |p| open(p)).into_iter().collect()
+    }
+
     /// A picture beside `file`.
     fn save(&self, out: &mut Outcome, img: &RgbaImage, file: &Path, what: &str, ext: &str) -> Result<(), String> {
         Made::new(img, file, ext.into()).save(out, what)
@@ -141,7 +146,7 @@ pub(super) fn convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let list = job.files.iter().map(|p| open(p)).collect::<Result<Vec<_>, _>>()?;
+    let list = job.open_all()?;
     let img = it::combine(&list, job.with.vertical, job.with.gap).ok_or("the result would be too big")?;
     job.save(out, &img, job.first()?, "combined", "png")
 }
@@ -172,11 +177,12 @@ pub(super) fn beautify(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let [a, b] = &job.files[..] else {
+    let [a, _] = &job.files[..] else {
         out.error = Some("Choose exactly two pictures.".into());
         return Ok(());
     };
-    let (same, diff) = it::compare(&open(a)?, &open(b)?)?;
+    let both = job.open_all()?;
+    let (same, diff) = it::compare(&both[0], &both[1])?;
     out.text = format!("{:.3} % of the pixels are identical", same * 100.0);
     if same < 1.0 {
         job.save(out, &diff, a, "differences", "png")?;
