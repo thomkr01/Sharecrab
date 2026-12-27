@@ -273,9 +273,14 @@ pub const MIRRORED: u8 = 4;
 
 /// A picture of 4-byte pixels, `w` wide, after 0 to 3 quarter turns to the right (and `MIRRORED`).
 pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
+    if turn == 0 { px } else { turned_from(&px, w, turn) }
+}
+
+/// The same from a picture that stays.
+pub fn turned_from(px: &[u8], w: usize, turn: u8) -> Vec<u8> {
     let h = px.len() / 4 / w.max(1);
-    if px.is_empty() || turn == 0 {
-        return px;
+    if px.is_empty() {
+        return Vec::new();
     }
     // Where a pixel comes from.
     let (right, bottom) = (w as isize - 1, h as isize - 1);

@@ -304,12 +304,12 @@ pub fn read_screen(target: Rect, part: Rect, needed: bool) -> Option<Vec<u8>> {
         if !turned {
             return Some(out);
         }
-        let img = RgbaImage::from_raw(w, h, out)?;
-        let img = match desc.Rotation {
-            DXGI_MODE_ROTATION_ROTATE90 => image::imageops::rotate90(&img),
-            DXGI_MODE_ROTATION_ROTATE180 => image::imageops::rotate180(&img),
-            _ => image::imageops::rotate270(&img),
+        let turns = match desc.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => 1,
+            DXGI_MODE_ROTATION_ROTATE180 => 2,
+            _ => 3,
         };
+        let img = crate::imgtools::turned(&RgbaImage::from_raw(w, h, out)?, turns);
         if (img.width() as i32, img.height() as i32) != (target.w, target.h) {
             return None;
         }

@@ -3658,13 +3658,8 @@ pub(crate) mod photo_edit {
                 imageops::flip_horizontal_in_place(&mut pixels);
             }
             match self.turns {
-                1 => imageops::rotate90(&pixels),
-                2 => {
-                    imageops::rotate180_in_place(&mut pixels);
-                    pixels
-                }
-                3 => imageops::rotate270(&pixels),
-                _ => pixels,
+                0 => pixels,
+                turns => crate::imgtools::turned(&pixels, turns),
             }
         }
     }

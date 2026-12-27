@@ -418,7 +418,7 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
             if e == Effect::FlipH { imageops::flip_horizontal_in_place(&mut out) } else { imageops::flip_vertical_in_place(&mut out) }
             out
         }
-        Effect::Rotate => imageops::rotate90(img),
+        Effect::Rotate => turned(img, 1),
     }
 }
 
@@ -429,6 +429,12 @@ fn each_pixel(img: &RgbaImage, made: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> Rgba
         let from = &img.as_raw()[first * 4..][..to.len()];
         to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0).for_each(|(to, p)| *to = made(*p));
     });
+/// The picture after so many quarter turns to the right.
+pub fn turned(img: &RgbaImage, turns: u8) -> RgbaImage {
+    let (w, h) = if turns % 2 == 0 { img.dimensions() } else { (img.height(), img.width()) };
+    RgbaImage::from_raw(w, h, crate::gpu::turned_from(img, img.width() as usize, turns)).unwrap_or_default()
+}
+
     out
 }
 
