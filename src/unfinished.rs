@@ -183,7 +183,7 @@ pub fn finish_all(saved: impl Fn(About, SystemTime)) {
         };
         // (No try: a drive that is full now can have room at the next start.)
         if let Err(why) = has_room(&about) {
-            crate::applog::line(&format!("A recording that broke off waits for the next start: {why}"));
+            faults::say(format!("A recording that broke off can't be finished yet. {why} Make room, then start Sharecrab again."));
             note.stays();
             continue;
         }
@@ -602,13 +602,19 @@ mod tests {
     }
 
     /// Its GIF is in its place, and only the exact copy broke off: nothing needs room, and the pictures go.
-    /// One that does need it waits.
+    /// One that does need it waits, and the person is told.
     #[test]
     fn only_what_needs_room_waits_for_it() {
         const NAME: &str = "unfinished::tests::only_what_needs_room_waits_for_it";
         if crate::oldfiles::in_a_folder_of_its_own(NAME).is_none() {
             return;
         }
+        static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        faults::tell_through(|told| {
+            if let faults::Told::Says(says) = told {
+                SAID.lock().unwrap().push(says);
+            }
+        });
         for done in [true, false] {
             let dir = own_folder("room");
             let (film, kept) = (dir.join("film.gif"), dir.join("pictures.tmp"));
@@ -621,6 +627,8 @@ mod tests {
             std::mem::ManuallyDrop::new(runs).file = None;
             finish_all(|_, _| {});
             assert_eq!((kept.exists(), note.exists()), (!done, !done));
+            let said = std::mem::take(&mut *SAID.lock().unwrap());
+            assert!(if done { said.is_empty() } else { said.len() == 1 && said[0].contains("no room") }, "{said:?}");
             let _ = std::fs::remove_file(&note);
             std::fs::remove_dir_all(&dir).unwrap();
         }
