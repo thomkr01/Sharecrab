@@ -3,6 +3,7 @@
 use super::choices::{Choices, SMALL_WIDTH};
 use super::table::{Does, Ending, Saves, Takes, Tool};
 use super::Outcome;
+use crate::cores;
 use crate::imgtools as it;
 use crate::movie::Look;
 use image::RgbaImage;
@@ -49,20 +50,33 @@ impl Job {
     }
 
     /// Run one picture through `f` for every file, saved beside it as `what`.
-    fn each(&self, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String>) -> Result<(), String> {
-        for p in &self.files {
+    fn each(&self, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String> + Sync) -> Result<(), String> {
+        self.each_on(self.at_once(|size| size), out, what, ext, f)
+    }
+
+    /// The same for so many files side by side. They are saved in their order, and none after the first error.
+    fn each_on(&self, at_once: usize, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String> + Sync) -> Result<(), String> {
+        cores::in_order(at_once, self.files.iter(), |p| {
             let img = f(open(p)?)?;
-            self.save(out, &img, p, what, &ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img)))?;
-        }
-        Ok(())
+            Ok(Made::new(&img, p, ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img))))
+        }, |made: Result<_, String>| made?.save(out, what))
+    }
+
+    /// So many of the files are opened at the same time, by the larger one of a picture and what `made` says it
+    /// becomes. (One whose size its file doesn't tell at once uses all cores by itself.)
+    fn at_once(&self, made: impl Fn((u32, u32)) -> (u32, u32)) -> usize {
+        let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+        // (By what is in it: an ending can be wrong.)
+        let size = |p: &PathBuf| {
+            let size = image::ImageReader::open(p).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_dimensions().ok());
+            size.map_or(u64::MAX, |size| pixels(size).max(pixels(made(size))))
+        };
+        if self.files.len() < 2 || cores::usable(2) == 1 { 1 } else { cores::pictures(4, self.files.iter().map(size).max().unwrap_or(0)) }
     }
 
     /// A picture beside `file`.
     fn save(&self, out: &mut Outcome, img: &RgbaImage, file: &Path, what: &str, ext: &str) -> Result<(), String> {
-        let to = it::beside(file, what, ext);
-        it::save(img, &to, 100)?;
-        out.files.push(to);
-        Ok(())
+        Made::new(img, file, ext.into()).save(out, what)
     }
 
     /// The first file, what the one made from it is called, and its ending: as the page says it.
@@ -87,8 +101,30 @@ impl Job {
     }
 }
 
+/// A picture packed as the file it is saved as.
+struct Made<'a> {
+    beside: &'a Path,
+    ext: String,
+    bytes: Result<Vec<u8>, String>,
+}
+
+impl<'a> Made<'a> {
+    fn new(img: &RgbaImage, beside: &'a Path, ext: String) -> Self {
+        Made { beside, bytes: it::file_of(img, &ext, 100), ext }
+    }
+
+    fn save(self, out: &mut Outcome, what: &str) -> Result<(), String> {
+        let bytes = self.bytes?;
+        let to = it::beside(self.beside, what, &self.ext);
+        crate::savefile::write_whole(&to, &bytes).map_err(|e| e.to_string())?;
+        out.files.push(to);
+        Ok(())
+    }
+}
+
 pub(super) fn resize(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    job.each(out, "resized", None, |i| Ok(it::resize(&i, job.with.w, job.with.h)))
+    let at_once = job.at_once(|size| it::new_size(size, job.with.w, job.with.h));
+    job.each_on(at_once, out, "resized", None, |i| Ok(it::resize(&i, job.with.w, job.with.h)))
 }
 
 pub(super) fn thumbnail(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -112,9 +148,11 @@ pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn split(job: &Job, out: &mut Outcome) -> Result<(), String> {
     for p in &job.files {
-        for (n, part) in it::split(&open(p)?, job.with.cols, job.with.rows).iter().enumerate() {
-            job.save(out, part, p, &format!("part {}", n + 1), &same_kind(p, part))?;
-        }
+        let (parts, mut n) = (it::split(&open(p)?, job.with.cols, job.with.rows), 0);
+        cores::in_order(cores::usable(4), parts.iter(), |part| Made::new(part, p, same_kind(p, part)), |made| {
+            n += 1;
+            made.save(out, &format!("part {n}"))
+        })?;
     }
     Ok(())
 }
@@ -129,7 +167,8 @@ pub(super) fn effect(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn beautify(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let [a, b] = job.with.colours;
-    job.each(out, "beautified", None, |i| Ok(it::beautify(&i, job.with.pad, job.with.radius, a, b)))
+    let edge = 2 * job.with.pad;
+    job.each_on(job.at_once(|(w, h)| (w.saturating_add(edge), h.saturating_add(edge))), out, "beautified", None, |i| Ok(it::beautify(&i, job.with.pad, job.with.radius, a, b)))
 }
 
 pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -229,7 +268,8 @@ pub(super) fn background(job: &Job, out: &mut Outcome) -> Result<(), String> {
         out.error = Some("Choose a model first (or download the small one).".into());
         return Ok(());
     }
-    job.each(out, "no background", Some("png"), |i| crate::bgremove::remove(&i, Path::new(model), *card))
+    // (The model uses all cores by itself.)
+    job.each_on(1, out, "no background", Some("png"), |i| crate::bgremove::remove(&i, Path::new(model), *card))
 }
 
 pub(super) fn video_convert(job: &Job, out: &mut Outcome) -> Result<(), String> {

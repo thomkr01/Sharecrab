@@ -170,8 +170,14 @@ pub(crate) fn read(path: &Path) -> Result<RgbaImage, String> {
 
 /// Save as the file name's kind says: png, jpg, webp, bmp, gif or ico.
 pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let bytes = match ext.as_str() {
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::savefile::write_whole(path, &file_of(img, &ext, jpeg_quality)?).map_err(|e| e.to_string())
+}
+
+/// What is in a file of this kind.
+pub fn file_of(img: &RgbaImage, ext: &str, jpeg_quality: u8) -> Result<Vec<u8>, String> {
+    let ext = ext.to_ascii_lowercase();
+    Ok(match ext.as_str() {
         "png" => {
             let mut b = Vec::new();
             crate::encode::png_bytes(img, false, &mut b)?;
@@ -185,8 +191,7 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
             img.write_to(&mut c, f).map_err(|e| e.to_string())?;
             c.into_inner()
         }
-    };
-    crate::savefile::write_whole(path, &bytes).map_err(|e| e.to_string())
+    })
 }
 
 fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
@@ -205,16 +210,21 @@ fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
     b
 }
 
-/// Width or height 0 = keep the shape.
-pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
-    let (iw, ih) = (img.width().max(1), img.height().max(1));
+/// The size that `resize` makes of this one. Width or height 0 = keep the shape.
+pub fn new_size((iw, ih): (u32, u32), w: u32, h: u32) -> (u32, u32) {
+    let (iw, ih) = (iw.max(1), ih.max(1));
     let (w, h) = match (w, h) {
         (0, 0) => (iw, ih),
         (w, 0) => (w, (ih as u64 * w as u64 / iw as u64).max(1) as u32),
         (0, h) => ((iw as u64 * h as u64 / ih as u64).max(1) as u32, h),
         x => x,
     };
-    crate::shrink::resize(img, w.min(20_000), h.min(20_000), FilterType::Lanczos3)
+    (w.min(20_000), h.min(20_000))
+}
+
+pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let (w, h) = new_size(img.dimensions(), w, h);
+    crate::shrink::resize(img, w, h, FilterType::Lanczos3)
 }
 
 /// Pictures one after the other, with a gap.

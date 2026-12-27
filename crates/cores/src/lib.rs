@@ -1,6 +1,7 @@
 //! Work spread over the cores of the processor: on the rows of a picture, or on a list.
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 /// The least for one more thread, in numbers of the result: starting it takes time too.
 const LEAST: usize = 1 << 16;
@@ -88,6 +89,72 @@ pub fn each<T: Sync, A: Send>(at_once: usize, all: &[T], work: impl Fn(&T) -> A 
     jobs(at_once, all.len(), || (), |_, n| work(&all[n]))
 }
 
+/// How many pictures of so many pixels are worked on at once, up to `most`: together they take no more memory than
+/// four in 4K.
+pub fn pictures(most: usize, pixels: u64) -> usize {
+    usable(most).min((36_000_000 / pixels.max(1)) as usize).max(1)
+}
+
+/// The same work for each that `from` gives, `at_once` side by side, and `then` gets what was made in the order of
+/// `from`. A thread whose turn hasn't come waits with what it made, so no more than `at_once` are in memory. The first
+/// error of `then` ends it: it gets no more, and `from` isn't asked again.
+pub fn in_order<A, B: Send, E: Send>(at_once: usize, from: impl Iterator<Item = A> + Send, work: impl Fn(A) -> B + Sync, mut then: impl FnMut(B) -> Result<(), E> + Send) -> Result<(), E> {
+    if at_once <= 1 {
+        return from.map(work).try_for_each(then);
+    }
+    struct Turn<F, E> {
+        now: usize,
+        then: F,
+        /// `then` said so, or a thread broke.
+        over: bool,
+        error: Option<E>,
+    }
+    /// The others don't wait for a thread that broke.
+    struct Broke<'a, F, E>(&'a Mutex<Turn<F, E>>, &'a Condvar);
+    impl<F, E> Drop for Broke<'_, F, E> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                locked(self.0).over = true;
+                self.1.notify_all();
+            }
+        }
+    }
+    let from = Mutex::new(from.enumerate());
+    let (turn, changed) = (Mutex::new(Turn { now: 0, then: &mut then, over: false, error: None }), Condvar::new());
+    let some = || {
+        let _broke = Broke(&turn, &changed);
+        loop {
+            let next = {
+                let mut from = locked(&from);
+                if locked(&turn).over { None } else { from.next() }
+            };
+            let Some((n, one)) = next else { return };
+            let made = work(one);
+            let mut turn = changed.wait_while(locked(&turn), |turn| turn.now != n && !turn.over).unwrap_or_else(PoisonError::into_inner);
+            if turn.over {
+                return;
+            }
+            turn.now += 1;
+            if let Err(e) = (turn.then)(made) {
+                (turn.over, turn.error) = (true, Some(e));
+            }
+            changed.notify_all();
+        }
+    };
+    std::thread::scope(|s| {
+        let others: Vec<_> = (1..at_once).map(|_| s.spawn(some)).collect();
+        some();
+        for other in others {
+            other.join().unwrap_or_else(|broke| std::panic::resume_unwind(broke));
+        }
+    });
+    turn.into_inner().unwrap_or_else(PoisonError::into_inner).error.map_or(Ok(()), Err)
+}
+
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Red and blue change places in each pixel of four bytes, in the picture's own memory. Screens and
 /// windows have blue first, pictures red.
 pub fn swap_red_blue(pixels: &mut [u8]) {
@@ -158,6 +225,40 @@ mod tests {
             });
             assert_eq!(answers, all.iter().map(|n| n * 2).collect::<Vec<_>>());
             assert!(most.into_inner() <= at_once.max(1), "{count}, {at_once} at once");
+        }
+    }
+
+    /// What is made comes in order, never more of it is in memory than asked for, and nothing comes after an error.
+    #[test]
+    fn made_side_by_side_and_taken_in_order() {
+        for (count, at_once) in [(0, 4), (1, 4), (60, 0), (60, 1), (60, 3), (3, 8)] {
+            for wrong in [0, 1, 17, 59, 100] {
+                let (now, most, mut got) = (AtomicUsize::new(0), AtomicUsize::new(0), Vec::new());
+                let from = (0..count).inspect(|_| { most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed); });
+                let end = in_order(at_once, from, |n| {
+                    (0..n * 7 % 5 * 20_000).for_each(|n| std::hint::black_box(n).hash(&mut std::hash::DefaultHasher::new()));
+                    n
+                }, |n| {
+                    now.fetch_sub(1, Relaxed);
+                    got.push(n);
+                    if n == wrong { Err(n) } else { Ok(()) }
+                });
+                assert!(got.iter().copied().eq(0..count.min(wrong + 1)), "{got:?}");
+                assert_eq!(end, if wrong < count { Err(wrong) } else { Ok(()) });
+                assert!(most.into_inner() <= at_once.max(1), "{count}, {at_once} at once");
+            }
+        }
+    }
+
+    /// A thread that breaks breaks the whole work, and no other one waits for it for ever.
+    #[test]
+    fn broken_work_ends() {
+        for bad in [0, 5, 39] {
+            for place in 0..3 {
+                let broken = |here, n| assert!(here != place || n != bad, "broken on purpose");
+                let work = || in_order(4, (0..40).inspect(|n| broken(0, *n)), |n| { broken(1, n); n }, |n| { broken(2, n); Ok::<_, ()>(()) });
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err());
+            }
         }
     }
 

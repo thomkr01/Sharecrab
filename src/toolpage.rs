@@ -419,6 +419,42 @@ mod tests {
         assert!(!t.works());
     }
 
+    /// Files are worked on side by side, but the new ones come in the order of the chosen ones, each with a name of
+    /// its own, and a file that can't be read ends it with those before it saved.
+    #[test]
+    fn many_files_keep_their_order() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-many-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = Vec::new();
+        for n in 0..12u32 {
+            // (Two have the same name with another ending, and the first ones take longest.)
+            files.push(dir.join(format!("{}.{}", n / 2, if n % 2 == 0 { "png" } else { "bmp" })));
+            RgbaImage::from_pixel(20 + (12 - n) * 40, 30 + n, image::Rgba([n as u8 * 9, 0, 0, 255])).save(&files[n as usize]).unwrap();
+        }
+        let run = |tool, files: &[PathBuf]| {
+            let mut out = Outcome::default();
+            let with = Choices { format: "jpg", cols: 2, rows: 1, ..Default::default() };
+            let end = work::Job { tool, files: files.to_vec(), with, look: Default::default() }.run(&mut out);
+            (end, out.files)
+        };
+        let (end, made) = run(Tool::Convert, &files);
+        assert_eq!((end, made.len()), (Ok(()), 12));
+        for (n, made) in made.iter().enumerate() {
+            let what = if n % 2 == 0 { "converted" } else { "converted 2" };
+            assert_eq!(made.file_name().unwrap().to_string_lossy(), format!("{} ({what}).jpg", n / 2));
+            assert_eq!(image::image_dimensions(made).unwrap().1, 30 + n as u32);
+        }
+        let (_, parts) = run(Tool::Split, &files[..3]);
+        let names: Vec<_> = parts.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["0 (part 1).png", "0 (part 2).png", "0 (part 1).bmp", "0 (part 2).bmp", "1 (part 1).png", "1 (part 2).png"]);
+        std::fs::write(&files[5], "no picture").unwrap();
+        let (end, made) = run(Tool::Resize, &files);
+        assert!(end.unwrap_err().starts_with(&files[5].display().to_string()));
+        assert_eq!(made.len(), 5);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 12 + 12 + 6 + 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Run works on its own thread and leaves the new picture beside the original.
     #[test]
     fn runs_on_the_chosen_files() {
