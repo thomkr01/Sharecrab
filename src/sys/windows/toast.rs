@@ -191,7 +191,7 @@ unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 return 0;
             }
             let over = pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-            let alpha = TOAST.with(|t| {
+            let look = TOAST.with(|t| {
                 let mut t = t.borrow_mut();
                 let t = t.as_mut()?;
                 if over {
@@ -199,18 +199,21 @@ unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     t.shown = Instant::now();
                 }
                 let next = t.next.lock().ok().and_then(|mut next| next.take());
+                let (another, before) = (next.is_some(), t.alpha);
                 if let Some(img) = next {
                     let ((w, h), bgra) = card(&img, t.scale);
                     (t.size, t.bgra) = ((w as i32, h as i32), bgra);
                 }
                 t.alpha = (255.0 * opacity(t.shown.elapsed())) as u8;
-                Some(t.alpha)
+                Some((t.alpha, another || t.alpha != before))
             });
-            match alpha {
-                Some(0) | None => {
+            match look {
+                Some((0, _)) | None => {
                     DestroyWindow(hwnd);
                 }
-                Some(_) => paint(hwnd),
+                Some((_, true)) => paint(hwnd),
+                // (It looks as before.)
+                Some((_, false)) => {}
             }
             0
         }
