@@ -311,7 +311,7 @@ fn clip_content(mut cb: arboard::Clipboard) -> Option<ClipContent> {
     if let Ok(files) = cb.get().file_list() {
         // (File managers also give the places as text: that isn't what was copied.)
         if !files.is_empty() {
-            return Some(files.into_iter().filter(|p| p.exists()).collect()).filter(|files: &Vec<_>| !files.is_empty()).map(ClipContent::Files);
+            return Some(ClipContent::Files(files));
         }
     }
     let text = cb.get_text().ok().filter(|t| !t.trim().is_empty())?;
@@ -420,7 +420,11 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             after_capture_with(shared, rgba, NameInfo::default(), false, "Clipboard", steps);
         }
         ClipContent::Files(list) => {
-            let (folders, files): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.is_dir());
+            let (there, not): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.exists());
+            if let Some(first) = not.first() {
+                shared.send(Event::Failed(gone(first, not.len())));
+            }
+            let (folders, files): (Vec<_>, Vec<_>) = there.into_iter().partition(|p| p.is_dir());
             upload_packed(shared, folders, files.into_iter().map(added).collect());
         }
         ClipContent::Text(text) => {
@@ -432,6 +436,12 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             }
         }
     }
+}
+
+/// What is said of files that were to be uploaded and aren't there any more.
+pub fn gone(first: &Path, all: usize) -> String {
+    let more = if all > 1 { format!(" and {} more", all - 1) } else { String::new() };
+    format!("Not uploaded, as it isn't there any more: {}{more}", first.display())
 }
 
 /// The small copy saved beside a capture: `thumbnail_width` wide, the
@@ -1483,10 +1493,15 @@ mod tests {
     /// A picture file from the clipboard is a picture in the history, not just a file.
     #[test]
     fn copied_files_keep_their_kind() {
-        // (Nothing is sent: the files aren't there, and the uploader has no address.)
+        // (Nothing is sent: the uploader has no address.)
+        let dir = std::env::temp_dir().join(format!("sharecrab-copied-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ["a.png", "b.mp4", "c.txt"].map(|f| dir.join(f));
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
         let (shared, rx) = shared(Settings { service: crate::settings::Service::Custom, ..Default::default() });
-        upload_content_here(&shared, ClipContent::Files(vec!["/x/a.png".into(), "/x/b.mp4".into(), "/x/c.txt".into()]));
+        upload_content_here(&shared, ClipContent::Files(files.to_vec()));
         let kinds: Vec<Kind> = rx.try_iter().filter_map(|e| if let Event::Added(i) = e { Some(i.kind) } else { None }).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
         assert!(kinds == [Kind::Image, Kind::Video, Kind::File]);
     }
 

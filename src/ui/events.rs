@@ -410,7 +410,11 @@ impl App {
     /// Upload these together: files, and each folder as one packed file.
     pub(super) fn upload_paths(&mut self, all: &[PathBuf]) {
         let (folders, files): (Vec<PathBuf>, Vec<_>) = all.iter().cloned().partition(|p| p.is_dir());
-        let items = files.iter().filter(|p| p.is_file()).map(|p| self.outside_file(p)).collect();
+        let (files, gone): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| p.is_file());
+        if let Some(says) = gone.first().map(|first| tasks::gone(first, gone.len())) {
+            self.fail(says);
+        }
+        let items = files.iter().map(|p| self.outside_file(p)).collect();
         if folders.is_empty() {
             tasks::start_uploads(self.shared.clone(), items);
         } else {

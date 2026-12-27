@@ -234,3 +234,16 @@ fn a_setup_waits_for_an_answer() {
         let _ = std::fs::remove_file(&folder);
     });
 }
+
+/// A file that was dropped or copied and is gone by now isn't left out without a word.
+#[test]
+fn a_file_that_is_gone_is_said() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_file_that_is_gone_is_said").is_none() {
+        return;
+    }
+    in_a_window(|app, _| {
+        app.toasts.clear();
+        app.upload_paths(&["/nowhere/a.png".into(), "/nowhere/b.png".into()]);
+        assert_eq!(app.toasts.len(), 1);
+    });
+}
