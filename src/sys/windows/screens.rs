@@ -91,6 +91,8 @@ unsafe fn test_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     DestroyWindow(w);
                 }
                 VK_LEFT | VK_UP | VK_PRIOR | VK_BACK => change(&|t| t.go(false)),
+                // (They begin a hotkey, as one for a capture of this picture.)
+                VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN | VK_CAPITAL => {}
                 VK_F1 | 0x48 => change(&Test::show_help),
                 _ => change(&|t| t.go(true)),
             }
