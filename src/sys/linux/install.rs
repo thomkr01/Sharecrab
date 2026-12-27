@@ -158,8 +158,16 @@ fn remove(all: bool) -> Result<(), String> {
     if runs && !crate::native::end_running() {
         return Err("Sharecrab is still busy, with an upload for example. Close it, then try again.".into());
     }
-    system::uninstall().map_err(|e| format!("Couldn't remove Sharecrab: {e:#}"))?;
+    take_away(all, |keep| system::uninstall(keep).map_err(|e| format!("Couldn't remove Sharecrab: {e:#}")))
+}
+
+/// Nothing of the person's goes before `uninstall` has worked: it stops at a "no" to the password question.
+fn take_away(all: bool, uninstall: impl FnOnce(&[PathBuf]) -> Result<(), String>) -> Result<(), String> {
+    // (A recording that broke off is kept like any other: its pictures are among the files for a while.)
+    let keep = if all { Vec::new() } else { crate::unfinished::needed().unwrap_or_default() };
+    uninstall(&keep)?;
     if all {
+        crate::unfinished::give_up_all();
         // (The folder goes too when nothing else is in it.)
         let _ = std::fs::remove_dir(crate::settings::remove_own_files());
     }
@@ -231,6 +239,23 @@ impl Render for Leaving {
         let page = crate::titlebar::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
         window::framed(LEAVE, crate::titlebar::Bar::Other, page, window)
     }
+}
+
+/// After a "no" at the password question everything is still there, also what a next start can finish.
+#[cfg(test)]
+#[test]
+fn a_no_keeps_a_gif_that_broke_off() {
+    use crate::unfinished::{note, About, Gif};
+    if crate::oldfiles::in_a_folder_of_its_own("sys::linux::install::a_no_keeps_a_gif_that_broke_off").is_none() {
+        return;
+    }
+    let kept = crate::os::files::working_folder().join("sharecrab-gif-1.tmp");
+    std::fs::write(&kept, b"pictures").unwrap();
+    let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+    // (Its pictures are there, so the note stays.)
+    drop(note(&About { path: "film.gif".into(), gif, ..Default::default() }));
+    assert!(take_away(true, |_| Err("no".into())).is_err());
+    assert!(kept.is_file());
 }
 
 /// Closing the window during the removal would stop it half way.

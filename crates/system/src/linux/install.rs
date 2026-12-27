@@ -263,8 +263,8 @@ pub fn remove_unpacked() -> Result<()> {
 }
 
 /// Takes away what [`install`] and the program added. Settings, history and
-/// pictures stay, as on Windows. A running program ends by itself later.
-pub fn uninstall() -> Result<()> {
+/// pictures stay, as on Windows, and so do the files of `keep`. A running program ends by itself later.
+pub fn uninstall(keep: &[PathBuf]) -> Result<()> {
     let places = places()?;
     let folders = folders::list()?;
     // Before anything is removed: after a "no" at the password question the
@@ -278,7 +278,7 @@ pub fn uninstall() -> Result<()> {
     viewer::offer(&[])?;
     gnome::remove()?;
     remove_folder(&places.texts)?;
-    remove_folder(&folders.cache)?;
+    remove_folder_but(&folders.cache, keep)?;
     remove_folder(&folders.state)?;
     // What a stopped installation left beside the program.
     Swap::new(&places.program).finish()?;
@@ -292,6 +292,22 @@ fn remove_folder(folder: &Path) -> Result<()> {
     ignore_missing(fs::remove_dir_all(folder))
 }
 
+/// The files of `keep` stay in it, and nothing else.
+fn remove_folder_but(folder: &Path, keep: &[PathBuf]) -> Result<()> {
+    if !keep.iter().any(|file| file.starts_with(folder) && file.is_file()) {
+        return remove_folder(folder);
+    }
+    for entry in fs::read_dir(folder)? {
+        let (kind, path) = entry.and_then(|entry| Ok((entry.file_type()?, entry.path())))?;
+        if kind.is_dir() {
+            remove_folder_but(&path, keep)?;
+        } else if !keep.contains(&path) {
+            ignore_missing(fs::remove_file(path))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn ignore_missing(done: io::Result<()>) -> Result<()> {
     match done {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
@@ -301,7 +317,22 @@ pub fn ignore_missing(done: io::Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::packed_beside;
+    use super::{packed_beside, remove_folder_but};
+
+    #[test]
+    fn only_what_is_still_needed_stays() {
+        let cache = std::env::temp_dir().join(format!("sharecrab-cache-{}", std::process::id()));
+        let kept = cache.join("working/pictures.tmp");
+        std::fs::create_dir_all(cache.join("working/other")).unwrap();
+        for file in [&kept, &cache.join("working/other/a"), &cache.join("b")] {
+            std::fs::write(file, "x").unwrap();
+        }
+        remove_folder_but(&cache, &[kept.clone()]).unwrap();
+        let left = |folder: &std::path::Path| std::fs::read_dir(folder).unwrap().count();
+        assert_eq!((left(&cache), left(&cache.join("working")), kept.is_file()), (1, 1, true));
+        remove_folder_but(&cache, &[]).unwrap();
+        assert!(!cache.exists());
+    }
 
     #[test]
     fn a_distribution_marks_its_program() {

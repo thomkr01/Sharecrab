@@ -233,6 +233,13 @@ pub fn needed() -> Option<Vec<PathBuf>> {
     Some(needed)
 }
 
+/// The pictures of all GIFs that broke off go, before the notes about them do.
+pub fn give_up_all() {
+    for kept in needed().unwrap_or_default() {
+        let _ = std::fs::remove_file(kept);
+    }
+}
+
 /// Room to finish it.
 fn has_room(about: &About) -> Result<(), String> {
     let film = Path::new(&about.path);

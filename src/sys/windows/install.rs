@@ -749,6 +749,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
         let _ = std::fs::remove_dir(parent);
     }
     if remove_data {
+        crate::unfinished::give_up_all();
         let d = crate::settings::remove_own_files();
         done.push(format!("Settings and history removed (pictures and recordings kept in {})", d.display()));
     } else {

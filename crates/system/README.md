@@ -54,7 +54,7 @@ Linux.
 | `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
-| `install` | `program()`, `is_installed_copy()`, `is_packed()`, `install(folder)`, `prepare(folder)`, `put_in(folder)`, `settle()`, `unpack(package, sha256)`, `remove_unpacked()`, `uninstall()` |
+| `install` | `program()`, `is_installed_copy()`, `is_packed()`, `install(folder)`, `prepare(folder)`, `put_in(folder)`, `settle()`, `unpack(package, sha256)`, `remove_unpacked()`, `uninstall(keep)` |
 
 `picture()`, `listen()`, `keep()`, `kept()` and `forget_all()` can wait for the
 person, because the desktop can ask a question. Do not call them on the thread
