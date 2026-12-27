@@ -430,13 +430,19 @@ impl App {
         self.hotkey_problems = p;
     }
 
-    pub(super) fn upload_path(&mut self, p: &Path) {
-        if p.is_dir() {
-            return self.upload_folder(p.to_path_buf());
+    /// Upload these together: files, and each folder as one packed file.
+    pub(super) fn upload_paths(&mut self, all: &[PathBuf]) {
+        let (folders, files): (Vec<PathBuf>, Vec<_>) = all.iter().cloned().partition(|p| p.is_dir());
+        let items = files.iter().filter(|p| p.is_file()).map(|p| self.outside_file(p)).collect();
+        if folders.is_empty() {
+            tasks::start_uploads(self.shared.clone(), items);
+        } else {
+            self.upload_folders(folders, items);
         }
-        if !p.is_file() {
-            return;
-        }
+    }
+
+    /// A file from outside, now in the history.
+    fn outside_file(&mut self, p: &Path) -> Item {
         let item = Item {
             id: history::new_id(),
             kind: Kind::of(p),
@@ -454,7 +460,7 @@ impl App {
         };
         history::append(&item);
         self.items.insert(0, item.clone());
-        tasks::start_upload(self.shared.clone(), item);
+        item
     }
 
     // ------------------------------------------------------------- right side

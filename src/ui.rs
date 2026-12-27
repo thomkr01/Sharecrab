@@ -730,9 +730,7 @@ impl Render for App {
                         app.toast(says, true);
                     }
                 } else {
-                    for f in files.paths() {
-                        app.upload_path(f);
-                    }
+                    app.upload_paths(files.paths());
                 }
                 cx.notify();
             }))

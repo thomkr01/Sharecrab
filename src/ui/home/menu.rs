@@ -290,7 +290,7 @@ impl App {
         let last = self.items.iter().find(|i| i.exists()).cloned();
         vec![
             line(cx, "\u{E8A5}  Upload file...", |_, cx| {
-                ask(cx, || rfd::FileDialog::new().set_title("Upload files").pick_files(), |app, files, _| files.iter().for_each(|f| app.upload_path(f)));
+                ask(cx, || rfd::FileDialog::new().set_title("Upload files").pick_files(), |app, files, _| app.upload_paths(&files));
             }),
             runs(cx, "📋  Upload from clipboard\u{2026}", Action::ClipboardPreview).hint("Shows what's on the clipboard first; the hotkey can upload it straight away"),
             line(cx, "\u{E70B}  Upload text...", |app, _| app.text_upload = Some(String::new())),
@@ -305,7 +305,7 @@ impl App {
                 });
             }),
             line(cx, "📁  Upload folder...", |_, cx| {
-                ask(cx, || rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder(), |app, d, _| app.upload_folder(d));
+                ask(cx, || rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder(), |app, d, _| app.upload_paths(&[d]));
             }),
             last_line(cx, "\u{E74A}  Upload last capture", last, |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())),
             Mi::Head("Tip: drop files on this window to upload them.".into()),

@@ -18,7 +18,7 @@ use std::sync::Arc;
 mod leftovers;
 mod uploads;
 pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
-pub use uploads::{start_upload, start_upload_all, start_upload_with};
+pub use uploads::{start_upload, start_upload_with, start_uploads};
 
 pub enum Event {
     /// With the picture, when its preview is shown and it's at hand.
@@ -385,7 +385,7 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
 
 /// The same on this thread.
 pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
-    let file = |p: PathBuf| {
+    let added = |p: PathBuf| {
         let item = Item {
             id: history::new_id(),
             kind: Kind::of(&p),
@@ -402,7 +402,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             more: Default::default(),
         };
         shared.send(Event::Added(item.clone()));
-        start_upload(shared.clone(), item);
+        item
     };
     match c {
         ClipContent::Picture(rgba) => {
@@ -410,12 +410,12 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
             after_capture_with(shared, rgba, NameInfo::default(), false, "Clipboard", steps);
         }
-        ClipContent::Files(list) => list.into_iter().for_each(file),
+        ClipContent::Files(list) => start_uploads(shared.clone(), list.into_iter().map(added).collect()),
         ClipContent::Text(text) => {
             let s = shared.settings();
             let p = new_path(&s, &NameInfo::default(), false, "txt");
             match keep(p, text.as_bytes(), &other_folders(), false) {
-                Ok((p, _)) => file(p),
+                Ok((p, _)) => start_upload(shared.clone(), added(p)),
                 Err(e) => faults::report(e.code(), e.says(&s)),
             }
         }
@@ -1229,6 +1229,35 @@ mod tests {
             eprintln!(".{ext} prints with {c:?}");
             assert!(c.is_some_and(|c| !c.is_empty()), ".{ext} has no print command");
         }
+    }
+
+    /// Several files from the clipboard go up as one group: their links are copied together.
+    #[test]
+    fn copied_files_go_up_together() {
+        let _alone = crate::outgoing::tests::line_alone();
+        let dir = std::env::temp_dir().join(format!("sharecrab-copied-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = "https://x.test/a";
+        let answer = format!("HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{link}", link.len());
+        let (at, _asked) = crate::cloud::tests::answers(vec![answer; 2]);
+        let (shared, rx) = shared(Settings {
+            service: crate::settings::Service::Custom,
+            uploader: crate::settings::Uploader { request_url: at, ..Default::default() },
+            copy_url: false,
+            shorten_url: false,
+            ..Default::default()
+        });
+        let files: Vec<_> = ["a.txt", "b.txt"].map(|n| dir.join(n)).into();
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        upload_content_here(&shared, ClipContent::Files(files));
+        let mut together = Vec::new();
+        while together.len() < 2 {
+            if let Event::Uploaded { quiet, .. } = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap() {
+                together.push(quiet);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(together, [true; 2]);
     }
 
     fn shared(settings: Settings) -> (Arc<Shared>, std::sync::mpsc::Receiver<Event>) {

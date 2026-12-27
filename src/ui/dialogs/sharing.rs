@@ -75,7 +75,7 @@ impl App {
         let send = App::on(cx, |app, _, _| match crate::extras::text_file(app.text_upload.as_deref().unwrap_or_default()) {
             Ok(p) => {
                 app.text_upload = None;
-                app.upload_path(&p);
+                app.upload_paths(&[p]);
             }
             Err(e) => app.toast(e, true),
         });
@@ -113,30 +113,36 @@ impl App {
         }
     }
 
-    pub(in crate::ui) fn upload_folder(&mut self, dir: PathBuf) {
+    /// Pack each folder, then upload the packages together with `items`.
+    pub(in crate::ui) fn upload_folders(&mut self, dirs: Vec<PathBuf>, mut items: Vec<Item>) {
         let shared = self.shared.clone();
-        self.toast(format!("Packing {}…", dir.display()), false);
-        crate::working::spawn_as(Code::Pack, move || match crate::extras::zip_folder(&dir) {
-            Ok(zip) => {
-                let item = Item {
-                    id: history::new_id(),
-                    kind: Kind::File,
-                    path: zip.to_string_lossy().into_owned(),
-                    time: crate::naming::now().text(),
-                    unix: crate::naming::unix_time(),
-                    url: String::new(),
-                    uploads: Vec::new(),
-                    source: crate::extras::PACKED.into(),
-                    width: 0,
-                    height: 0,
-                    bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
-                    window: String::new(),
-                    more: Default::default(),
-                };
-                shared.send(Event::Captured(item.clone(), None));
-                tasks::start_upload(shared, item);
+        dirs.iter().for_each(|dir| self.toast(format!("Packing {}…", dir.display()), false));
+        crate::working::spawn_as(Code::Pack, move || {
+            for dir in dirs {
+                match crate::extras::zip_folder(&dir) {
+                    Ok(zip) => {
+                        let item = Item {
+                            id: history::new_id(),
+                            kind: Kind::File,
+                            path: zip.to_string_lossy().into_owned(),
+                            time: crate::naming::now().text(),
+                            unix: crate::naming::unix_time(),
+                            url: String::new(),
+                            uploads: Vec::new(),
+                            source: crate::extras::PACKED.into(),
+                            width: 0,
+                            height: 0,
+                            bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
+                            window: String::new(),
+                            more: Default::default(),
+                        };
+                        shared.send(Event::Captured(item.clone(), None));
+                        items.push(item);
+                    }
+                    Err(e) => faults::report(Code::Pack, e),
+                }
             }
-            Err(e) => faults::report(Code::Pack, e),
+            tasks::start_uploads(shared, items);
         });
     }
 

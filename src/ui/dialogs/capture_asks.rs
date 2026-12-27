@@ -197,7 +197,7 @@ impl App {
             } else if let Some(mut v) = app.before_view.pop_front() {
                 match v.items.len() {
                     1 => tasks::start_upload_with(app.shared.clone(), v.items.remove(0), v.delete),
-                    _ => tasks::start_upload_all(app.shared.clone(), v.items),
+                    _ => tasks::start_uploads(app.shared.clone(), v.items),
                 }
             }
         });

@@ -136,7 +136,7 @@ impl App {
             .justify_center()
             .child(btn("Capture region").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |app, _, _| app.run(Action::Region))))
             .child(btn("Entire screen").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
-            .child(btn("Upload a file").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_path(&f)))));
+            .child(btn("Upload a file").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_paths(&[f])))));
         // (In the middle also with the room for the scroll bar.)
         let page = div()
             .flex()

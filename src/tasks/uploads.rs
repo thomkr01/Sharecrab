@@ -147,9 +147,18 @@ impl Several {
     }
 }
 
+/// Upload all that was chosen at once.
+pub fn start_uploads(shared: Arc<Shared>, mut items: Vec<Item>) {
+    match items.len() {
+        0 => {}
+        1 => start_upload(shared, items.remove(0)),
+        _ => start_upload_all(shared, items),
+    }
+}
+
 /// Upload these, and copy all their links together. What is done with the link of a single upload (a QR code,
 /// opening or sharing it, a window) isn't done for each of many.
-pub fn start_upload_all(shared: Arc<Shared>, items: Vec<Item>) {
+fn start_upload_all(shared: Arc<Shared>, items: Vec<Item>) {
     let used: Vec<InUse> = items.iter().map(|i| InUse::start(Path::new(&i.path))).collect();
     let all = items.len();
     let several = Arc::new(Several { items, next: AtomicUsize::new(0), links: Mutex::default(), failed: AtomicUsize::new(0), why: Mutex::default(), elsewhere: Mutex::default(), way: Way::new() });
