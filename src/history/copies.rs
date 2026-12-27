@@ -52,7 +52,8 @@ pub(super) fn back_up(p: &Path, old: &str, read: &Lines) -> std::io::Result<()> 
     crate::safecopy::keep(p, text.as_bytes(), None, crate::savefile::write_synced)
 }
 
-/// What was taken out of each dated copy by the last removal, for Undo.
+/// What was taken out of each dated copy, for Undo. (Also by the removals before the last one: something else can
+/// leave the history before its Undo.)
 static TAKEN: Mutex<BTreeMap<PathBuf, HashSet<u64>>> = Mutex::new(BTreeMap::new());
 
 /// Takes what was removed out of the dated copies, and puts back in what came back. Nothing else of them changes,
@@ -73,7 +74,7 @@ fn change_dated(p: &Path, read: &Lines, before: &[PathBuf]) -> std::io::Result<(
         let comes: HashSet<u64> = read.back.intersection(of_this).copied().collect();
         match change_one(&copy, read, &comes) {
             Ok(out) => {
-                of_this.retain(|id| !comes.contains(id) && (read.removed.is_empty() || read.removed.contains(id)));
+                of_this.retain(|id| !comes.contains(id));
                 of_this.extend(out);
             }
             Err(e) => done = Err(e),
@@ -289,5 +290,23 @@ mod tests {
         tidy(&p).unwrap();
         assert!(std::fs::read(week(1)).unwrap() == text);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Something else was removed before the Undo, such as files whose deletion ended late.
+    #[test]
+    fn a_removal_between_keeps_the_undo_of_the_copies() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-between-{}", crate::naming::random_u64()));
+        let (p, week) = (dir.join("history.jsonl"), dir.join("Backup/history-2020-01-W01.jsonl"));
+        std::fs::create_dir_all(dir.join("Backup")).unwrap();
+        let all: String = (1..=4).map(line).collect();
+        std::fs::write(&p, &all).unwrap();
+        std::fs::write(&week, &all).unwrap();
+        for lines in [removal(2), removal(4), removal(2) + &line(2)] {
+            add(&p, &lines);
+            tidy(&p).unwrap();
+        }
+        let left = (ids(&p), ids(&week));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(left, (vec![1, 2, 3], vec![1, 2, 3]));
     }
 }
