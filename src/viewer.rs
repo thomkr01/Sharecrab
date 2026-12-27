@@ -146,6 +146,8 @@ pub struct Viewer {
     alarm: Option<alarm::Alarm>,
     /// "Delete this file?" is being asked.
     asking: bool,
+    /// What the title says in place of the file's name.
+    says: Option<String>,
     /// The last click was on the picture itself.
     clicked: bool,
     /// Pictures no longer shown, to be taken off the graphics card.
@@ -169,7 +171,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
         viewer.load(window, cx);
         viewer
     }
@@ -179,6 +181,7 @@ impl Viewer {
         self.end_edit();
         self.scrub = None;
         window.set_window_title(&title(&path));
+        self.says = None;
         let there = path.is_file();
         if !there || plays(&path) {
             self.no_picture(window, cx);
@@ -284,14 +287,23 @@ impl Viewer {
         }
     }
 
+    /// Said in the title until another file is shown. (Some desktops draw no title: then Sharecrab's own bar has it.)
+    fn say(&mut self, says: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_window_title(&says);
+        self.says = Some(says);
+        cx.notify();
+    }
+
     /// The shown picture at its full size, from its file.
     fn copy(&self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        let shown = path.clone();
         let job = faults::background(cx.background_executor(), Code::CopyPicture, move || still(&path).and_then(|p| crate::tasks::copy_image(&p)));
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let done = job.await.map(|done| done.map_or_else(|e| faults::noted(Code::CopyPicture, &format!("Couldn't copy: {e}")), |()| "Copied to clipboard".into()));
-            let title = done.unwrap_or_else(|| faults::says(Code::CopyPicture));
-            let _ = cx.update(|window, _| window.set_window_title(&title));
+            let says = done.unwrap_or_else(|| faults::says(Code::CopyPicture));
+            // (Another one has its name there by now.)
+            let _ = this.update_in(cx, |view, window, cx| if view.path == shown { view.say(says, window, cx) });
         })
         .detach();
     }
@@ -322,7 +334,7 @@ impl Viewer {
             let gone = job.await.unwrap_or(false);
             let _ = this.update_in(cx, |view, window, cx| {
                 if let Some(code) = faults::untold().filter(|_| !gone) {
-                    window.set_window_title(&faults::says(code));
+                    view.say(faults::says(code), window, cx);
                 }
                 if gone && view.path == path {
                     view.path = neighbour(&path, true).unwrap_or(path);
