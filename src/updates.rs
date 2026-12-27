@@ -734,8 +734,7 @@ pub fn pending_in(dir: &Path, own: &str) -> Option<(String, PathBuf)> {
         let Some(v) = version_of(&name) else { continue };
         let f = e.path();
         let sum = std::fs::read_to_string(dir.join(format!("{name}.sha256"))).ok().and_then(|t| expected_sha256(&t));
-        let got = sha256_of(&f).ok();
-        if got.is_none() || got != sum {
+        if sum.is_none() || sha256_of(&f).ok() != sum {
             let _ = std::fs::remove_file(&f);
             continue;
         }
@@ -751,8 +750,9 @@ pub fn pending_in(dir: &Path, own: &str) -> Option<(String, PathBuf)> {
 }
 
 pub fn pending() -> Option<String> {
-    // (Not between a new setup and its fingerprint.)
+    // (Not between a new setup and its fingerprint. `shown_version` reads the whole program: only for a setup.)
     let _one = CHOOSING.lock();
+    std::fs::read_dir(folder()).ok()?.flatten().find(|e| version_of(&e.file_name().to_string_lossy()).is_some())?;
     can_self_update().then(|| pending_in(&folder(), &shown_version()).map(|(v, _)| v)).flatten()
 }
 
