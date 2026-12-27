@@ -294,17 +294,20 @@ pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
     let mut out = vec![0; px.len()];
     // In blocks: one long column after the other would leave the processor's cache each time.
     const BLOCK: usize = 32;
-    for (n, rows) in out.chunks_mut(wide * 4 * BLOCK).enumerate() {
-        for left in (0..wide).step_by(BLOCK) {
-            for (y, line) in rows.chunks_exact_mut(wide * 4).enumerate() {
-                let mut from = first + (n * BLOCK + y) as isize * row + left as isize * next;
-                for to in line[left * 4..(left + BLOCK).min(wide) * 4].chunks_exact_mut(4) {
-                    to.copy_from_slice(&px[from as usize * 4..][..4]);
-                    from += next;
+    // (Up to full HD, one core is done before others have started.)
+    crate::cores::rows_on((px.len() >> 23).min(crate::cores::MOST), &mut out, wide * 4, |top, part| {
+        for (n, rows) in part.chunks_mut(wide * 4 * BLOCK).enumerate() {
+            for left in (0..wide).step_by(BLOCK) {
+                for (y, line) in rows.chunks_exact_mut(wide * 4).enumerate() {
+                    let mut from = first + (top + n * BLOCK + y) as isize * row + left as isize * next;
+                    for to in line[left * 4..(left + BLOCK).min(wide) * 4].chunks_exact_mut(4) {
+                        to.copy_from_slice(&px[from as usize * 4..][..4]);
+                        from += next;
+                    }
                 }
             }
         }
-    }
+    });
     out
 }
 
@@ -799,15 +802,6 @@ mod conversion {
             assert!(out == plain, "{w} x {h}, ends {ends}");
         }
     }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::*;
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::*;
 
     #[test]
     fn pictures_turn_to_the_right() {
@@ -825,7 +819,21 @@ mod tests {
             now = turned(now, w, 1);
         }
         assert!(now == from && turned(turned(from.clone(), 70, 1), 45, 1) == turned(from.clone(), 70, 2) && turned(turned(from.clone(), 70, 3), 45, 1) == from);
+        // So large that several cores do it.
+        let (w, h) = (2200, 2001);
+        let from: Vec<u8> = (0..(w * h) as u32).flat_map(u32::to_le_bytes).collect();
+        let to = turned(from, w, 1);
+        assert!(to.as_chunks::<4>().0.iter().enumerate().all(|(n, p)| u32::from_le_bytes(*p) as usize == (h - 1 - n % h) * w + n / h));
     }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::*;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
 
     fn half(f: f32) -> u16 {
         // Enough for this test's values (0 and 2^-14..65504), rounded to nearest.
