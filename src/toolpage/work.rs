@@ -146,8 +146,10 @@ pub(super) fn convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let list = job.open_all()?;
-    let img = it::combine(&list, job.with.vertical, job.with.gap).ok_or("the result would be too big")?;
+    const TOO_BIG: &str = "the result would be too big";
+    // (Before all of them take their memory. Some files don't say their size here: they count after that.)
+    it::combined(job.files.iter().filter_map(|p| it::size(p)), job.with.vertical, job.with.gap).ok_or(TOO_BIG)?;
+    let img = it::combine(&job.open_all()?, job.with.vertical, job.with.gap).ok_or(TOO_BIG)?;
     job.save(out, &img, job.first()?, "combined", "png")
 }
 

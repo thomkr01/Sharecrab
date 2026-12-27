@@ -281,18 +281,25 @@ pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     crate::shrink::resize(img, w, h, FilterType::Lanczos3)
 }
 
+/// How large pictures of these sizes are together, unless that is too large.
+pub fn combined(sizes: impl Iterator<Item = (u32, u32)>, vertical: bool, gap: u32) -> Option<(u32, u32)> {
+    let (mut along, mut across) = (0u64, 0u64);
+    for (n, (w, h)) in sizes.enumerate() {
+        let (long, wide) = if vertical { (h, w) } else { (w, h) };
+        along += u64::from(long) + if n > 0 { u64::from(gap) } else { 0 };
+        across = across.max(wide.into());
+    }
+    let (w, h) = if vertical { (across, along) } else { (along, across) };
+    (w.saturating_mul(h) <= LARGEST).then_some(())?;
+    Some((w.try_into().ok()?, h.try_into().ok()?))
+}
+
 /// Pictures one after the other, with a gap.
 pub fn combine(list: &[RgbaImage], vertical: bool, gap: u32) -> Option<RgbaImage> {
-    let n = list.len() as u32;
-    if n == 0 {
+    if list.is_empty() {
         return None;
     }
-    let sum = |f: fn(&RgbaImage) -> u32| list.iter().map(f).sum::<u32>() + gap * (n - 1);
-    let max = |f: fn(&RgbaImage) -> u32| list.iter().map(f).max().unwrap_or(1);
-    let (w, h) = if vertical { (max(|i| i.width()), sum(|i| i.height())) } else { (sum(|i| i.width()), max(|i| i.height())) };
-    if w as u64 * h as u64 > LARGEST {
-        return None;
-    }
+    let (w, h) = combined(list.iter().map(|i| i.dimensions()), vertical, gap)?;
     let mut out = RgbaImage::new(w, h);
     let mut at = 0i64;
     for i in list {
@@ -422,6 +429,12 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
     }
 }
 
+/// The picture after so many quarter turns to the right.
+pub fn turned(img: &RgbaImage, turns: u8) -> RgbaImage {
+    let (w, h) = if turns % 2 == 0 { img.dimensions() } else { (img.height(), img.width()) };
+    RgbaImage::from_raw(w, h, crate::gpu::turned_from(img, img.width() as usize, turns)).unwrap_or_default()
+}
+
 /// A new picture, with each pixel made from the one in the same place.
 fn each_pixel(img: &RgbaImage, made: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> RgbaImage {
     let mut out = RgbaImage::new(img.width(), img.height());
@@ -429,12 +442,6 @@ fn each_pixel(img: &RgbaImage, made: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> Rgba
         let from = &img.as_raw()[first * 4..][..to.len()];
         to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0).for_each(|(to, p)| *to = made(*p));
     });
-/// The picture after so many quarter turns to the right.
-pub fn turned(img: &RgbaImage, turns: u8) -> RgbaImage {
-    let (w, h) = if turns % 2 == 0 { img.dimensions() } else { (img.height(), img.width()) };
-    RgbaImage::from_raw(w, h, crate::gpu::turned_from(img, img.width() as usize, turns)).unwrap_or_default()
-}
-
     out
 }
 
@@ -948,6 +955,17 @@ mod tests {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
         let sharp = Adjust { sharpness: 80.0, ..Default::default() };
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
+    }
+
+    /// The size of a result is known before its pictures are read.
+    #[test]
+    fn what_is_too_large_together_is_known_from_the_sizes() {
+        let sizes = [(10, 20), (30, 5)];
+        assert_eq!(combined(sizes.into_iter(), false, 3), Some((43, 20)));
+        assert_eq!(combined(sizes.into_iter(), true, 3), Some((30, 28)));
+        assert_eq!(combined([(20_000, 10_000); 2].into_iter(), true, 0), Some((20_000, 20_000)));
+        assert_eq!(combined([(20_000, 10_000); 2].into_iter(), true, 1), None);
+        assert_eq!(combined([(u32::MAX, 1); 3].into_iter(), false, 9), None);
     }
 
     /// A GIF has no half see-through pixels: a faint shadow goes, and doesn't become a black block.
