@@ -442,6 +442,11 @@ pub fn remove(s: &Settings, svc: Service, k: &Account, id: &str) -> Result<(), S
     gone(svc.short(), st, &text)
 }
 
+/// The file went up, but its link couldn't be made: a second try would put it there twice.
+fn no_link(service: &str) -> impl Fn(String) -> String + '_ {
+    move |why| format!("The file is in your {service} by now, but it has no link: {why}")
+}
+
 pub fn dropbox(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
     if file.long > 150 * 1024 * 1024 {
         return Err(file.way.breaks("Dropbox takes up to 150 MB in one go".into()));
@@ -454,15 +459,17 @@ pub fn dropbox(pass: &Pass, file: &Outgoing) -> Result<(String, String), String>
     let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
     // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
     let id = field(&v, &["id"]).ok_or("Dropbox didn't say where the file went")?;
-    let body = serde_json::json!({ "path": at }).to_string();
-    let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
-    let v = json(&text);
-    if (200..300).contains(&st) {
-        return Ok((field(&v, &["url"]).ok_or("Dropbox gave no link")?, id));
-    }
-    // There's a link already: use it.
-    let link = field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))?;
-    Ok((link, id))
+    let link = || {
+        let body = serde_json::json!({ "path": at }).to_string();
+        let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
+        let v = json(&text);
+        if (200..300).contains(&st) {
+            return field(&v, &["url"]).ok_or("Dropbox gave none".into());
+        }
+        // There's a link already: use it.
+        field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("Dropbox answered {st} {text}"))
+    };
+    Ok((link().map_err(no_link("Dropbox"))?, id))
 }
 
 pub fn dropbox_delete(auth: &str, id: &str) -> Result<(u16, String), String> {
@@ -583,10 +590,12 @@ fn onedrive_at(server: &str, pass: &Pass, file: &Outgoing) -> Result<(String, St
         field(&last, &["id"])
     }
     .ok_or("OneDrive didn't say where the file went")?;
-    let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
-    let (st, text) = answer(post(&format!("{server}/v1.0/me/drive/items/{id}/createLink")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
-    let link = field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave no link")?;
-    Ok((link, id))
+    let link = || {
+        let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
+        let (st, text) = answer(post(&format!("{server}/v1.0/me/drive/items/{id}/createLink")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
+        field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave none".into())
+    };
+    Ok((link().map_err(no_link("OneDrive"))?, id))
 }
 
 pub fn google_drive(pass: &Pass, file: &Outgoing) -> Result<(String, String), String> {
@@ -607,9 +616,12 @@ fn google_drive_at(server: &str, pass: &Pass, file: &Outgoing) -> Result<(String
     ok(st, &text, "starting the upload")?;
     let place = place.ok_or("Google Drive gave no upload address")?;
     let id = field(&in_pieces(file, &place, file.long, WAITS, google_has)?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
-    let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
-    let (st, text) = answer(post(&format!("{server}/drive/v3/files/{id}/permissions")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
-    ok(st, &text, "sharing the file")?;
+    let share = || {
+        let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
+        let (st, text) = answer(post(&format!("{server}/drive/v3/files/{id}/permissions")).header("Authorization", pass.header()?).header("Content-Type", "application/json").send(body))?;
+        ok(st, &text, "sharing the file")
+    };
+    share().map_err(no_link("Google Drive"))?;
     Ok((format!("https://drive.google.com/file/d/{id}/view"), id))
 }
 
