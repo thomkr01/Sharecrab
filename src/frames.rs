@@ -113,7 +113,10 @@ impl Frames {
                 if how == Way::Jump && !jumped && self.last.as_ref().is_none_or(|l| l.0 >= want - SAME) {
                     (self.last, self.earlier) = (None, None);
                     let (path, card, room) = &self.opened;
+                    // (It may stand anywhere, unless it opens again.)
+                    self.before = i64::MIN + 1;
                     self.video = mf::Stills::open(path, *card, room)?;
+                    self.before = i64::MIN;
                     self.video.jump(want)?;
                     jumped = true;
                 }
@@ -282,5 +285,26 @@ mod tests {
         assert!(frames.at(3.0).is_ok());
         drop(frames);
         let _ = std::fs::remove_file(file);
+    }
+
+    /// The decoder gave no answer at the beginning, and then the file couldn't be opened for a moment.
+    #[test]
+    fn a_video_that_did_not_open_again_starts_at_the_right_place() {
+        use crate::testvideos::*;
+        let _s = mf::Session::start().unwrap();
+        let file = temp("opened-again");
+        let looks: Vec<Look> = (0..90).map(|_| Look { colours: &[[60, 160, 80]], ..HD }).collect();
+        exact_pictures(&file, 320, 240, PLAIN, &looks);
+        // (Without an index no used one can jump.)
+        let mkv = as_mkv(&file, &[]);
+        let mut frames = Frames::plain(&mkv).unwrap();
+        frames.at(2.5).unwrap();
+        (frames.last, frames.earlier, frames.before) = (None, None, i64::MIN);
+        let missing = std::mem::replace(&mut frames.opened.0, mkv.with_extension("missing"));
+        assert!(frames.at(2.0).is_err());
+        frames.opened.0 = missing;
+        assert!(frames.at(0.0).unwrap().time < 0.01);
+        drop(frames);
+        [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 }

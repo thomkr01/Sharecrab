@@ -2461,6 +2461,8 @@ impl Stills {
         if !missed {
             return read;
         }
+        // (Not where the wrong jump led, should this one not answer.)
+        self.next = (to, i64::MIN);
         unsafe { self.anew(to)? };
         self.next()
     }
