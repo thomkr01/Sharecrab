@@ -357,7 +357,7 @@ pub fn decode_from(path: &Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u
 pub fn every_sound(path: &Path, stop: &AtomicBool, opened: impl FnOnce(usize), mut each: impl FnMut(usize, u64, &[i16])) -> Answer<()> {
     let mut reader = Reader::open(path, false, true)?;
     opened(reader.sounds());
-    while !stop.load(Relaxed) {
+    while reader.sounds() > 0 && !stop.load(Relaxed) {
         let Some(read) = reader.read()? else { break };
         if let Next::Sound { track, start, samples } = read {
             each(track, start, &samples);
