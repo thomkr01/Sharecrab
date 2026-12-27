@@ -22,9 +22,6 @@ fn longest(path: &Path) -> Duration {
     LONGEST + Duration::from_secs(std::fs::metadata(path).map_or(0, |m| m.len() >> 19))
 }
 
-/// The most that is read before somebody asks for it, unpacked: two pictures as large as a 4K screen.
-pub const AHEAD: u64 = 64 << 20;
-
 /// Another program reads each picture for this one.
 static BY_ANOTHER: AtomicBool = AtomicBool::new(false);
 
@@ -37,8 +34,8 @@ pub fn read_by_another() {
 enum Want {
     /// As the window draws them.
     Drawn,
-    /// The same, when it's no larger than `AHEAD`.
-    Ahead,
+    /// The same, when it has no more bytes than this unpacked.
+    Ahead(u64),
     /// Only the first picture, as it is in the file.
     Still,
     /// The same with no side longer than this. Its place says how large it is in the file.
@@ -50,37 +47,39 @@ impl Want {
     fn args(self) -> Vec<OsString> {
         match self {
             Want::Drawn => vec![],
-            Want::Ahead => vec!["--ahead".into()],
+            Want::Ahead(most) => vec!["--ahead".into(), most.to_string().into()],
             Want::Still => vec!["--still".into()],
             Want::Small(side) => vec!["--small".into(), side.to_string().into()],
         }
     }
 
     fn from_args(mut args: impl Iterator<Item = OsString>) -> Want {
-        match args.next().as_deref().and_then(|a| a.to_str()) {
-            Some("--ahead") => Want::Ahead,
+        let kind = args.next();
+        let mut number = || args.next()?.to_str()?.parse::<u64>().ok();
+        match kind.as_deref().and_then(|a| a.to_str()) {
+            Some("--ahead") => Want::Ahead(number().unwrap_or(0)),
             Some("--still") => Want::Still,
-            Some("--small") => args.next().and_then(|side| side.to_str()?.parse().ok()).map_or(Want::Still, Want::Small),
+            Some("--small") => number().and_then(|side| side.try_into().ok()).map_or(Want::Still, Want::Small),
             _ => Want::Drawn,
         }
     }
 
     /// The most bytes that its pictures may have.
     fn most(self) -> u64 {
-        if self == Want::Ahead { AHEAD } else { LIMIT * 4 }
+        if let Want::Ahead(most) = self { most } else { LIMIT * 4 }
     }
 
     fn read(self, path: &Path) -> Result<Vec<Frame>, String> {
         match self {
             Want::Drawn => frames_to_draw(path, LIMIT),
-            Want::Ahead => {
+            Want::Ahead(most) => {
                 // (Before it's unpacked. The other readers and animations have the limit themselves.)
                 let size = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_dimensions().ok());
                 let bytes = size.map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 4);
-                if bytes.max(std::fs::metadata(path).map_or(0, |m| m.len())) > AHEAD {
+                if bytes.max(std::fs::metadata(path).map_or(0, |m| m.len())) > most {
                     return Err("Too large to be read ahead".into());
                 }
-                frames_to_draw(path, AHEAD)
+                frames_to_draw(path, most)
             }
             Want::Still => decode(path, 1, LIMIT),
             Want::Small(side) => {
@@ -242,9 +241,10 @@ impl Reading {
         Ok(crate::icons::frames_to_show(data))
     }
 
-    /// One that nobody asked for yet: always by another program, and none that is larger than `AHEAD`.
-    pub fn ahead(self, path: &Path) -> Result<Arc<RenderImage>, String> {
-        self.by_other(path, Want::Ahead).map(crate::icons::frames_to_show)
+    /// One that nobody asked for yet: always by another program, and none that has more than `most` bytes
+    /// unpacked.
+    pub fn ahead(self, path: &Path, most: u64) -> Result<Arc<RenderImage>, String> {
+        self.by_other(path, Want::Ahead(most)).map(crate::icons::frames_to_show)
     }
 
     fn by_other(self, path: &Path, want: Want) -> Result<Vec<Frame>, String> {
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn what_is_wanted_arrives() {
-        for want in [Want::Drawn, Want::Ahead, Want::Still, Want::Small(840)] {
+        for want in [Want::Drawn, Want::Ahead(1 << 40), Want::Still, Want::Small(840)] {
             assert_eq!(Want::from_args(want.args().into_iter()), want);
         }
     }
@@ -375,9 +375,9 @@ mod tests {
     fn a_large_one_is_not_read_ahead() {
         let file = std::env::temp_dir().join(format!("sharecrab-ahead-{}.png", crate::naming::random_u64()));
         image::RgbaImage::new(4096, 4096).save(&file).unwrap();
-        assert_eq!(Want::Ahead.read(&file).unwrap().len(), 1);
+        assert_eq!(Want::Ahead(64 << 20).read(&file).unwrap().len(), 1);
         image::RgbaImage::new(4096, 4097).save(&file).unwrap();
-        assert!(Want::Ahead.read(&file).is_err_and(|e| e.contains("ahead")) && Want::Drawn.read(&file).is_ok());
+        assert!(Want::Ahead(64 << 20).read(&file).is_err_and(|e| e.contains("ahead")) && Want::Drawn.read(&file).is_ok());
         std::fs::remove_file(&file).unwrap();
     }
 

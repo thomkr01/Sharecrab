@@ -5,13 +5,18 @@ use super::files::{beside, plays};
 use super::{Media, Viewer};
 use crate::faults::{self, Code};
 use crate::icons::Fitted;
-use crate::picturefiles::{reading, Stop, AHEAD};
+use crate::picturefiles::{reading, Stop};
 use gpui::{Context, Window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// How long pictures nobody asked for are kept after the last step.
 const KEPT: Duration = Duration::from_secs(5);
+
+/// The most that the likeliest next picture may take, unpacked: a photo of 64 megapixels.
+const NEXT: u64 = 256 << 20;
+/// The one on the other side is only kept when both take no more than this: two pictures as large as a 4K screen.
+const BOTH: u64 = 64 << 20;
 
 /// A file's size and time: another one is another picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,25 +50,34 @@ impl Kept {
     fn want(&mut self, wanted: Vec<PathBuf>) {
         self.there.retain(|(path, _)| wanted.contains(path));
         self.wanted = wanted;
+        self.fit();
     }
 
-    /// The next one to read.
-    fn next(&self) -> Option<&PathBuf> {
-        self.wanted.iter().find(|path| self.there.iter().all(|(there, _)| there != *path))
+    /// The next one to read, and how many bytes it may take.
+    fn next(&self) -> Option<(&PathBuf, u64)> {
+        let missing = |path: &&PathBuf| self.there.iter().all(|(there, _)| there != *path);
+        self.wanted.iter().filter(missing).map(|path| (path, self.room(path))).find(|(_, room)| *room > 0)
     }
 
-    /// One that needs `AHEAD` with the likelier ones isn't kept.
+    /// How much there is for this one beside the likelier ones.
+    fn room(&self, path: &Path) -> u64 {
+        let likelier = self.wanted.iter().take_while(|w| *w != path);
+        let taken = likelier.filter_map(|w| self.there.iter().find(|(there, _)| there == w)?.1.as_ref()).map(|(_, p)| p.bytes()).sum();
+        if self.wanted.first().is_some_and(|w| w == path) { NEXT } else { BOTH.saturating_sub(taken) }
+    }
+
     fn put(&mut self, path: PathBuf, picture: Option<(Stamp, Fitted)>) {
         self.there.retain(|(there, _)| *there != path);
         self.there.push((path, picture));
-        let place = |path: &PathBuf| self.wanted.iter().position(|w| w == path).unwrap_or(usize::MAX);
-        self.there.sort_by_key(|(path, _)| place(path));
-        let mut left = AHEAD;
-        for (_, picture) in &mut self.there {
-            let bytes = picture.as_ref().map_or(0, |(_, p)| bytes(p));
-            match left.checked_sub(bytes) {
-                Some(rest) => left = rest,
-                None => *picture = None,
+        self.fit();
+    }
+
+    /// One that there's no room for isn't kept.
+    fn fit(&mut self) {
+        for path in &self.wanted {
+            let room = self.room(path);
+            if let Some((_, picture)) = self.there.iter_mut().find(|(there, _)| there == path) {
+                picture.take_if(|(_, p)| p.bytes() > room);
             }
         }
     }
@@ -73,11 +87,6 @@ impl Kept {
         let at = self.there.iter().position(|(there, _)| there == path)?;
         self.there.swap_remove(at).1.filter(|(stamp, _)| Some(*stamp) == now)
     }
-}
-
-/// What a picture takes in memory at its full size.
-fn bytes(p: &Fitted) -> u64 {
-    (0..p.full.frame_count()).filter_map(|n| p.full.as_bytes(n)).map(|b| b.len() as u64).sum()
 }
 
 #[derive(Default)]
@@ -163,21 +172,21 @@ impl Viewer {
     /// Read the chosen picture, or else the next one to have. What is no longer wanted is stopped first.
     fn read_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ahead = !self.pictures.waits;
-        let next = if ahead { self.pictures.kept.next().cloned() } else { Some(self.path.clone()) };
+        let next = if ahead { self.pictures.kept.next().map(|(path, room)| (path.clone(), room)) } else { Some((self.path.clone(), 0)) };
         if let Some(now) = &mut self.pictures.now {
-            if next.as_ref() != Some(&now.path) {
+            if next.as_ref().map(|n| &n.0) != Some(&now.path) {
                 now.stop = None;
             }
             return;
         }
-        let Some(path) = next else { return };
+        let Some((path, most)) = next else { return };
         let (stop, reading) = reading();
         self.pictures.now = Some(Now { path: path.clone(), stop: Some(stop) });
         let job = faults::background(cx.background_executor(), Code::Action, {
             let (path, here, room) = (path.clone(), self.here, self.room.clone());
             move || {
                 let stamp = Stamp::of(&path);
-                let picture = if ahead { reading.ahead(&path) } else { reading.picture(&path, here) }?;
+                let picture = if ahead { reading.ahead(&path, most) } else { reading.picture(&path, here) }?;
                 Ok((stamp.filter(|s| Some(*s) == Stamp::of(&path)), Fitted::new(picture, &room)))
             }
         });
@@ -246,20 +255,36 @@ mod tests {
         assert_eq!(Stamp::of(&file), None);
     }
 
-    /// The likelier one first, each read once, and never more than `AHEAD` together.
+    /// The likelier one first, each read once. It may be a large photo; both together only take `BOTH`.
     #[test]
     fn no_more_is_kept_than_allowed() {
+        let next = |two: &Kept| two.next().map(|(path, room)| (path.to_string_lossy().into_owned(), room >> 20));
         let mut two = kept(["next", "before"]);
         two.put("before".into(), Some((stamp(1), picture(40))));
-        assert_eq!(two.next(), Some(&"next".into()));
+        assert_eq!(next(&two), Some(("next".into(), 256)));
         two.put("next".into(), Some((stamp(1), picture(24))));
-        assert_eq!(two.next(), None);
+        assert_eq!(next(&two), None);
         assert!(two.there.iter().all(|(_, p)| p.is_some()), "just as much as allowed");
         two.put("next".into(), Some((stamp(1), picture(25))));
-        assert!(two.next().is_none() && two.take(Path::new("before"), Some(stamp(1))).is_none(), "and it isn't tried again");
+        assert!(next(&two).is_none() && two.take(Path::new("before"), Some(stamp(1))).is_none(), "and it isn't tried again");
         assert!(two.take(Path::new("next"), Some(stamp(1))).is_some());
         two.put("next".into(), None);
         two.want(vec!["after".into(), "next".into()]);
-        assert_eq!((two.next(), two.there.len()), (Some(&"after".into()), 1));
+        assert_eq!((next(&two), two.there.len()), (Some(("after".into(), 256)), 1));
+    }
+
+    /// Of large photos only the likeliest is kept, and the other one isn't even read.
+    #[test]
+    fn one_large_photo_is_kept() {
+        let mut two = kept(["next", "before"]);
+        two.put("next".into(), Some((stamp(1), picture(200))));
+        assert_eq!(two.next(), None);
+        // A step on: what was shown is the one before now, and gives its room to the next one.
+        two.want(vec!["shown".into()]);
+        two.put("shown".into(), Some((stamp(1), picture(200))));
+        two.want(vec!["next".into(), "shown".into()]);
+        assert!(two.take(Path::new("shown"), Some(stamp(1))).is_none());
+        two.put("next".into(), Some((stamp(1), picture(257))));
+        assert!(two.take(Path::new("next"), Some(stamp(1))).is_none());
     }
 }
