@@ -160,9 +160,9 @@ pub const PACKED: &str = "Folder upload";
 
 /// Whether this link in `base` leads to a folder that it lies in itself: its files would be packed again and again,
 /// and with `/` those of the whole computer.
-fn leads_back(base: &Path, link: &Path) -> bool {
-    let Ok(to) = link.canonicalize() else { return true };
-    link.ancestors().skip(1).take_while(|above| above.starts_with(base)).any(|above| above.canonicalize().is_ok_and(|above| above.starts_with(&to)))
+fn leads_back(base: &Path, link: &Path) -> std::io::Result<bool> {
+    let to = link.canonicalize()?;
+    Ok(link.ancestors().skip(1).take_while(|above| above.starts_with(base)).any(|above| above.canonicalize().is_ok_and(|above| above.starts_with(&to))))
 }
 
 /// The files in a folder and in those below it, with their names in the package. Each is looked for only when it is
@@ -183,7 +183,11 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
         };
         let p = e.path();
         if p.is_dir() {
-            next = (!e.file_type().is_ok_and(|t| t.is_symlink()) || !leads_back(base, &p)).then_some(p);
+            match e.file_type().is_ok_and(|t| t.is_symlink()).then(|| leads_back(base, &p)) {
+                Some(Ok(true)) => {}
+                Some(Err(e)) => return Some(Err(format!("Where {} leads to isn't known: {e}", p.display()))),
+                _ => next = Some(p),
+            }
         } else if p.is_file() {
             let name = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
             return Some(Ok((p, name)));
@@ -193,21 +197,26 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
 
 /// Packs one file. It is read piece by piece: a recording can be larger than the memory.
 fn pack<W: std::io::Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, (file, name): &(PathBuf, String)) -> Result<(), String> {
-    let mut from = std::fs::File::open(file).map_err(|e| e.to_string())?;
-    // (From 4 GB on, a file in a package needs more room for its size. It can still grow.)
-    let large = from.metadata().is_ok_and(|m| m.len() > 3 << 30);
-    let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(large);
+    use std::io::Read;
+    let from = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    // (One that grows meanwhile is packed as long as it was. From 4 GB on, it needs more room for its size, and
+    // what can't be made smaller gets a little larger.)
+    let long = from.metadata().map_err(|e| e.to_string())?.len();
+    let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(long > 3 << 30);
     zip.start_file(name.as_str(), how).map_err(|e| e.to_string())?;
-    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, &mut from), zip).map(drop).map_err(|e| e.to_string())
+    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, from.take(long)), zip).map(drop).map_err(|e| e.to_string())
 }
 
 /// Several files are packed at the same time, each as a package of its own that goes into the large one as it is.
-fn zip_into(dir: &Path, file: std::fs::File) -> Result<(), String> {
+/// `made`: the package, which can lie in the folder itself.
+fn zip_into(dir: &Path, made: &Path, file: std::fs::File) -> Result<(), String> {
     use zip::{ZipArchive, ZipWriter};
     /// A larger one waits for its turn and goes straight into the package: none of them is in memory whole.
     const SMALL: u64 = 16 << 20;
     let (mut zip, mut empty) = (ZipWriter::new(file), true);
-    crate::cores::in_order(crate::cores::usable(4), files_of(dir), |one| {
+    // (By its name, which no other file has: the way to it can be another.)
+    let files = files_of(dir).filter(|one| !one.as_ref().is_ok_and(|(file, _)| file.file_name() == made.file_name()));
+    crate::cores::in_order(crate::cores::usable(4), files, |one| {
         let one = one?;
         if std::fs::metadata(&one.0).is_ok_and(|m| m.len() > SMALL) {
             return Ok((one, None));
@@ -232,21 +241,19 @@ fn zip_into(dir: &Path, file: std::fs::File) -> Result<(), String> {
 /// A folder to upload, packed as one .zip.
 pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "folder".into());
-    // (Another folder with this name can be on its way.)
-    let (out, file) = loop {
+    // (Under a name that is cleared away when the program ends in the middle.)
+    let made = crate::savefile::half_name(&temp_dir().join("folder"));
+    let packed = std::fs::File::create_new(&made).map_err(|e| e.to_string()).and_then(|file| zip_into(dir, &made, file)).and_then(|()| loop {
+        // (Another folder with this name can be on its way.)
         let out = crate::naming::free_path(&temp_dir(), &crate::naming::sanitize(&name), "zip");
-        match std::fs::File::create_new(&out) {
+        match std::fs::File::create_new(&out).map(drop) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            made => break (out, made.map_err(|e| e.to_string())?),
+            Err(e) => break Err(e.to_string()),
+            Ok(()) => break std::fs::rename(&made, &out).inspect_err(|_| _ = std::fs::remove_file(&out)).map(|()| out).map_err(|e| e.to_string()),
         }
-    };
-    let packed = zip_into(dir, file);
-    if let Err(e) = packed {
-        // (It's in no list, so nothing would clear it.)
-        let _ = std::fs::remove_file(&out);
-        return Err(e);
-    }
-    Ok(out)
+    });
+    // (It's in no list, so nothing would clear it.)
+    packed.inspect_err(|_| _ = std::fs::remove_file(&made))
 }
 
 #[cfg(test)]
@@ -337,6 +344,19 @@ mod tests {
             assert!(data == std::fs::read(file).unwrap(), "{name}");
         }
         assert!(got == right, "{} and {} bytes", got.len(), right.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The working folder can be in the folder that is packed.
+    #[test]
+    fn a_package_does_not_pack_itself() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-itself-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(dir.join("below")).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        let made = crate::savefile::half_name(&dir.join("below/folder"));
+        super::zip_into(&dir, &made, std::fs::File::create_new(&made).unwrap()).unwrap();
+        let zip = zip::ZipArchive::new(std::fs::File::open(&made).unwrap()).unwrap();
+        assert_eq!(zip.file_names().map(Result::unwrap).collect::<Vec<_>>(), ["a"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -112,7 +112,7 @@ const RULES: &[Rule] = &[
             ("crates/system/src/linux/instance.rs", 1, "a lock, which is empty"),
             ("crates/system/src/linux/kwin.rs", 1, "a script that is removed at once"),
             ("crates/system/src/linux/trash.rs", 1, "opens a file to move it"),
-            ("extras.rs", 2, "working files for an upload"),
+            ("extras.rs", 3, "working files for an upload, and half a package is removed"),
             ("fetch.rs", 1, "a part of a download, which goes on in it"),
             ("gifrec.rs", 3, "a working file, and recordings, whose half ones are removed"),
             ("gifrec/apng.rs", 1, "an animated PNG, whose half one is removed"),
