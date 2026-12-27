@@ -1399,9 +1399,7 @@ pub fn render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 }
 
 fn turned(mut img: image::RgbaImage) -> image::RgbaImage {
-    for p in img.pixels_mut() {
-        p.0.swap(0, 2);
-    }
+    crate::cores::swap_red_blue(&mut img);
     img
 }
 

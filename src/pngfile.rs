@@ -50,7 +50,7 @@ pub fn write(img: &RgbaImage, level: u32, to: &mut Vec<u8>) -> Result<(), String
 }
 
 /// Nothing in the picture is see-through.
-fn opaque(img: &RgbaImage) -> bool {
+pub fn opaque(img: &RgbaImage) -> bool {
     img.as_raw().chunks(1 << 14).all(|some| some.chunks_exact(4).fold(255, |all, p| all & p[3]) == 255)
 }
 

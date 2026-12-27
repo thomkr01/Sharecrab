@@ -3,6 +3,7 @@
 //! name next to the original.
 
 use crate::colours::{from_light, on_screen, profile, LIMIT};
+use crate::pngfile::opaque;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -15,27 +16,30 @@ pub const GREY: u8 = 128;
 /// to what isn't fully see-through. None: all of it is.
 pub fn see_through([white, black, grey]: &[RgbaImage; 3]) -> Option<RgbaImage> {
     let mut out = RgbaImage::new(white.width(), white.height());
-    for (((o, w), b), last) in out.pixels_mut().zip(white.pixels()).zip(black.pixels()).zip(grey.pixels()) {
-        // (Not exactly: a screen can mix colours in its own way.)
-        let moved = (0..3).any(|c| {
-            let [w, b, last] = [w, b, last].map(|p| p[c] as i32);
-            (last - b - (w - b) * GREY as i32 / 255).abs() > 2 + (w - b).abs() / 6
-        });
-        if moved {
-            *o = Rgba([last[0], last[1], last[2], 255]);
-            continue;
+    crate::cores::rows(&mut out, 4, |first, out| {
+        let [white, black, grey] = [white, black, grey].map(|img| img.as_raw().get(first * 4..).unwrap_or_default().as_chunks::<4>().0);
+        for (((o, w), b), last) in out.as_chunks_mut::<4>().0.iter_mut().zip(white).zip(black).zip(grey) {
+            // (Not exactly: a screen can mix colours in its own way.)
+            let moved = (0..3).any(|c| {
+                let [w, b, last] = [w, b, last].map(|p| p[c] as i32);
+                (last - b - (w - b) * GREY as i32 / 255).abs() > 2 + (w - b).abs() / 6
+            });
+            if moved {
+                *o = [last[0], last[1], last[2], 255];
+                continue;
+            }
+            let diff = (0..3).map(|c| w[c] as i32 - b[c] as i32).max().unwrap_or(0).clamp(0, 255);
+            let a = 255 - diff;
+            if a == 0 {
+                continue;
+            }
+            // Over black, a colour c with see-through a shows as c × a.
+            for c in 0..3 {
+                o[c] = ((b[c] as i32 * 255 + a / 2) / a).min(255) as u8;
+            }
+            o[3] = a as u8;
         }
-        let diff = (0..3).map(|c| w[c] as i32 - b[c] as i32).max().unwrap_or(0).clamp(0, 255);
-        let a = 255 - diff;
-        if a == 0 {
-            continue;
-        }
-        // Over black, a colour c with see-through a shows as c × a.
-        for c in 0..3 {
-            o[c] = ((b[c] as i32 * 255 + a / 2) / a).min(255) as u8;
-        }
-        o[3] = a as u8;
-    }
+    });
     // Only as big as what's not fully see-through.
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for (x, y, p) in out.enumerate_pixels() {
@@ -203,11 +207,15 @@ fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
 }
 
 fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
-    let mut b = RgbaImage::from_pixel(img.width(), img.height(), back);
-    for (d, s) in b.pixels_mut().zip(img.pixels()) {
-        over(d, s);
-    }
-    b
+    let mut out = img.clone();
+    crate::cores::rows(&mut out, 4, |_, some| {
+        for p in some.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] < 255) {
+            let mut on = back;
+            over(&mut on, &Rgba(*p));
+            *p = on.0;
+        }
+    });
+    out
 }
 
 /// The size that `resize` makes of this one. Width or height 0 = keep the shape.
@@ -242,7 +250,13 @@ pub fn combine(list: &[RgbaImage], vertical: bool, gap: u32) -> Option<RgbaImage
     let mut out = RgbaImage::new(w, h);
     let mut at = 0i64;
     for i in list {
-        imageops::overlay(&mut out, i, if vertical { 0 } else { at }, if vertical { at } else { 0 });
+        let (x, y) = if vertical { (0, at) } else { (at, 0) };
+        // (Nothing is there yet: one without see-through parts is simply copied.)
+        if opaque(i) {
+            crate::shrink::put(&mut out, i, (x as u32, y as u32));
+        } else {
+            imageops::overlay(&mut out, i, x, y);
+        }
         at += (if vertical { i.height() } else { i.width() } + gap) as i64;
     }
     Some(out)
@@ -471,8 +485,8 @@ pub fn beautify(img: &RgbaImage, pad: u32, radius: f32, a: [u8; 3], b: [u8; 3]) 
 
 /// A Windows icon holding these sizes (each stored as PNG).
 pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
-    let mut pics = Vec::new();
-    for s in sizes {
+    // (Each size takes a look at the whole picture.)
+    let pics = crate::cores::each(crate::cores::usable(4), sizes, |s| {
         // Fit inside a transparent square.
         let k = (*s as f32 / img.width() as f32).min(*s as f32 / img.height() as f32);
         let small = crate::shrink::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), FilterType::Lanczos3);
@@ -480,8 +494,9 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
         imageops::overlay(&mut sq, &small, ((s - small.width()) / 2) as i64, ((s - small.height()) / 2) as i64);
         let mut b = std::io::Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(sq).write_to(&mut b, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-        pics.push((*s, b.into_inner()));
-    }
+        Ok((*s, b.into_inner()))
+    });
+    let pics = pics.into_iter().collect::<Result<Vec<_>, String>>()?;
     let mut out = vec![0, 0, 1, 0];
     out.extend_from_slice(&(pics.len() as u16).to_le_bytes());
     let mut at = 6 + 16 * pics.len() as u32;
@@ -500,11 +515,18 @@ pub fn icon(img: &RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
 
 /// Where the differences are: black where exact, brighter where further off (×8).
 pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
-    RgbaImage::from_fn(original.width(), original.height(), |x, y| {
-        let (a, b) = (original.get_pixel(x, y), got.get_pixel(x, y));
-        let d = |k: usize| ((a[k] as i32 - b[k] as i32).unsigned_abs() * 8).min(255) as u8;
-        Rgba([d(0), d(1), d(2), 255])
-    })
+    let mut out = original.clone();
+    let row = original.width() as usize * 4;
+    crate::cores::rows(&mut out, row, |first, rows| {
+        for (y, line) in rows.chunks_exact_mut(row).enumerate() {
+            let other = &got.as_raw()[(first + y) * got.width() as usize * 4..][..row];
+            for (a, b) in line.as_chunks_mut::<4>().0.iter_mut().zip(other.as_chunks::<4>().0) {
+                let d = |k: usize| (a[k].abs_diff(b[k]) as u32 * 8).min(255) as u8;
+                *a = [d(0), d(1), d(2), 255];
+            }
+        }
+    });
+    out
 }
 
 /// How two pictures differ: share of identical pixels, and a picture of the differences.
@@ -512,7 +534,7 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(f64, RgbaImage), String>
     if a.dimensions() != b.dimensions() {
         return Err(format!("the pictures have different sizes ({}×{} and {}×{})", a.width(), a.height(), b.width(), b.height()));
     }
-    let same = a.pixels().zip(b.pixels()).filter(|(x, y)| x == y).count();
+    let same = a.as_raw().as_chunks::<4>().0.iter().zip(b.as_raw().as_chunks::<4>().0).filter(|(x, y)| x == y).count();
     Ok((same as f64 / (a.width() as f64 * a.height() as f64), difference_picture(a, b)))
 }
 
@@ -526,7 +548,7 @@ pub const STRIPPED: &[&str] = &[
 /// The kind that a picture is saved as when its own can't be written, for iPhone photos, AVIF and JPEG XL: JPEG,
 /// because as PNG a photo is many times larger. One that is see-through somewhere stays so, as PNG.
 pub fn written_as(img: &RgbaImage) -> &'static str {
-    if img.pixels().all(|p| p[3] == 255) { "jpg" } else { "png" }
+    if opaque(img) { "jpg" } else { "png" }
 }
 
 /// Camera data that only says which way up a picture is, when the file says so.
@@ -1051,6 +1073,47 @@ mod colour_tests {
         std::fs::write(&file, "123456789").unwrap();
         assert_eq!(hashes(&file).unwrap()[3].1, "cbf43926");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// What is done on several cores gives the pixels of one after the other, also where a core has only a few.
+    #[test]
+    fn large_and_tiny_pictures_get_the_same_pixels() {
+        let mut noise = 5u32;
+        for (w, h) in [(1, 1), (3, 2), (501, 1), (1, 501), (701, 503)] {
+            let mut any = |solid: bool| RgbaImage::from_fn(w, h, |x, y| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let mut p = noise.to_be_bytes();
+                if solid || (x / 5 + y / 3) % 3 == 0 { p[3] = 255 } else if (x + y) % 7 == 0 { p[3] = 0 }
+                Rgba(p)
+            });
+            let (img, solid, third) = (any(false), any(true), any(true));
+            let back = Rgba([250, 100, 3, 255]);
+            let right = RgbaImage::from_fn(w, h, |x, y| { let mut on = back; over(&mut on, img.get_pixel(x, y)); on });
+            assert!(flatten(&img, back) == right, "{w} x {h}");
+            let right = RgbaImage::from_fn(w, h, |x, y| {
+                let (a, b) = (img.get_pixel(x, y), solid.get_pixel(x, y));
+                let d = |k: usize| ((a[k] as i32 - b[k] as i32).unsigned_abs() * 8).min(255) as u8;
+                Rgba([d(0), d(1), d(2), 255])
+            });
+            // (Over white, black and grey, as something of this colour and see-through is photographed.)
+            let over_it = |back: u8| RgbaImage::from_fn(w, h, |x, y| { let mut on = Rgba([back, back, back, 255]); over(&mut on, img.get_pixel(x, y)); on });
+            let shots = [over_it(255), over_it(0), over_it(GREY)];
+            let seen = |x: u32, y: u32| see_through(&shots.each_ref().map(|shot| imageops::crop_imm(shot, x, y, 1, 1).to_image())).map_or([0; 4], |one| one[(0, 0)].0);
+            let all = RgbaImage::from_fn(w, h, |x, y| Rgba(seen(x, y)));
+            let cut = see_through(&shots).unwrap();
+            let left = all.enumerate_pixels().filter(|p| p.2[3] > 2).map(|p| p.0).min().unwrap();
+            let top = all.enumerate_pixels().filter(|p| p.2[3] > 2).map(|p| p.1).min().unwrap();
+            assert!(cut.enumerate_pixels().all(|(x, y, p)| *p == all[(x + left, y + top)] || p[3] <= 2), "{w} x {h}");
+            let equal = img.pixels().zip(solid.pixels()).filter(|(a, b)| a == b).count();
+            assert_eq!(compare(&img, &solid).unwrap(), (equal as f64 / (w * h) as f64, right));
+            let list = [solid.clone(), img.clone(), third.clone()];
+            for vertical in [false, true] {
+                let (step_x, step_y) = if vertical { (0, h + 2) } else { (w + 2, 0) };
+                let mut right = RgbaImage::new(if vertical { w } else { 3 * w + 4 }, if vertical { 3 * h + 4 } else { h });
+                (0i64..).zip(&list).for_each(|(n, i)| imageops::overlay(&mut right, i, n * step_x as i64, n * step_y as i64));
+                assert!(combine(&list, vertical, 2).unwrap() == right, "{w} x {h}");
+            }
+        }
     }
 }
 

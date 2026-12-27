@@ -158,13 +158,21 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Red and blue change places in each pixel of four bytes, in the picture's own memory. Screens and
 /// windows have blue first, pictures red.
 pub fn swap_red_blue(pixels: &mut [u8]) {
-    rows(pixels, 4, |_, part| part.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2)));
+    // (A megabyte is done sooner than a thread starts.)
+    rows_on((pixels.len() >> 20).min(MOST), pixels, 4, |_, part| part.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = swapped(*p).to_le_bytes()));
+}
+
+/// (As one number, so that the processor does several pixels in one step. Byte by byte takes over twice as long.)
+#[inline(always)]
+fn swapped(pixel: [u8; 4]) -> u32 {
+    let v = u32::from_le_bytes(pixel);
+    v & 0xFF00_FF00 | v >> 16 & 0xFF | (v & 0xFF) << 16
 }
 
 /// Copies pixels of four bytes, with red and blue in each other's place. None stays see-through.
 pub fn copy_swapped(from: &[u8], to: &mut [u8]) {
-    for (to, &[a, b, c, _]) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
-        *to = [c, b, a, 255];
+    for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+        *to = (swapped(*from) | 0xFF00_0000).to_le_bytes();
     }
 }
 

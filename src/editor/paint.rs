@@ -2,6 +2,7 @@
 
 use crate::letters::{aside, draw_label, label_font, layout_text, letters, lift, Part};
 use super::shapes::{corners, Ink, Shape, Surface};
+use crate::cores;
 use crate::icons::{geo::*, *};
 use gpui::PathBuilder;
 use image::RgbaImage;
@@ -201,14 +202,12 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
     }
     // tiny-skia works in premultiplied colour.
     let mut data = base.as_raw().clone();
-    for px in data.chunks_exact_mut(4) {
-        let a = px[3] as u32;
-        if a < 255 {
-            for c in &mut px[..3] {
-                *c = (*c as u32 * a / 255) as u8;
-            }
+    cores::rows(&mut data, 4, |_, some| {
+        for px in some.as_chunks_mut::<4>().0.iter_mut().filter(|px| px[3] < 255) {
+            let a = px[3] as u32;
+            px[..3].iter_mut().for_each(|c| *c = (*c as u32 * a / 255) as u8);
         }
-    }
+    });
     let Some(mut pm) = Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h).unwrap()) else {
         return base.clone();
     };
@@ -217,14 +216,12 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
     }
     // Back to straight colour.
     let mut out = pm.take();
-    for px in out.chunks_exact_mut(4) {
-        let a = px[3] as u32;
-        if a > 0 && a < 255 {
-            for c in &mut px[..3] {
-                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
+    cores::rows(&mut out, 4, |_, some| {
+        for px in some.as_chunks_mut::<4>().0.iter_mut().filter(|px| (1..255).contains(&px[3])) {
+            let a = px[3] as u32;
+            px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
         }
-    }
+    });
     RgbaImage::from_raw(w, h, out).unwrap_or_else(|| base.clone())
 }
 
