@@ -793,10 +793,15 @@ pub fn remove_self_later() {
     let Ok(me) = std::env::current_exe() else { return };
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("cmd")
-        .args(["/d", "/c", "ping -n 3 127.0.0.1 >nul & del /f /q"])
-        .arg(&me)
+        .raw_arg(deletes(&me))
         .creation_flags(0x0800_0000)
         .spawn();
+}
+
+/// What the command line does to delete a program two seconds later. (Of more than two quotation marks it takes off
+/// the first and the last one. A path with a space needs its own.)
+fn deletes(program: &Path) -> String {
+    format!("/d /c \"ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"\"", program.display())
 }
 
 // ---------------------------------------------------------------- the windows
@@ -822,6 +827,18 @@ mod tests {
         assert_eq!(still_running(&["editor"]).as_deref(), Some("The editor is still running"));
         assert_eq!(still_running(&["editor", VIEWER]).as_deref(), Some("The editor and the viewer are still running"));
     }
+    #[test]
+    fn a_program_goes_later_from_any_folder() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab later & {}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("one.exe");
+        std::fs::write(&file, "").unwrap();
+        assert!(std::process::Command::new("cmd").raw_arg(deletes(&file)).creation_flags(0x0800_0000).status().is_ok());
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 
     /// A viewer could be saving a video: it isn't ended while it's open. The viewer of another copy
     /// holds nothing up, and runs on.
