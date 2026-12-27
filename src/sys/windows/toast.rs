@@ -6,7 +6,7 @@
 
 use crate::overlays::preview::{self, card, opacity, Next};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -46,19 +46,24 @@ pub fn show(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
 }
 
 fn show_until(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
-    close();
+    let this = close();
     std::thread::Builder::new()
         .name("sharecrab-toast".into())
-        .spawn(move || unsafe { run(img, next, on_click) })
+        .spawn(move || unsafe { run(img, next, on_click, this) })
         .ok();
 }
 
-/// Close the toast on screen, if there is one.
-pub fn close() {
+/// Counts the toasts, and what closes one: only the newest may come up.
+static NOW: AtomicU32 = AtomicU32::new(0);
+
+/// Close the toast on screen, if there is one, or that is being drawn. The number of the next one.
+pub fn close() -> u32 {
+    let next = NOW.fetch_add(1, Ordering::SeqCst) + 1;
     let h = CURRENT.swap(0, Ordering::SeqCst) as HWND;
     if !h.is_null() {
         unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
     }
+    next
 }
 
 /// A fullscreen or borderless program in front fills this monitor: no toast over it.
@@ -66,7 +71,7 @@ fn covered(m: &RECT) -> bool {
     crate::gamecap::filled_monitor().is_some_and(|f| f.x < m.right && f.y < m.bottom && f.x + f.w > m.left && f.y + f.h > m.top)
 }
 
-unsafe fn run(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
+unsafe fn run(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>, this: u32) {
     let hinst = GetModuleHandleW(null());
     let class = wide(CLASS);
     let wc = WNDCLASSW {
@@ -125,7 +130,17 @@ unsafe fn run(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>)
     SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
     TOAST.with(|t| *t.borrow_mut() = Some(Toast { shown: Instant::now(), on_click, next, scale: k, size: (w, h), pos, bgra, alpha: 255 }));
     paint(hwnd);
-    CURRENT.store(hwnd as isize, Ordering::SeqCst);
+    // (Another one came while this was drawn. It can come between the two looks, too.)
+    let newest = || NOW.load(Ordering::SeqCst) == this;
+    if newest() {
+        CURRENT.store(hwnd as isize, Ordering::SeqCst);
+    }
+    if !newest() {
+        let _ = CURRENT.compare_exchange(hwnd as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
+        DestroyWindow(hwnd);
+        TOAST.with(|t| *t.borrow_mut() = None);
+        return;
+    }
     // Shown without taking the focus: a fullscreen game keeps it.
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     SetTimer(hwnd, TIMER, 40, None);
