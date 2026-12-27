@@ -83,9 +83,8 @@ impl Strip {
             stays
         });
         let missing: Vec<i64> = self.wanted.iter().copied().filter(|t| !self.kept.contains_key(t)).collect();
-        if !missing.is_empty() {
-            let _ = self.ask.send(missing);
-        }
+        // (Also when there is none: what is still being made isn't wanted any more.)
+        let _ = self.ask.send(missing);
         old
     }
 
