@@ -307,7 +307,9 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
     if CALLED_OFF.swap(false, Ordering::SeqCst) {
         now.finishing.extend(started.map(|rec| record::abort(shared.clone(), rec)));
         drop(now);
-        return over();
+        over();
+        // (The window was told while this one was still starting, and took it for one that runs.)
+        return shared.send(Event::Recording(false));
     }
     match started {
         Ok(rec) => {
@@ -458,4 +460,16 @@ pub fn finish(shared: &Arc<Shared>) {
     for job in jobs {
         let _ = job.join();
     }
+}
+
+/// A recording that is called off while the desktop still asks ends with a word: else the window goes on showing one.
+#[test]
+fn a_start_that_is_called_off_ends_with_a_word() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    RECORDING.store(true, Ordering::SeqCst);
+    CALLED_OFF.store(true, Ordering::SeqCst);
+    start(&shared, Planned { area: Rect { x: 0, y: 0, w: 64, h: 64 }, of: Of::Screen, gif: false, info: NameInfo::default(), limit: 0 });
+    assert!(!on());
+    assert!(rx.try_iter().any(|e| matches!(e, Event::Recording(false))));
 }
