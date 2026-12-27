@@ -640,7 +640,7 @@ fn strip_png(d: &[u8], mut turn: Option<[u8; 26]>) -> Option<Vec<u8>> {
             let named = [&b"eXIf"[..], &t].concat();
             out.extend_from_slice(&26u32.to_be_bytes());
             out.extend_from_slice(&named);
-            out.extend_from_slice(&(!crc32(!0, &named)).to_be_bytes());
+            out.extend_from_slice(&(crc32(&named)).to_be_bytes());
         }
         if &d[i + 4..i + 8] == b"IEND" {
             return Some(out);
@@ -732,31 +732,37 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
     v
 }
 
-/// CRC-32 so far (it starts with all ones, and is turned over at the end).
-fn crc32(so_far: u32, data: &[u8]) -> u32 {
-    data.iter().fold(so_far, |crc, b| (0..8).fold(crc ^ *b as u32, |crc, _| if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }))
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
 }
 
-/// SHA-256, SHA-1, MD5 and CRC-32 of a file, read in pieces.
+/// SHA-256, SHA-1, MD5 and CRC-32 of a file, read in pieces. Each piece goes to all four at the same time.
 pub fn hashes(path: &Path) -> Result<Vec<(&'static str, String)>, String> {
     use sha2::Digest;
     use std::io::Read;
+    use crate::locks::Mutex;
+    const PIECE: usize = 4 << 20;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let (mut s256, mut s1, mut m5) = (sha2::Sha256::new(), sha1::Sha1::new(), md5::Md5::new());
-    let mut crc = 0xFFFF_FFFFu32;
-    let mut buf = vec![0u8; 1 << 20];
+    let (mut s256, mut s1, mut m5, mut crc) = (sha2::Sha256::new(), sha1::Sha1::new(), md5::Md5::new(), flate2::Crc::new());
+    // (The slowest ones first.)
+    let all: [Mutex<Box<dyn FnMut(&[u8]) + Send + '_>>; 4] =
+        [Mutex::new(Box::new(|p| m5.update(p))), Mutex::new(Box::new(|p| s1.update(p))), Mutex::new(Box::new(|p| s256.update(p))), Mutex::new(Box::new(|p| crc.update(p)))];
+    let mut piece = Vec::new();
     loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
+        piece.clear();
+        (&mut f).take(PIECE as u64).read_to_end(&mut piece).map_err(|e| e.to_string())?;
+        if piece.is_empty() {
             break;
         }
-        s256.update(&buf[..n]);
-        s1.update(&buf[..n]);
-        m5.update(&buf[..n]);
-        crc = crc32(crc, &buf[..n]);
+        // (A small one isn't worth the threads.)
+        let at_once = if piece.len() < PIECE / 32 { 1 } else { crate::cores::usable(all.len()) };
+        crate::cores::each(at_once, &all, |sum| (sum.lock().unwrap())(&piece));
     }
+    drop(all);
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    Ok(vec![("SHA-256", hex(&s256.finalize())), ("SHA-1", hex(&s1.finalize())), ("MD5", hex(&m5.finalize())), ("CRC-32", format!("{:08x}", crc ^ 0xFFFF_FFFF))])
+    Ok(vec![("SHA-256", hex(&s256.finalize())), ("SHA-1", hex(&s1.finalize())), ("MD5", hex(&m5.finalize())), ("CRC-32", format!("{:08x}", crc.sum()))])
 }
 
 /// A folder's contents as an indented text list with sizes.
@@ -997,7 +1003,7 @@ mod colour_tests {
         let mut png = std::fs::read(dir.join("a.png")).unwrap();
         let told: Vec<u8> = [&b"gAMA\0\0\xB1\x8F"[..], b"cHRM\0\0\x7A\x26\0\0\x80\x84\0\0\xFA\0\0\0\x80\xE8\0\0\x75\x30\0\0\xEA\x60\0\0\x3A\x98\0\0\x17\x70", b"sRGB\0", b"cICP\x0C\x0D\0\x01"]
             .iter()
-            .flat_map(|c| [&(c.len() as u32 - 4).to_be_bytes()[..], c, &(!crc32(!0, c)).to_be_bytes()].concat())
+            .flat_map(|c| [&(c.len() as u32 - 4).to_be_bytes()[..], c, &crc32(c).to_be_bytes()].concat())
             .collect();
         png.splice(33..33, told.iter().copied());
         std::fs::write(dir.join("told.png"), &png).unwrap();
@@ -1028,6 +1034,23 @@ mod colour_tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pieces of a file go to each sum in their order, whatever its length.
+    #[test]
+    fn hashes_of_large_files() {
+        use sha2::Digest;
+        let file = std::env::temp_dir().join(format!("sharecrab-hashes-{}", crate::naming::random_u64()));
+        for long in [0usize, 1, 131_071, 131_073, 4 << 20, (4 << 20) + 5, 9_000_001] {
+            let data: Vec<u8> = (0..long).map(|i| (i * 2_654_435_761 >> 13) as u8).collect();
+            std::fs::write(&file, &data).unwrap();
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            let right = [hex(&sha2::Sha256::digest(&data)), hex(&sha1::Sha1::digest(&data)), hex(&md5::Md5::digest(&data)), format!("{:08x}", crc32(&data))];
+            assert_eq!(hashes(&file).unwrap().into_iter().map(|h| h.1).collect::<Vec<_>>(), right, "{long} bytes");
+        }
+        std::fs::write(&file, "123456789").unwrap();
+        assert_eq!(hashes(&file).unwrap()[3].1, "cbf43926");
+        let _ = std::fs::remove_file(&file);
     }
 }
 
