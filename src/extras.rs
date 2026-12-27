@@ -191,16 +191,21 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
     })
 }
 
+/// Packs one file. It is read piece by piece: a recording can be larger than the memory.
+fn pack<W: std::io::Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, (file, name): &(PathBuf, String)) -> Result<(), String> {
+    let mut from = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    // (From 4 GB on, a file in a package needs more room for its size. It can still grow.)
+    let large = from.metadata().is_ok_and(|m| m.len() > 3 << 30);
+    let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(large);
+    zip.start_file(name.as_str(), how).map_err(|e| e.to_string())?;
+    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, &mut from), zip).map(drop).map_err(|e| e.to_string())
+}
+
 /// Several files are packed at the same time, each as a package of its own that goes into the large one as it is.
 fn zip_into(dir: &Path, file: std::fs::File) -> Result<(), String> {
-    use std::io::Write;
-    use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
-    /// A larger one waits for its turn, so that never more than one of them is in memory.
+    use zip::{ZipArchive, ZipWriter};
+    /// A larger one waits for its turn and goes straight into the package: none of them is in memory whole.
     const SMALL: u64 = 16 << 20;
-    fn add<W: std::io::Write + std::io::Seek>(zip: &mut ZipWriter<W>, (file, name): &(PathBuf, String)) -> Result<(), String> {
-        zip.start_file(name.as_str(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
-        zip.write_all(&std::fs::read(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-    }
     let (mut zip, mut empty) = (ZipWriter::new(file), true);
     crate::cores::in_order(crate::cores::usable(4), files_of(dir), |one| {
         let one = one?;
@@ -208,14 +213,14 @@ fn zip_into(dir: &Path, file: std::fs::File) -> Result<(), String> {
             return Ok((one, None));
         }
         let mut alone = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        add(&mut alone, &one)?;
+        pack(&mut alone, &one)?;
         alone.finish_into_readable().map(|packed| (one, Some(packed))).map_err(|e| e.to_string())
     }, |made: Result<(_, Option<ZipArchive<_>>), String>| {
         let made = made?;
         empty = false;
         match made {
             (_, Some(mut packed)) => zip.raw_copy_file(packed.by_index_raw(0).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
-            (one, None) => add(&mut zip, &one),
+            (one, None) => pack(&mut zip, &one),
         }
     })?;
     if empty {
@@ -304,7 +309,7 @@ mod tests {
     /// The package of files that were packed side by side is the one from packing them one after another.
     #[test]
     fn a_package_is_the_same_as_from_one_core() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         let dir = std::env::temp_dir().join(format!("sharecrab-packed-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(dir.join("in it").join("deeper")).unwrap();
         let mut noise = 1u32;
@@ -322,8 +327,7 @@ mod tests {
         assert_eq!(all.len(), 30);
         let mut right = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (file, name) in &all {
-            right.start_file(name.as_str(), zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
-            right.write_all(&std::fs::read(file).unwrap()).unwrap();
+            super::pack(&mut right, &(file.clone(), name.clone())).unwrap();
         }
         let right = right.finish().unwrap().into_inner();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&got)).unwrap();
@@ -374,5 +378,19 @@ mod tests {
         names.sort();
         assert_eq!(names, ["one/a", "one/across/b", "there/c", "two/across/a", "two/b"]);
         std::fs::remove_dir_all(&all).unwrap();
+    }
+
+    #[test]
+    #[ignore = "it packs 4 GB"]
+    fn a_file_over_4_gb_is_packed() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-huge-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(dir.join("a.bin")).unwrap().set_len((4 << 30) + 1).unwrap();
+        let made = super::zip_folder(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let made = made.unwrap();
+        let long = zip::ZipArchive::new(std::fs::File::open(&made).unwrap()).unwrap().by_index_raw(0).unwrap().size();
+        std::fs::remove_file(&made).unwrap();
+        assert_eq!(long, (4 << 30) + 1);
     }
 }
