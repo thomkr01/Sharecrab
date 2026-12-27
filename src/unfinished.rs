@@ -415,6 +415,16 @@ mod tests {
     use std::process::Command;
     use std::time::Instant;
 
+    /// What `look` finds once the lock is free: a program that another test starts has it for a moment too.
+    fn settled(note: &Path) -> Found {
+        let mut found = Found::Later;
+        crate::replay::tests::until("the lock is free", || {
+            found = look(note).unwrap();
+            !matches!(found, Found::Later)
+        });
+        found
+    }
+
     fn own_folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sharecrab-{name}-{:x}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -517,7 +527,7 @@ mod tests {
         let runs = note_in(&dir.join("notes"), &about).unwrap();
         let note = runs.path.clone();
         std::mem::ManuallyDrop::new(runs).file = None;
-        let found = look(&note).unwrap();
+        let found = settled(&note);
         assert!(matches!(found, Found::BrokeOff(..)));
         drop(found);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -659,7 +669,7 @@ mod tests {
             assert!(broke.join().is_err());
             path
         };
-        assert!(matches!(look(&breaks_off(false)).unwrap(), Found::BrokeOff(..)));
+        assert!(matches!(settled(&breaks_off(false)), Found::BrokeOff(..)));
         // (But not one that was thrown away.)
         assert!(!breaks_off(true).exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -704,7 +714,7 @@ mod tests {
             let runs = note_in(&dir.join("notes"), &about(path, tried)).unwrap();
             let note = runs.path.clone();
             std::mem::ManuallyDrop::new(runs).file = None;
-            let found = look(&note).unwrap();
+            let found = if now { settled(&note) } else { look(&note).unwrap() };
             assert!(if now { matches!(found, Found::BrokeOff(..)) } else { matches!(found, Found::Later) }, "{path} {tried}");
             assert!(kept.exists() && note.exists());
         }
@@ -724,14 +734,14 @@ mod tests {
         // The program is gone: its note stays, and nobody holds it.
         let mut runs = std::mem::ManuallyDrop::new(runs);
         runs.file = None;
-        let Found::BrokeOff(found, note, file) = look(&path).unwrap() else { panic!() };
+        let Found::BrokeOff(found, note, file) = settled(&path) else { panic!() };
         assert_eq!((&found.path, found.size), (&about.path, (64, 32)));
         // Another one that starts now leaves it to this one.
         assert!(matches!(look(&path).unwrap(), Found::Later));
         write(&file, &About { tried: 1, ..found }).unwrap();
         std::mem::forget(note);
         drop(file);
-        let Found::BrokeOff(found, note, file) = look(&path).unwrap() else { panic!() };
+        let Found::BrokeOff(found, note, file) = settled(&path) else { panic!() };
         assert_eq!(found.tried, 1);
         drop((note, file));
         assert!(!path.exists());
@@ -739,7 +749,7 @@ mod tests {
         let runs = note_in(&notes, &About { path: dir.join("gone.mp4").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         let path = runs.path.clone();
         std::mem::ManuallyDrop::new(runs).file = None;
-        assert!(matches!(look(&path).unwrap(), Found::Done) && !path.exists());
+        assert!(matches!(settled(&path), Found::Done) && !path.exists());
         // On a drive that isn't there now.
         let runs = note_in(&notes, &About { path: dir.join("no drive/film.mp4").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         let path = runs.path.clone();
