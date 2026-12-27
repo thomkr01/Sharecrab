@@ -3,6 +3,7 @@
 pub mod coder;
 pub mod reader;
 mod remux;
+mod scrolls;
 mod transcode;
 mod turns;
 pub mod webm;

@@ -2,6 +2,7 @@
 //! graphics card's encoder, or another kind of video, is added there.
 
 use super::reader::av1_units;
+use super::scrolls::Scrolls;
 use super::turns::{Encode, Takes, Turns};
 use crate::movie::Codec;
 use crate::mp4file::sized;
@@ -121,10 +122,13 @@ fn encoder<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, f
     };
     let mut encoder = Encoder::<B>::new(config).map_err(|e| format!("The video encoder doesn't accept this size ({w}x{h}): {e}"))?;
     encoder.set_rate_control(RateControlConfig::new(u64::from(kbps) * 1000)).map_err(|e| e.to_string())?;
+    let mut scrolls = Scrolls::default();
     Ok(Box::new(move |nv12, time, key| {
         if key {
             encoder.request_keyframe();
         }
+        let by = scrolls.next(&nv12[..(w * h) as usize], w as usize);
+        nc_analysis::motion::expect(by.map(|rows| nc_analysis::Mv::new(0, rows)));
         let raw = RawFrame::packed_nv12(nv12, w as usize, h as usize).map_err(|e| e.to_string())?;
         let coded = encoder.encode_raw_at(&raw, time / 10).map_err(|e| e.to_string())?;
         Ok((coded.data, coded.metadata.frame_type == nanocodec::FrameType::Key))
@@ -222,5 +226,24 @@ mod tests {
         let keys: Vec<i64> = done.iter().filter(|d| d.key).map(|d| d.time).collect();
         assert!(keys.len() >= 4 && keys.windows(2).all(|k| k[1] - k[0] > 4_000_000), "{keys:?}");
         assert!(keys.windows(2).all(|k| k[1] - k[0] <= 20_000_000), "{keys:?}");
+    }
+
+    #[test]
+    fn a_page_that_scrolls_fast_is_not_made_anew_each_time() {
+        let (w, h) = (640usize, 368usize);
+        // Something like text: dark marks of three pixels in lines, with room between the lines.
+        let dot = |x: usize, y: usize| if y % 20 < 13 && (x / 3 * 0x9E37 ^ y / 3 * 0x79B1).wrapping_mul(0x9E37_79B1) >> 16 & 3 == 0 { 30 } else { 235 };
+        let page = |scrolled: usize| [(0..w * h).map(|i| dot(i % w, i / w + scrolled)).collect(), vec![128; w * h / 2]].concat();
+        for codec in [Codec::H264, Codec::Vp9, Codec::Av1].into_iter().filter(|codec| makes(*codec).is_some()) {
+            let mut coder = lean(codec, w as u32, h as u32, 30, 30_000).unwrap();
+            let mut done = Vec::new();
+            for i in 0..30 {
+                done.extend(coder.picture(page(i * 50), i as i64 * 333_333).unwrap());
+            }
+            done.extend(coder.rest().0);
+            let of = |from: usize, to: usize| done[from..to].iter().map(|d| d.data.len()).sum::<usize>();
+            let (first, last) = (of(0, 1), of(20, 30) / 10);
+            assert!(last * 3 < first, "{codec:?}: {first} bytes for the first picture, then {last} for each");
+        }
     }
 }

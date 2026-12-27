@@ -139,6 +139,7 @@ libc = "0.2"
 zune-jpeg = "0.5.17"
 # Recordings: the encoders for pictures (H.264, or VP9: see `h264` below) and sound (AAC).
 nanocodec = { version = "0.14", default-features = false, features = ["vp9", "av1"] }
+nanocodec-analysis = "0.14"
 rusty_aac = "2.3"
 opus-pure = "0.2"
 
@@ -172,6 +173,8 @@ overflow-checks = false
 # oxipng compresses with libdeflate (C). This stand-in does the same job in Rust.
 [patch.crates-io]
 libdeflater = { path = "crates/libdeflater" }
+# nanocodec's search for movement, changed: it can be told how far a page scrolled.
+nanocodec-analysis = { git = "https://github.com/thomkr01/rusty_vp9", rev = "72d85e17018857bb02625cc7cc52c21667ce0562" }
 # GPUI as of 22 December 2026 (newer than 0.3.0), with changes for Linux and three for Windows: the graphics card is
 # let go of while no window is shown, it draws video pictures that are on it already, and the lower
 # of a window's two layers is free (glass/draw.rs).

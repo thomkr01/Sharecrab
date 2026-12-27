@@ -58,6 +58,7 @@ A fork is a copy of a library that we changed. Each one is pinned to an exact co
 | [rusty_h264](https://github.com/thomkr01/rusty_h264) | 0.4.8 and 0.5.0 | `1a31e1b4` | `main` |
 | [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.4.8 | `b35dc8b3` | `main` |
 | | 0.5.0 | `07d804e6` | `main` |
+| [nanocodec-analysis](https://github.com/thomkr01/rusty_vp9/tree/scroll-hint) | after 0.5.0 | `72d85e17` | `scroll-hint` of rusty_vp9 |
 
 ### GPUI (the user interface)
 
@@ -149,8 +150,23 @@ branch for the releases that use it.
 Tests after a change: `cargo test --release` in the fork, then save a recording as WebM in
 Sharecrab and play it, and build with `--no-default-features`.
 
-Sharecrab also uses nanocodec itself from crates.io on Linux. That is a separate version that you
-raise as any other library.
+Sharecrab also uses nanocodec itself from crates.io on Linux. That is a separate version. One part
+of it is changed: see below.
+
+### nanocodec-analysis (looks for movement in a recording, Linux)
+
+- Original: the part with this name of [nanocodec](https://github.com/cribbinsb/nanocodec) 0.14.0,
+  BSD-3-Clause.
+- It is on the branch `scroll-hint` of rusty_vp9. This branch does not share its history with `main`.
+
+| Change | Why |
+|---|---|
+| `motion::expect`: the caller tells how far the picture moved | The search looks only 16 rows up and down. A page that scrolls faster was blurred |
+
+To take a newer nanocodec: this part must have the same version as the other parts. Make a new
+branch whose first commit is the part as crates.io has it. Then apply our commit with
+`git cherry-pick`. Run `cargo test --release --all-features` in it, and in Sharecrab the tests of
+`src/mf/linux`. If a new version finds fast scrolls itself, drop the fork and `scrolls.rs`.
 
 ## Sources of other projects
 

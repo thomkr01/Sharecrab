@@ -3143,8 +3143,7 @@ dependencies = [
 [[package]]
 name = "nanocodec-analysis"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73227e555ce5d4e996e24951fb33fe3f61faa6697276884d4c5a1217ece2a0a3"
+source = "git+https://github.com/thomkr01/rusty_vp9?rev=72d85e17018857bb02625cc7cc52c21667ce0562#72d85e17018857bb02625cc7cc52c21667ce0562"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -4852,6 +4851,7 @@ dependencies = [
  "memchr",
  "moxcms",
  "nanocodec",
+ "nanocodec-analysis",
  "opus-pure",
  "oxipng",
  "png 0.18.1",
