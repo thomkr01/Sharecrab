@@ -25,6 +25,8 @@ impl App {
     #[cfg(windows)]
     pub(super) fn placed(&mut self, (w, h): (f32, f32), aside: bool, opens: Opens, window: &mut Window, cx: &mut Context<App>) {
         let hwnd = self.hwnd;
+        // (Its icon in the tray comes up before it, and can have been clicked by now.)
+        let opens = if matches!(opens, Opens::Hidden) && crate::native::show_once_made() { Opens::Centered } else { opens };
         if matches!(opens, Opens::Hidden) {
             crate::native::center_next_show();
             // (What it shows is drawn once it's opened.)

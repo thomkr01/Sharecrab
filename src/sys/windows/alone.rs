@@ -50,10 +50,16 @@ pub fn signal_existing_instance(wake: bool) -> Result<bool, String> {
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 1, name.as_ptr());
         if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let class = wide(HOST_CLASS);
-            let h = FindWindowW(class.as_ptr(), null());
-            if wake && !h.is_null() {
-                AllowSetForegroundWindow(ASFW_ANY);
-                PostMessageW(h, WM_SHOW_MAIN, 0, 0);
+            // (That copy can still be starting.)
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while wake && std::time::Instant::now() < until {
+                let h = FindWindowW(class.as_ptr(), null());
+                if !h.is_null() {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    PostMessageW(h, WM_SHOW_MAIN, 0, 0);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             return Ok(true);
         }

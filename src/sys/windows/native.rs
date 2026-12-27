@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -933,12 +933,26 @@ pub fn show_main() {
     unsafe { show_main_window() }
 }
 
+/// The window was asked for before it was made.
+static SHOW_ONCE_MADE: AtomicBool = AtomicBool::new(false);
+
+/// Whether it was, for the one that makes it. (Told once.)
+pub fn show_once_made() -> bool {
+    SHOW_ONCE_MADE.swap(false, Ordering::SeqCst)
+}
+
 unsafe fn show_main_window() {
     let (main, shared) = match HOST.with(|h| h.borrow().as_ref().map(|x| (main_window(), x.shared.clone()))) {
         Some(v) => v,
         None => return,
     };
-    if !main.is_null() {
+    if main.is_null() {
+        SHOW_ONCE_MADE.store(true, Ordering::SeqCst);
+        // (Made in just this moment.)
+        if !main_window().is_null() && show_once_made() {
+            return show_main_window();
+        }
+    } else {
         if CENTER_NEXT.swap(false, Ordering::SeqCst) && IsIconic(main) == 0 {
             center_window(main);
         }
