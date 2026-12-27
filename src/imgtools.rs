@@ -891,8 +891,12 @@ fn first_of_folder(dir: &Path, most: usize) -> String {
     /// `n`: how many so far. Gives the size, and whether all of the folder is in the list.
     fn walk(d: &Path, depth: usize, out: &mut String, n: &mut usize, most: usize) -> (u64, bool) {
         let (mut total, mut whole) = (0, true);
-        let Ok(rd) = std::fs::read_dir(d) else { return (0, true) };
-        let mut list: Vec<_> = rd.flatten().collect();
+        let Ok(rd) = std::fs::read_dir(d) else {
+            out.push_str(&format!("{}(can't be opened)\n", "  ".repeat(depth)));
+            return (0, false);
+        };
+        let mut list = Vec::new();
+        rd.for_each(|e| e.map_or_else(|_| whole = false, |e| list.push(e)));
         list.sort_by_key(|e| e.file_name());
         for e in list {
             if *n >= most || depth > 60 {
@@ -916,7 +920,11 @@ fn first_of_folder(dir: &Path, most: usize) -> String {
                     out.push_str(&format!("{pad}{name}  ({size} bytes)\n"));
                     total += size;
                 }
-                _ => {}
+                Ok(_) => out.push_str(&format!("{pad}{name}  (link)\n")),
+                Err(_) => {
+                    out.push_str(&format!("{pad}{name}  (can't be opened)\n"));
+                    whole = false;
+                }
             }
         }
         (total, whole)
@@ -925,7 +933,7 @@ fn first_of_folder(dir: &Path, most: usize) -> String {
     let mut n = 0;
     let (total, whole) = walk(dir, 1, &mut out, &mut n, most);
     if !whole {
-        return format!("{}  (too large to list whole: {n} items are shown, with more than {total} bytes)\n{out}", dir.display());
+        return format!("{}  (not all of it could be listed: {n} item{} shown, with more than {total} bytes)\n{out}", dir.display(), if n == 1 { " is" } else { "s are" });
     }
     format!("{}  ({total} bytes, {n} item{})\n{out}", dir.display(), crate::plaintext::s_of(n))
 }
@@ -1038,6 +1046,20 @@ mod tests {
         assert!(deep.contains("with more than 16 bytes") && deep.contains("  c") && deep.contains("(more than 8 bytes)"), "{deep}");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(whole.contains("(16 bytes, 5 items)") && whole.contains("(8 bytes)"), "{whole}");
+        // Links are named, and so is what can't be opened.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(dir.join("shut")).unwrap();
+            std::os::unix::fs::symlink("/", dir.join("a link")).unwrap();
+            assert!(folder_list(&dir).contains("a link  (link)"));
+            std::fs::set_permissions(dir.join("shut"), std::fs::Permissions::from_mode(0)).unwrap();
+            let kept_out = std::fs::read_dir(dir.join("shut")).is_err();
+            let list = folder_list(&dir);
+            assert!(!kept_out || list.contains("not all of it") && list.contains("(can't be opened)"), "{list}");
+            std::fs::set_permissions(dir.join("shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         assert!(some.contains("3 items are shown, with more than 8 bytes") && some.contains("(more than 4 bytes)") && !some.contains("  c"), "{some}");
     }
 
