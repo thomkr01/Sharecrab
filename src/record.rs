@@ -395,8 +395,12 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             ))),
             Ok(_) => {}
             Err(e) => {
-                let there = !rec.gif && rec.target.metadata().is_ok_and(|m| m.len() > 0);
-                failed(e, if there { "The recording couldn't be finished. What there is of it stays in the folder of the recordings." } else { "The recording couldn't be finished." });
+                let there = rec.begun.metadata().is_ok_and(|m| m.len() > 0);
+                failed(e, match (there, rec.gif) {
+                    (true, true) => "The GIF couldn't be finished now. The next start of Sharecrab tries it again.",
+                    (true, false) => "The recording couldn't be finished. What there is of it stays in the folder of the recordings.",
+                    _ => "The recording couldn't be finished.",
+                });
                 return;
             }
         }

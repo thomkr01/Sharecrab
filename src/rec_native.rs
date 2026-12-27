@@ -1931,11 +1931,11 @@ fn encode_gif(
     }
     // (Only a whole one comes to its place.)
     let made = crate::savefile::half_name(out);
-    let n = rec.finish(&made, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
-    if let Err(e) = crate::savefile::put_new(&made, out) {
-        rec.for_later = true;
-        return Err(format!("{e}. The next start of Sharecrab tries it again."));
-    }
+    // (Also when the program's own fault ends it here.)
+    rec.for_later = true;
+    let placed = rec.finish(&made, end, dither).map_err(|e| cut.clone().unwrap_or(e)).and_then(|n| crate::savefile::put_new(&made, out).map(|()| n));
+    rec.for_later = placed.is_err() && rec.stored() > 0;
+    let n = placed?;
     rec.done();
     let cut = rec.cut.take().or(cut);
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
@@ -2018,6 +2018,27 @@ mod sound_tests {
             std::fs::write(&made, what).unwrap();
             assert_eq!(crate::savefile::put_new(&made, &to).is_ok(), goes);
             assert!(!made.exists() && std::fs::read(&to).unwrap() == b"first");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A GIF whose name is taken or whose folder is gone when it ends: its pictures stay for the next start.
+    #[test]
+    fn a_gif_without_a_place_keeps_its_pictures() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("sharecrab-later-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("taken.gif"), b"another").unwrap();
+        for (to, pictures, stays) in [("free.gif", 1, false), ("taken.gif", 1, true), ("gone/film.gif", 1, true), ("gone/film.gif", 0, false)] {
+            let kept = gifrec::Kept::new();
+            let path = kept.path.clone();
+            let (tx, frames) = std::sync::mpsc::channel();
+            (0..pictures).for_each(|i| tx.send(Frame { px: vec![90; 20 * 10 * 4], time: i }).unwrap());
+            tx.send(Frame { px: Vec::new(), time: 1_000_000 }).unwrap();
+            let (free, ready) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+            let r = encode_gif(&dir.join(to), 20, 10, frames, free.0, ready.0, false, 0.0, Arc::default(), None, Default::default(), kept);
+            assert_eq!((r.is_ok(), path.exists()), (to == "free.gif", stays), "{to}");
+            let _ = std::fs::remove_file(path);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
