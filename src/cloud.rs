@@ -204,8 +204,29 @@ fn there() -> MutexGuard<'static, BTreeMap<String, Option<bool>>> {
     THERE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whoever changes a secret has the turn: signing out can't come between a look at it and what is kept then.
+static CHANGES: Mutex<()> = Mutex::new(());
+
 /// Keep (or with None forget) a secret. The store can ask the person something, and this waits for it.
 pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
+    let _turn = CHANGES.lock();
+    keep_in_turn(name, token)
+}
+
+/// Keep `new` in the place of `old`, unless that isn't the kept one any more: the person signed out meanwhile, or
+/// signed in anew.
+fn renew(name: &str, old: &str, new: &str) -> Result<(), String> {
+    let forgotten = || there().get(name) == Some(&Some(false));
+    renew_in(old, || kept(name).or_else(|| (!forgotten()).then(|| old.into())), || keep_in_turn(name, Some(new)))
+}
+
+/// `kept`: the store's answer, or `old` when it doesn't answer and nobody signed out here.
+fn renew_in(old: &str, kept: impl FnOnce() -> Option<String>, keep: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let _turn = CHANGES.lock();
+    if kept().as_deref() == Some(old) { keep() } else { Ok(()) }
+}
+
+fn keep_in_turn(name: &str, token: Option<&str>) -> Result<(), String> {
     crate::os::secrets::keep(name, token)?;
     there().insert(name.into(), Some(token.is_some()));
     Ok(())
@@ -391,7 +412,7 @@ fn granted(v: &serde_json::Value) -> Result<Access, String> {
 fn access(s: &Settings, svc: Service, k: &Account) -> Result<Access, String> {
     let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: sign in under Settings › Destinations.", svc.short()))?;
     let (id, secret) = keys(s, k);
-    let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh), ("client_id", id)];
+    let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh.clone()), ("client_id", id)];
     if !secret.is_empty() {
         form.push(("client_secret", secret));
     }
@@ -399,7 +420,7 @@ fn access(s: &Settings, svc: Service, k: &Account) -> Result<Access, String> {
     let v = ok(st, &text, "signing in again")?;
     if let Some(r) = field(&v, &["refresh_token"]) {
         // Some services hand out a new one each time. (This upload goes on without it.)
-        if let Err(e) = store(svc, Some(&r)) {
+        if let Err(e) = renew(svc.short(), &refresh, &r) {
             crate::faults::report(crate::faults::Code::SignIn, format!("The new sign-in to {} couldn't be kept: {e}", svc.short()));
         }
     }
@@ -755,6 +776,16 @@ pub mod tests {
         // At once, and kept while it is asked.
         assert!(has_in("a quick one", |_| true, |job| job()));
         assert!(has_in("a new one", |name| there().insert(name.into(), Some(true)).is_none(), |job| job()));
+    }
+
+    /// The person signed out while an upload renewed its sign-in, or signed in to another account.
+    #[test]
+    fn a_new_key_comes_only_for_the_one_that_is_kept() {
+        for (now, renewed) in [(Some("old"), true), (None, false), (Some("another account's"), false)] {
+            let mut kept = false;
+            renew_in("old", || now.map(String::from), || { kept = true; Ok(()) }).unwrap();
+            assert_eq!(kept, renewed, "{now:?}");
+        }
     }
 
     /// The store was closed at the first look: each drawing doesn't ask again, but opening the page does.
