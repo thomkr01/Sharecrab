@@ -231,6 +231,10 @@ impl App {
         let mut off = Vec::new();
         if let Some((restored, switched_off)) = r.settings.and_then(|text| Settings::restored(&text, &self.shared.settings()).ok()) {
             self.edit(cx, |s| *s = restored);
+            // (Own changes stay, beside the themes that came. Then the one in use now is open.)
+            if self.keep_changes(cx) {
+                self.theme_draft = super::themes::ThemeDraft::of_settings(&self.shared.settings());
+            }
             off = switched_off;
         }
         let added = history::add_to_list(&mut self.items, r.history.clone());
