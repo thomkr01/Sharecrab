@@ -46,7 +46,7 @@ pub(super) fn capture_part(s: &Settings, here: &crate::hardware::Here, cx: &mut 
     });
     div()
         .children(sees)
-        .child(toggle(cx, "show-cursor", "\u{E962}", crate::sys::Depends::ShowPointer.name(), "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
+        .child(toggle(cx, "show-cursor", "\u{E962}", crate::sys::Depends::ShowPointer.name(), "In screenshots, but not in a fullscreen game or a region you select on the still screen.", s.show_cursor, |s, v| s.show_cursor = v))
         .child(toggle(
             cx,
             "stay-fullscreen",
