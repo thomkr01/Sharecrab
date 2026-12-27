@@ -335,6 +335,7 @@ pub fn decode(path: &Path, mut each: impl FnMut(Vec<u8>, u32, u32, i64)) -> Answ
 }
 
 /// A video's pictures as RGBA from `start` (100 ns), for as long as `each` says so.
+#[cfg(test)]
 pub fn decode_from(path: &Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Answer<()> {
     let mut reader = Reader::open(path, true, false)?;
     if start > 0 {

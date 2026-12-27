@@ -48,7 +48,8 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
 /// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first. Where the
 /// video changes their size, they're all made as large as the largest one. What's on screen at `start`
-/// comes first, also when it's older. Tells how long they all take: the last one can stand still.
+/// comes first, also when it's older. Their pixels are solid, with blue first. Tells how long they all
+/// take: the last one can stand still.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, look: &crate::movie::Look, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<i64, String> {
     let _s = mf::Session::start()?;
@@ -68,7 +69,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     // The picture that came last, when it was too early for the next due time.
     let mut early = None;
     // (No picture: it's the end.)
-    let mut take = |picture: Option<std::rc::Rc<(Vec<u8>, u32, u32)>>, t: i64| {
+    let mut take = |video: &mf::Stills, picture: Option<std::rc::Rc<mf::Still>>, t: i64| {
         // The first picture at or after each due time, on a fixed grid so nothing drifts. One that comes later
         // has the early one before it: that is what's on screen at the due time.
         let on_screen = early.take().filter(|_| next + 10_000 < t).map(|p| (p, next));
@@ -78,9 +79,16 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
                 continue;
             }
             next = due_after(next, t.saturating_add(10_000), step);
-            let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
+            // (Only a picture that is used gets its colours.)
+            let (w, h, px) = match video.picture(&picture) {
+                Ok(made) => made,
+                Err(e) => {
+                    err = Some(e);
+                    return false;
+                }
+            };
             let (width_all, height_all) = *all.get_or_insert((w, h));
-            let img = crate::gpu::fit(rgba, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
+            let img = crate::gpu::fit(px, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
             let Some(mut img) = img else { continue };
             if let Some((x, y, cw, ch)) = crate::videoedit::crop_pixels(crop, width_all, height_all) {
                 img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
@@ -103,17 +111,21 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
         true
     };
     let (mut on, mut read) = (true, 0);
-    mf::decode_from(from, begin, |rgba, w, h, t| {
+    let mut video = mf::Stills::open(from, false, &Default::default())?;
+    if begin > 0 {
+        video.jump(begin)?;
+    }
+    while on {
+        let Some((picture, t)) = video.read()? else { break };
         read = t;
         // Times are rounded to 100 ns: a picture within 1 ms of an edge counts as on it.
         if look.stopped() || t > until || (secs > 0.0 && t + 10_000 >= until) {
-            return false;
+            break;
         }
-        for (picture, _, new) in shown.at(t, Some(std::rc::Rc::new((rgba, w, h)))) {
-            on = on && take(Some(picture), new);
+        for (picture, _, new) in shown.at(t, Some(std::rc::Rc::new(picture))) {
+            on = on && take(&video, Some(picture), new);
         }
-        on
-    })?;
+    }
     look.goes_on()?;
     // (Between the last picture and the end, that one stands still.)
     if read < begin && whole > 0 && whole <= begin {
@@ -121,10 +133,10 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     }
     if on {
         for (picture, _, new) in shown.at(i64::MAX, None) {
-            on = on && take(Some(picture), new);
+            on = on && take(&video, Some(picture), new);
         }
         if on {
-            take(None, long);
+            take(&video, None, long);
         }
     }
     if let Some(e) = err {
@@ -133,11 +145,6 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     let length = long - first.unwrap_or(0);
     // (Its length can be missing, or wrong.)
     Ok(if length > last { length } else { last + step })
-}
-
-fn bgrx(mut img: RgbaImage) -> Vec<u8> {
-    crate::cores::rows(&mut img, 4, |_, some| some.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]));
-    img.into_raw()
 }
 
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
@@ -156,7 +163,7 @@ pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f6
             None if format != Format::Gif => rec.insert(crate::gifrec::GifRecorder::for_exact(img.width(), img.height())?),
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
-        r.push(&bgrx(img), t)?;
+        r.push(&img, t)?;
         count += 1;
         Ok(())
     })?;
