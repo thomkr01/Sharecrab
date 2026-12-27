@@ -69,7 +69,7 @@ fn put_back(items: &mut Vec<Item>, removed: Vec<(Option<u64>, Item)>, imported: 
     let mut back = Vec::new();
     let (mut before, mut last, mut lost) = (HashMap::<u64, Vec<Item>>::new(), Vec::new(), Vec::new());
     for (next, item) in removed {
-        let known = at.get(&item.id).or_else(|| at.get(imported.get(&item.path.to_ascii_lowercase())?));
+        let known = at.get(&item.id).or_else(|| at.get(imported.get(&crate::os::files::one_name(Path::new(&item.path)))?));
         if let Some(n) = known {
             back.push(joined(&mut items[*n], item));
             continue;
