@@ -342,32 +342,50 @@ impl Effect {
 }
 
 pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
-    let mut out = img.clone();
+    let bright = |p: [u8; 4]| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
     match e {
-        Effect::Grey | Effect::Sepia => {
-            for p in out.pixels_mut() {
-                let y = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
-                let c = if e == Effect::Grey { [y, y, y] } else { [y * 1.07, y * 0.87, y * 0.67] };
-                for k in 0..3 {
-                    p[k] = c[k].clamp(0.0, 255.0) as u8;
-                }
-            }
+        Effect::Grey => each_pixel(img, |p| {
+            let y = bright(p) as u8;
+            [y, y, y, p[3]]
+        }),
+        Effect::Sepia => each_pixel(img, |p| {
+            let y = bright(p);
+            [(y * 1.07) as u8, (y * 0.87) as u8, (y * 0.67) as u8, p[3]]
+        }),
+        Effect::Invert => each_pixel(img, |[r, g, b, a]| [255 - r, 255 - g, 255 - b, a]),
+        Effect::Brightness => {
+            let more = (strength * 1.5) as i32;
+            let lit = |v: u8| (i32::from(v) + more).clamp(0, 255) as u8;
+            each_pixel(img, |[r, g, b, a]| [lit(r), lit(g), lit(b), a])
         }
-        Effect::Invert => {
-            for p in out.pixels_mut() {
-                for k in 0..3 {
-                    p[k] = 255 - p[k];
-                }
-            }
+        Effect::Contrast => {
+            // (Each value there is, once.)
+            let table = RgbaImage::from_fn(64, 1, |x, _| Rgba(std::array::from_fn(|k| (x as usize * 4 + k) as u8)));
+            let table = imageops::contrast(&table, strength);
+            each_pixel(img, |p| p.map(|v| table.as_raw()[v as usize]))
         }
-        Effect::Brightness => out = imageops::brighten(&out, (strength * 1.5) as i32),
-        Effect::Contrast => out = imageops::contrast(&out, strength),
-        Effect::Blur => out = imageops::fast_blur(&out, (strength.abs() / 8.0).max(0.1)),
-        Effect::Sharpen => out = imageops::unsharpen(&out, (strength.abs() / 30.0).max(0.3), 1),
-        Effect::FlipH => imageops::flip_horizontal_in_place(&mut out),
-        Effect::FlipV => imageops::flip_vertical_in_place(&mut out),
-        Effect::Rotate => out = imageops::rotate90(&out),
+        Effect::Blur => {
+            let soft = (strength.abs() / 8.0).max(0.1);
+            // (It is the middle of up to `soft` + 3 rows on each side, three times.)
+            in_strips(img, 3 * (soft.ceil() as u32 + 3), |strip| imageops::fast_blur(strip, soft))
+        }
+        Effect::Sharpen => sharpened(img, (strength.abs() / 30.0).max(0.3), 1),
+        Effect::FlipH | Effect::FlipV => {
+            let mut out = img.clone();
+            if e == Effect::FlipH { imageops::flip_horizontal_in_place(&mut out) } else { imageops::flip_vertical_in_place(&mut out) }
+            out
+        }
+        Effect::Rotate => imageops::rotate90(img),
     }
+}
+
+/// A new picture, with each pixel made from the one in the same place.
+fn each_pixel(img: &RgbaImage, made: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> RgbaImage {
+    let mut out = RgbaImage::new(img.width(), img.height());
+    crate::cores::rows(&mut out, 4, |first, to| {
+        let from = &img.as_raw()[first * 4..][..to.len()];
+        to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0).for_each(|(to, p)| *to = made(*p));
+    });
     out
 }
 
@@ -415,22 +433,31 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
         }
     });
     if a.sharpness > 0.5 {
-        out = sharpened(&out, (40.0 - a.sharpness * 0.38).max(1.0) as i32);
+        out = sharpened(&out, 1.0, (40.0 - a.sharpness * 0.38).max(1.0) as i32);
     }
     out
 }
 
-/// `imageops::unsharpen` for the finest detail, on all cores.
-fn sharpened(img: &RgbaImage, from: i32) -> RgbaImage {
-    // Each part is made with some rows around it: further than this the rows don't count for each other.
-    const AROUND: u32 = 8;
+/// `imageops::unsharpen` on all cores.
+fn sharpened(img: &RgbaImage, soft: f32, from: i32) -> RgbaImage {
+    // (Rows further away than this don't count for each other.)
+    in_strips(img, (soft * 4.0).ceil() as u32 + 4, |strip| imageops::unsharpen(strip, soft, from))
+}
+
+/// Makes a picture in strips on all cores, each with so many rows around it as count for its own.
+fn in_strips(img: &RgbaImage, around: u32, make: impl Fn(&RgbaImage) -> RgbaImage + Sync) -> RgbaImage {
     let (w, h) = img.dimensions();
     let row = w as usize * 4;
+    // (A strip that is mostly the rows around it isn't worth a core.)
+    let cores = (h / (2 * around)).clamp(1, crate::cores::MOST as u32) as usize;
+    if crate::cores::usable(cores) == 1 {
+        return make(img);
+    }
     let mut out = RgbaImage::new(w, h);
-    crate::cores::rows(&mut out, row, |first, to| {
+    crate::cores::rows_on(cores, &mut out, row, |first, to| {
         let first = first as u32;
-        let (top, end) = (first.saturating_sub(AROUND), (first + (to.len() / row) as u32 + AROUND).min(h));
-        let done = imageops::unsharpen(&*imageops::crop_imm(img, 0, top, w, end - top), 1.0, from);
+        let (top, end) = (first.saturating_sub(around), (first + (to.len() / row) as u32 + around).min(h));
+        let done = if end - top == h { make(img) } else { make(&crate::shrink::cut(img, (0, top, w, end - top))) };
         to.copy_from_slice(&done.as_raw()[(first - top) as usize * row..][..to.len()]);
     });
     out
@@ -848,6 +875,35 @@ mod tests {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
         let sharp = Adjust { sharpness: 80.0, ..Default::default() };
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
+    }
+
+    /// All effects are the very pictures that the library makes at once, whatever the size and the strength.
+    #[test]
+    fn effects_are_as_the_library_makes_them() {
+        for (w, h) in [(1, 1), (3, 2), (1, 400), (5000, 3), (9000, 70), (700, 611)] {
+            let img = RgbaImage::from_fn(w, h, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, (x * y / 50) as u8]));
+            let toned = |parts: [f32; 3]| {
+                let mut out = img.clone();
+                for p in out.pixels_mut() {
+                    let y = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+                    (0..3).for_each(|k| p[k] = (y * parts[k]).clamp(0.0, 255.0) as u8);
+                }
+                out
+            };
+            let mut inverted = img.clone();
+            imageops::invert(&mut inverted);
+            let right = [toned([1.0; 3]), toned([1.07, 0.87, 0.67]), inverted, imageops::flip_horizontal(&img), imageops::flip_vertical(&img), imageops::rotate90(&img)];
+            for (e, right) in [Effect::Grey, Effect::Sepia, Effect::Invert, Effect::FlipH, Effect::FlipV, Effect::Rotate].into_iter().zip(right) {
+                assert!(effect(&img, e, 50.0) == right, "{}, {w} x {h}", e.label());
+            }
+            for s in [-100.0, -33.0, 0.0, 1.0, 20.0, 40.0, 63.0, 100.0f32] {
+                let what = format!("{w} x {h}, {s}");
+                assert!(effect(&img, Effect::Brightness, s) == imageops::brighten(&img, (s * 1.5) as i32), "brightness, {what}");
+                assert!(effect(&img, Effect::Contrast, s) == imageops::contrast(&img, s), "contrast, {what}");
+                assert!(effect(&img, Effect::Blur, s) == imageops::fast_blur(&img, (s.abs() / 8.0).max(0.1)), "blur, {what}");
+                assert!(effect(&img, Effect::Sharpen, s) == imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
+            }
+        }
     }
 
     fn pic(w: u32, h: u32) -> RgbaImage {
