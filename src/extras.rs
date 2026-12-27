@@ -64,7 +64,8 @@ const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
 fn read_by(other: &mut std::process::Command, img: &RgbaImage) -> Vec<String> {
     use std::io::{BufRead, Write};
     use std::process::Stdio;
-    let gray = greys(img);
+    // (A code is dark on light: what is clear is white.)
+    let gray = if crate::pngfile::opaque(img) { greys(img) } else { greys(&crate::imgtools::flatten(img, image::Rgba([255; 4]))) };
     let Ok(mut other) = other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
     let (to, from) = (other.stdin.take(), other.stdout.take());
     let (tell, told) = std::sync::mpsc::channel();
@@ -330,6 +331,13 @@ mod tests {
     #[test]
     fn qr_round_trip() {
         let img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
+        assert_eq!(read(&img), vec!["https://example.com/a?b=c".to_string()]);
+    }
+
+    #[test]
+    fn a_code_on_nothing_is_read() {
+        let mut img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
+        img.pixels_mut().filter(|p| p[0] > 128).for_each(|p| *p = image::Rgba([0; 4]));
         assert_eq!(read(&img), vec!["https://example.com/a?b=c".to_string()]);
     }
 

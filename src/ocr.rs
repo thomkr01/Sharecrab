@@ -26,6 +26,20 @@ pub fn service_url(template: &str, text: &str) -> String {
     template.replace("{0}", &enc)
 }
 
+/// A picture with a see-through ground as it is read: on white, or on black when its letters are light.
+/// (What is stored under clear pixels is mostly black, as the letters are.)
+pub(crate) fn grounded(img: &RgbaImage) -> std::borrow::Cow<'_, RgbaImage> {
+    if crate::pngfile::opaque(img) {
+        return std::borrow::Cow::Borrowed(img);
+    }
+    let (light, solid) = img.pixels().fold((0u64, 0u64), |(light, solid), p| {
+        let of = u64::from(p[3]);
+        (light + (2 * u64::from(p[0]) + 7 * u64::from(p[1]) + u64::from(p[2])) * of / 10, solid + of)
+    });
+    let back = if light > solid * 160 { 0 } else { 255 };
+    std::borrow::Cow::Owned(crate::imgtools::flatten(img, image::Rgba([back, back, back, 255])))
+}
+
 /// Enlarge the picture before reading (small text reads much better), within the reader's size limit.
 pub(crate) fn prepare(img: &RgbaImage, scale: f32, max_side: u32) -> RgbaImage {
     let (w, h) = (img.width() as f32, img.height() as f32);
@@ -72,7 +86,7 @@ pub fn read_text(img: &RgbaImage, language: &str, scale: f32, single_line: bool)
         }
     };
     let max_side = OcrEngine::MaxImageDimension().unwrap_or(10000);
-    let big = prepare(img, scale, max_side);
+    let big = prepare(&grounded(img), scale, max_side);
     let (w, h) = (big.width() as i32, big.height() as i32);
     let mut bgra = big.into_raw();
     for px in bgra.chunks_exact_mut(4) {

@@ -317,7 +317,8 @@ impl Picture {
     fn from(img: image::DynamicImage) -> Picture {
         let (w, h) = (img.width() as usize, img.height() as usize);
         let (pixels, step) = match img {
-            image::DynamicImage::ImageRgba8(i) => (i.into_raw(), 4),
+            image::DynamicImage::ImageRgba8(i) => (if crate::pngfile::opaque(&i) { i } else { crate::ocr::grounded(&i).into_owned() }.into_raw(), 4),
+            i if i.color().has_alpha() => (crate::ocr::grounded(&i.into_rgba8()).into_owned().into_raw(), 4),
             i => (i.into_rgb8().into_raw(), 3),
         };
         Picture { pixels, step, w, h }
@@ -508,7 +509,7 @@ impl Reader {
         const LARGEST: u32 = 10_000;
         let img = decoded(path)?.into_rgba8();
         // (One that is larger already stays as it is: small letters can't be read when they're made smaller.)
-        let img = crate::ocr::prepare(&img, larger, LARGEST.max(img.width()).max(img.height()));
+        let img = crate::ocr::prepare(&crate::ocr::grounded(&img), larger, LARGEST.max(img.width()).max(img.height()));
         self.text(&Picture::from(img.into()), true)
     }
 
@@ -803,6 +804,21 @@ mod tests {
         ];
         // (Where a line was cut there's no space.)
         assert_eq!(text.replace(' ', ""), whole.map(|l| l.replace(' ', "") + "\n").concat());
+    }
+
+    #[test]
+    fn text_on_nothing_is_read() {
+        let mut pm = tiny_skia::Pixmap::new(400, 80).unwrap();
+        crate::letters::draw_text(&mut pm, crate::icons::geo::pos2(20.0, 15.0), "Invoice 2048", crate::icons::geo::Color32::BLACK, 40.0, false);
+        // (With black stored under what is clear.)
+        for letters in [0, 255] {
+            let img = image::RgbaImage::from_fn(400, 80, |x, y| {
+                let a = pm.pixel(x, y).unwrap().alpha();
+                let of = if a == 0 { 0 } else { letters };
+                image::Rgba([of, of, of, a])
+            });
+            assert!(super::read_here(&img).lines().filter(|l| l.contains("Invoice")).count() == 2, "{letters}");
+        }
     }
 
     #[test]
