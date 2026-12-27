@@ -578,7 +578,9 @@ impl Asking {
 
     /// The number of the program's process, as the X server knows it: not every program tells it. The one that the
     /// window tells means something only for a program on this computer, and not for one in a box of its own
-    /// (Flatpak), which counts its processes by itself.
+    /// (Flatpak), which counts its processes by itself. For a window from another computer the server knows only
+    /// what brings it here (ssh). But this computer can have another name for a program than for the others (a box
+    /// of its own, a new name since it started): one that tells the server's number itself runs here.
     fn process(&self, window: Window) -> Result<Option<u32>> {
         let whose = ClientIdSpec {
             client: window,
@@ -588,13 +590,14 @@ impl Asking {
         let known = self.connection.res_query_client_ids(&[whose]);
         let known = known.ok().and_then(|known| known.reply().ok());
         let known = known.and_then(|known| known.ids.first()?.value.first().copied());
-        if known.is_some_and(|process| process > 0) {
-            return Ok(known);
-        }
+        let known = known.filter(|process| *process > 0);
+        let told = self.number(window, "_NET_WM_PID")?;
         let machine = self.text(window, AtomEnum::WM_CLIENT_MACHINE.into())?;
         let here = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
-        let process = self.number(window, "_NET_WM_PID")?;
-        Ok(process.filter(|_| machine == here.trim()))
+        if machine == here.trim() {
+            return Ok(known.or(told));
+        }
+        Ok(known.filter(|_| machine.is_empty() || told == known))
     }
 
     /// Whether it is this window, or a dialog of it.
@@ -787,9 +790,12 @@ pub fn raise(id: &str, longest: Duration) -> Result<String> {
 mod tests {
     use std::sync::mpsc::channel;
 
-    use x11rb::protocol::{
-        xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT},
-        xtest::ConnectionExt as _,
+    use x11rb::{
+        protocol::{
+            xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT, PropMode},
+            xtest::ConnectionExt as _,
+        },
+        wrapper::ConnectionExt as _,
     };
 
     use super::*;
@@ -927,5 +933,30 @@ mod tests {
         // It ends also right after a change.
         layout("us");
         drop(listening);
+    }
+
+    /// Run it on a server of its own: `xvfb-run cargo test -p sharecrab-linux -- --ignored elsewhere`.
+    #[test]
+    #[ignore = "it opens windows on the X11 desktop"]
+    fn a_window_from_elsewhere_has_no_process_here() {
+        let asking = Asking::new().unwrap();
+        let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let own = std::process::id();
+        for (machine, told, process) in [
+            ("another.computer", None, None),
+            ("another.computer", Some(own + 1), None),
+            ("another.computer", Some(own), Some(own)),
+            (here.trim(), None, Some(own)),
+            ("", None, Some(own)),
+        ] {
+            let window = asking.connection.generate_id().unwrap();
+            asking.connection.create_window(0, window, asking.root, 0, 0, 9, 9, 0, WindowClass::INPUT_ONLY, 0, &Default::default()).unwrap();
+            asking.connection.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLIENT_MACHINE, AtomEnum::STRING, machine.as_bytes()).unwrap();
+            if let Some(told) = told {
+                let name = asking.connection.intern_atom(false, b"_NET_WM_PID").unwrap().reply().unwrap().atom;
+                asking.connection.change_property32(PropMode::REPLACE, window, name, AtomEnum::CARDINAL, &[told]).unwrap();
+            }
+            assert_eq!(asking.process(window).unwrap(), process, "{machine}");
+        }
     }
 }
