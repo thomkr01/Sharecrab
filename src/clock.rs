@@ -10,6 +10,29 @@ use std::time::{Duration, Instant};
 /// recording bar's timer 5 times.)
 pub const SLEPT: Duration = Duration::from_secs(5);
 
+/// Keeps a loop at its frame rate; when it falls far behind (or was paused) it starts over from
+/// now instead of catching up in a rush.
+pub struct Pace {
+    frame: Duration,
+    next: Instant,
+}
+
+impl Pace {
+    pub fn new(frame: Duration) -> Pace {
+        Pace { frame, next: Instant::now() }
+    }
+
+    pub fn wait(&mut self) {
+        let now = Instant::now();
+        if self.next > now {
+            std::thread::sleep(self.next - now);
+        } else if now - self.next > self.frame * 2 {
+            self.next = now;
+        }
+        self.next += self.frame;
+    }
+}
+
 #[derive(Default)]
 pub struct RecClock {
     paused: AtomicBool,

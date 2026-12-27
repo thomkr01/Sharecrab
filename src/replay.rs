@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 use crate::audio::{AudioPlan, Source};
 use crate::sound::{Chunk, Mixer, RATE};
 use crate::capture::Rect;
-use crate::clock::{RecClock, SLEPT};
+use crate::clock::{Pace, RecClock, SLEPT};
 use crate::movie::{by_kind, RECORDED, WEBM_ONLY};
 use crate::mf;
-use crate::rec_native::{Pace, REFRESH_AT_LEAST};
+use crate::rec_native::REFRESH_AT_LEAST;
 use crate::settings::Settings;
 use crate::sys::replay::{self as own, Picture, Press};
 

@@ -1282,29 +1282,6 @@ pub(crate) fn ring_in(on: bool, origin: (i32, i32)) -> Option<Ring> {
     Some(Ring { at: (x - origin.0, y - origin.1), look: RingLook { held, scale } })
 }
 
-/// Keeps a loop at its frame rate; when it falls far behind (or was paused) it starts over from
-/// now instead of catching up in a rush.
-pub struct Pace {
-    frame: Duration,
-    next: Instant,
-}
-
-impl Pace {
-    pub fn new(frame: Duration) -> Pace {
-        Pace { frame, next: Instant::now() }
-    }
-
-    pub fn wait(&mut self) {
-        let now = Instant::now();
-        if self.next > now {
-            std::thread::sleep(self.next - now);
-        } else if now - self.next > self.frame * 2 {
-            self.next = now;
-        }
-        self.next += self.frame;
-    }
-}
-
 /// The direct path for MP4: the picture never leaves the graphics card. The driver's newest
 /// picture of the area is copied (on the card) into a frame texture, the pointer is drawn into a
 /// small patch of it, and the texture goes to Windows' encoder, which converts and encodes it on
@@ -1390,7 +1367,7 @@ fn record_direct(
     // Sound on the same clock as the picture.
     let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::sound::Chunk>();
     let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
-    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
+    let mut pace = crate::clock::Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     let mut last_taken: Option<Instant> = None;
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
@@ -1701,9 +1678,10 @@ fn capture_loop(
     }
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
+    let (mut only_driver, mut driver_gave) = (false, false);
     let mut made = 0usize;
     clock.begin();
-    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
+    let mut pace = crate::clock::Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     let begun = Instant::now();
     while goes_on(&stop, last_time >= 0, begun) {
@@ -1718,9 +1696,15 @@ fn capture_loop(
             }
             continue;
         }
-        // (Only a graphics card shows one window. One that was lost is mostly back at once.)
-        if window && lost.is_some_and(|at| at.elapsed() >= REFRESH_AT_LEAST) {
-            dupe = extras.window.and_then(|w| Duplicator::of_window(w, area, false));
+        // (One that was lost, by a question of an administrator or another screen mode, is mostly back at once.)
+        if lost.is_some_and(|at| at.elapsed() >= REFRESH_AT_LEAST) {
+            dupe = match extras.window.filter(|_| window) {
+                Some(w) => Duplicator::of_window(w, area, false),
+                None => Duplicator::new(area, false),
+            };
+            if let Some(d) = dupe.as_mut() {
+                (d.hdr, d.game) = (extras.hdr, game);
+            }
             lost = dupe.is_none().then(Instant::now);
         }
         // What changed since the last tick, as the graphics driver reports it.
@@ -1758,6 +1742,7 @@ fn capture_loop(
         };
         // An HDR screen is only read through the driver (the older way has other colours).
         let hdr = dupe.as_ref().is_some_and(|d| d.screen_hdr.is_some());
+        only_driver |= hdr || game;
         let from_driver = report == Some(true) || ((game || hdr || window || cam_now != cam_seq) && report.is_some());
         let mut filled = false;
         if from_driver {
@@ -1773,8 +1758,10 @@ fn capture_loop(
                 filled = d.read(&mut buf);
             }
         }
-        if !filled && (game || !window) {
-            // Nothing from the driver (yet): the older way rather than nothing.
+        driver_gave |= filled;
+        if !filled && (game || !window) && !(only_driver && driver_gave) {
+            // Nothing from the driver (yet): the older way rather than nothing. (Once the driver gave a picture of a
+            // game or an HDR screen, that one stands until there is a new one.)
             if let Some(g) = gdi.as_mut() {
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;
