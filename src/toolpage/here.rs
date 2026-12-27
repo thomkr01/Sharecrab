@@ -90,14 +90,10 @@ pub(super) fn borderless(page: &mut ToolPage, _: &Wake, cx: &mut Context<App>) -
             let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "\u{2026}" } else { title.clone() };
             let on = crate::native::is_borderless(hw);
             let border = act(cx, move |t| {
-                if let Err(e) = crate::native::set_borderless(hw, !on) {
-                    t.here.wins_note = Some(e);
-                }
+                t.here.wins_note = crate::native::set_borderless(hw, !on).err();
             });
             let top = put(cx, move |t, top| {
-                if let Err(e) = crate::native::set_on_top(hw, top) {
-                    t.here.wins_note = Some(e);
-                }
+                t.here.wins_note = crate::native::set_on_top(hw, top).err();
             });
             row()
                 .gap(px(SPACE_XL))
