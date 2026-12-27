@@ -486,6 +486,8 @@ struct Duplicator {
     pointer: Option<(i32, i32)>,
     /// `staging` holds a picture.
     has_copy: bool,
+    /// Where the part of the area ends that the screen shows: a game can make the screen smaller.
+    reaches: (i32, i32),
     hdr: HdrMode,
     game: bool,
     /// The screen's SDR white and peak in nits while it shows HDR.
@@ -718,7 +720,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0 })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, reaches: (area.x + area.w, area.y + area.h), hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0 })
     }
 
     fn is_window(&self) -> bool {
@@ -895,10 +897,17 @@ impl Duplicator {
                 if hit {
                     if let Some(tex) = tex {
                         let a = self.area;
-                        let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: (a.x + a.w) as u32, bottom: (a.y + a.h) as u32, back: 1 };
                         let mut d = D3D11_TEXTURE2D_DESC::default();
                         tex.GetDesc(&mut d);
-                        if d.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT {
+                        // (What the screen no longer shows is black. A box that isn't in the picture can cost the device.)
+                        let reaches = ((a.x + a.w).min(d.Width as i32), (a.y + a.h).min(d.Height as i32));
+                        if std::mem::replace(&mut self.reaches, reaches) != reaches {
+                            self.blank();
+                        }
+                        let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: reaches.0.max(a.x) as u32, bottom: reaches.1.max(a.y) as u32, back: 1 };
+                        if bx.right == bx.left || bx.bottom == bx.top {
+                            // (None of the area is there.)
+                        } else if d.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT {
                             let (white, peak) = self.screen_hdr.unwrap_or((200.0, 1000.0));
                             let t = crate::gpu::Tone::new(self.hdr, self.game, white, peak);
                             let latest = self.latest.clone();
