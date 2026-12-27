@@ -158,6 +158,13 @@ pub fn text_file(text: &str) -> Result<PathBuf, String> {
 /// The source of a folder's package in the history.
 pub const PACKED: &str = "Folder upload";
 
+/// Whether this link in `base` leads to a folder that it lies in itself: its files would be packed again and again,
+/// and with `/` those of the whole computer.
+fn leads_back(base: &Path, link: &Path) -> bool {
+    let Ok(to) = link.canonicalize() else { return true };
+    link.ancestors().skip(1).take_while(|above| above.starts_with(base)).any(|above| above.canonicalize().is_ok_and(|above| above.starts_with(&to)))
+}
+
 /// The files in a folder and in those below it, with their names in the package. Each is looked for only when it is
 /// asked for: one that is gone by then is left out.
 fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), String>> + '_ {
@@ -170,12 +177,13 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
                 Err(e) => return Some(Err(e.to_string())),
             }
         }
-        let Some(p) = below.last_mut()?.next().map(|e| e.path()) else {
+        let Some(e) = below.last_mut()?.next() else {
             below.pop();
             continue;
         };
+        let p = e.path();
         if p.is_dir() {
-            next = Some(p);
+            next = (!e.file_type().is_ok_and(|t| t.is_symlink()) || !leads_back(base, &p)).then_some(p);
         } else if p.is_file() {
             let name = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
             return Some(Ok((p, name)));
@@ -344,5 +352,27 @@ mod tests {
         let w = crate::os::wav(&super::shutter(), super::RATE);
         assert_eq!(&w[..4], b"RIFF");
         assert!(w.len() > 5000);
+    }
+
+    /// A link that leads back is left out, and one to another folder is packed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_pack_its_own_folder_again() {
+        use std::os::unix::fs::symlink;
+        let all = std::env::temp_dir().join(format!("sharecrab-linked-{}", crate::naming::random_u64()));
+        let dir = all.join("packed");
+        for (file, to) in [("packed/one/a", "packed/one/up"), ("packed/two/b", "packed/two/loop"), ("elsewhere/c", "packed/there")] {
+            std::fs::create_dir_all(all.join(file).parent().unwrap()).unwrap();
+            std::fs::write(all.join(file), file).unwrap();
+            let leads = match to { "packed/one/up" => "/".into(), "packed/two/loop" => all.join("packed/two"), _ => all.join("elsewhere") };
+            symlink(leads, all.join(to)).unwrap();
+        }
+        // (Two that lead to each other.)
+        symlink(all.join("packed/two"), dir.join("one/across")).unwrap();
+        symlink(all.join("packed/one"), dir.join("two/across")).unwrap();
+        let mut names: Vec<_> = super::files_of(&dir).take(100).map(|f| f.unwrap().1).collect();
+        names.sort();
+        assert_eq!(names, ["one/a", "one/across/b", "there/c", "two/across/a", "two/b"]);
+        std::fs::remove_dir_all(&all).unwrap();
     }
 }
