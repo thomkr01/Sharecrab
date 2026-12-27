@@ -78,6 +78,8 @@ pub struct Editor {
     pub source: Option<PathBuf>,
     /// The picture in the history (its id) that it was saved as last.
     saved: Option<u64>,
+    /// The picture and its drawings as they were opened or saved last. (Its pixels aren't held for that.)
+    last: (std::sync::Weak<RgbaImage>, Vec<Shape>),
     _used: Option<crate::working::InUse>,
     pub pending: Option<Pending>,
     base: Arc<RgbaImage>,
@@ -222,6 +224,7 @@ impl Editor {
             _used: source.as_deref().map(crate::working::InUse::start),
             source,
             saved: None,
+            last: (Arc::downgrade(&base), Vec::new()),
             pending,
             original: base.clone(),
             base,
@@ -271,9 +274,9 @@ impl Editor {
 
     /// Edits that aren't saved yet (a text still being typed counts).
     pub fn unsaved(&self) -> bool {
-        // (What was drawn and deleted again leaves the opened picture as it was, too.)
-        let as_opened = self.saved.is_none() && self.shapes.is_empty() && Arc::ptr_eq(&self.base, &self.original);
-        !(self.steps.is_saved() || as_opened) || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
+        // (What was drawn and deleted again leaves the picture as it was, too.)
+        let as_it_was = self.last.0.as_ptr() == Arc::as_ptr(&self.base) && self.last.1 == self.shapes;
+        !(self.steps.is_saved() || as_it_was) || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
     }
 
     /// Closing it now would lose something: edits, or a new capture that isn't finished.
@@ -284,6 +287,7 @@ impl Editor {
     /// Saved as this picture in the history: nothing left to ask about.
     pub fn mark_saved(&mut self, id: u64) {
         self.steps.mark_saved();
+        self.last = (Arc::downgrade(&self.base), self.shapes.clone());
         self.saved = Some(id);
     }
 
@@ -2338,6 +2342,23 @@ mod tests {
         e.selected = vec![0];
         e.delete_selected();
         assert!(!e.unsaved());
+    }
+
+    #[test]
+    fn as_it_was_saved_asks_nothing() {
+        let mut e = white(200, 100);
+        let draw = |e: &mut Editor, x: f32| e.commit(Shape::new(Kind::Rect, pos2(x, 10.0), pos2(x + 20.0, 40.0), STYLE));
+        draw(&mut e, 10.0);
+        e.mark_saved(7);
+        draw(&mut e, 60.0);
+        assert!(e.unsaved());
+        e.selected = vec![1];
+        e.delete_selected();
+        assert!(!e.unsaved() && e.saved() == Some(7));
+        // What was opened isn't what was saved.
+        e.selected = vec![0];
+        e.delete_selected();
+        assert!(e.unsaved());
     }
 
     #[test]
