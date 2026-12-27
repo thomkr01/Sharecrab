@@ -48,8 +48,10 @@ pub struct Picture {
 /// The size a camera picture of `cam` is shown at in a recording of `rec`.
 pub fn shown_size(plan: &CamPlan, cam: (u32, u32), rec: (u32, u32)) -> (u32, u32) {
     let m = plan.margin * 2;
-    let (room_w, room_h) = (rec.0.saturating_sub(m).max(8), rec.1.saturating_sub(m).max(8));
-    let w = (rec.0 * plan.width.clamp(5, 100) / 100).clamp(8, room_w);
+    // (A recording can be 2 pixels high.)
+    let room = |side: u32| side.saturating_sub(m).max(8).min(side);
+    let (room_w, room_h) = (room(rec.0), room(rec.1));
+    let w = (rec.0 * plan.width.clamp(5, 100) / 100).max(8).min(room_w);
     if plan.round {
         let d = w.min(room_h);
         return (d, d);
@@ -480,6 +482,17 @@ mod tests {
 
     fn plan() -> CamPlan {
         CamPlan { device: String::new(), corner: Corner::BottomRight, round: false, width: 20, margin: 20, mirror: false }
+    }
+
+    #[test]
+    fn a_small_recording_has_room_for_its_camera() {
+        for (rec, round) in [(2, 2), (400, 6), (300, 4), (6, 400)].into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            let plan = CamPlan { round, ..plan() };
+            let (w, h) = shown_size(&plan, (640, 480), rec);
+            assert!(w <= rec.0 && h <= rec.1, "{w} x {h} in {rec:?}");
+            let p = Picture { px: vec![255; (w * h * 4) as usize], w, h };
+            blend(&mut vec![0; (rec.0 * rec.1 * 4) as usize], rec.0 as usize, &p, place(&plan, (w, h), rec));
+        }
     }
 
     #[test]
