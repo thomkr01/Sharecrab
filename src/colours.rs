@@ -20,6 +20,14 @@ pub fn profile(decoder: &mut impl ImageDecoder) -> Option<ColorProfile> {
     ColorProfile::new_from_slice(&decoder.icc_profile().ok()??).ok()
 }
 
+/// A picture as a person sees it: upright, in the screen's colours.
+pub fn as_seen(mut decoder: impl ImageDecoder) -> image::ImageResult<RgbaImage> {
+    let (upright, colours) = (decoder.orientation()?, profile(&mut decoder));
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(upright);
+    Ok(on_screen(img, colours.as_ref()))
+}
+
 /// Makes the rows of a picture from those of another one that is as high, on all cores.
 fn from_rows<A: Sync, B: Send>(from: &[A], to: &mut [B], row: (usize, usize), f: impl Fn(&[A], &mut [B]) + Sync) {
     crate::cores::rows(to, row.1, |first, to| f(&from[first * row.0..][..to.len() / row.1.max(1) * row.0], to));

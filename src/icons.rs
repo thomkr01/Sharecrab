@@ -251,7 +251,7 @@ impl Theme {
                 resvg::render(logo, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
                 straight(pixmap)
             }
-            Logo::Picture(p) => image::imageops::resize(p, size, size, image::imageops::FilterType::Lanczos3),
+            Logo::Picture(p) => crate::shrink::resize(p, size, size, image::imageops::FilterType::Lanczos3),
         }
     }
 
@@ -476,11 +476,9 @@ pub fn own_logo(bytes: &[u8], drawing: bool) -> Result<String, String> {
         let mut limits = image::Limits::default();
         (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(8192), Some(8192), Some(300 * 1024 * 1024));
         reader.limits(limits);
-        let picture = reader.decode().map_err(|_| "The picture can't be read, or it is larger than 8192 by 8192 pixels.".to_string())?.into_rgba8();
-        let k = side as f32 / picture.width().max(picture.height()) as f32;
-        let (w, h) = (((picture.width() as f32 * k).round() as u32).clamp(1, side), ((picture.height() as f32 * k).round() as u32).clamp(1, side));
-        let small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Lanczos3);
-        image::imageops::overlay(&mut square, &small, i64::from((side - w) / 2), i64::from((side - h) / 2));
+        let picture = reader.into_decoder().and_then(crate::colours::as_seen).map_err(|_| "The picture can't be read, or it is larger than 8192 by 8192 pixels.".to_string())?;
+        let small = crate::shrink::within(&picture, side, image::imageops::FilterType::Lanczos3);
+        crate::shrink::put(&mut square, &small, ((side - small.width()) / 2, (side - small.height()) / 2));
     }
     if square.pixels().all(|p| p[3] == 0) {
         return Err("The picture is empty.".into());
@@ -4247,6 +4245,15 @@ mod tests {
         assert_eq!(super::own_logo(drawing, true).err().unwrap(), "The picture is empty.");
         let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="teal"/></svg>"#;
         assert!(super::own_logo(drawing, true).is_ok() && super::own_logo(b"not a drawing", true).is_err());
+        // Nothing dark comes in at its edge from under the clear pixels.
+        let disc = image::RgbaImage::from_fn(300, 300, |x, y| {
+            let far = (x as f32 - 149.5).hypot(y as f32 - 149.5);
+            image::Rgba([255, 255, 255, ((140.5 - far).clamp(0.0, 1.0) * 255.0) as u8])
+        });
+        let mut png = Vec::new();
+        disc.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        mine["logo_picture"] = super::own_logo(&png, false).unwrap().into();
+        assert!(Theme::parse(&mine, true).unwrap().logo_rgba(32).pixels().filter(|p| p[3] > 30).all(|p| p[0] > 245));
         // A small file that says it holds a very large picture, and a packed drawing, are refused.
         let huge = |w: u32, h: u32| {
             let chunk = |kind: &[u8], data: &[u8]| {
