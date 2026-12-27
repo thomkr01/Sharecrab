@@ -8,7 +8,9 @@ use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
+mod details;
 mod soft;
+pub use details::metadata;
 #[cfg(test)]
 use soft::in_strips_of;
 use soft::{sharpened, softened};
@@ -812,47 +814,6 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
     Some(if on_its_side { (h, w) } else { (w, h) })
 }
 
-/// What a file says about itself: size, dates, picture size, PNG texts, camera data.
-pub fn metadata(path: &Path) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    if let Ok(m) = std::fs::metadata(path) {
-        v.push(("Size".into(), format!("{} bytes", m.len())));
-        if let Ok(t) = m.modified() {
-            v.push(("Changed".into(), crate::history::local_time_text(t)));
-        }
-    }
-    let size = if crate::ownreaders::kind(path).is_some() { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
-    if let Some((w, h)) = size {
-        v.push(("Picture".into(), format!("{w} × {h}")));
-    }
-    // (Any file can be asked about, also a video of many GB: what is said in a picture stands early in it.)
-    let mut data = Vec::new();
-    if std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 << 20), &mut data)).is_err() {
-        return v;
-    }
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut i = 8;
-        while i + 12 <= data.len() {
-            let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
-            let Some(body) = data.get(i + 8..(i + 8).saturating_add(len)) else { break };
-            if &data[i + 4..i + 8] == b"tEXt" {
-                let s: String = body.iter().map(|b| if *b == 0 { '=' } else { *b as char }).take(400).collect();
-                let (k, t) = s.split_once('=').unwrap_or(("Text", &s));
-                v.push((k.to_string(), t.to_string()));
-            }
-            i += 12 + len;
-        }
-    }
-    // (Some programs write it with small faults. What can be read is shown.)
-    let read = exif::Reader::new().continue_on_error(true).read_from_container(&mut std::io::Cursor::new(&data));
-    if let Ok(x) = read.or_else(|e| e.distill_partial_result(|_| {})) {
-        for f in x.fields().take(80) {
-            v.push((f.tag.to_string(), f.display_value().with_unit(&x).to_string().chars().take(200).collect()));
-        }
-    }
-    v
-}
-
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
     crc.update(data);
@@ -965,6 +926,24 @@ mod tests {
         let ico = icon(&RgbaImage::from_pixel(97, 97, Rgba([9, 9, 9, 255])), &[16]).unwrap();
         assert!(image::load_from_memory(&ico).unwrap().into_rgba8().pixels().all(|p| p[3] == 255));
     }
+
+    #[test]
+    fn each_kind_of_text_in_a_png_is_shown() {
+        let packed = |text: &str| {
+            let mut to = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+            std::io::Write::write_all(&mut to, text.as_bytes()).unwrap();
+            to.finish().unwrap()
+        };
+        let text = |kind: &[u8], head: &[u8], text: &[u8]| super::details::png_text(kind, &[head, text].concat()).unwrap();
+        let is = |name: &str, text: &str| (name.to_string(), text.to_string());
+        assert_eq!(text(b"tEXt", b"Title\0", b"Boat"), is("Title", "Boat"));
+        assert_eq!(text(b"zTXt", b"Comment\0\0", &packed("Long")), is("Comment", "Long"));
+        assert_eq!(text(b"iTXt", b"Author\0\0\0no\0Forfatter\0", "Bjørn".as_bytes()), is("Author", "Bjørn"));
+        assert_eq!(text(b"iTXt", b"Author\0\x01\0\0\0", &packed("Kari")), is("Author", "Kari"));
+        assert_eq!(text(b"zTXt", b"Big\0\0", &packed(&"x".repeat(1 << 20))).1.len(), 400);
+        assert!(super::details::png_text(b"iTXt", b"Author\0").is_none() && super::details::png_text(b"IDAT", b"a\0b").is_none());
+    }
+
     #[test]
     fn sharpens_as_the_library_does() {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
