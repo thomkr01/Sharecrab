@@ -374,16 +374,21 @@ impl Desk {
     /// order blue, green, red, alpha. What no screen shows is black.
     pub fn cut(&self, area: Area, frames: &[&[u8]]) -> RgbaImage {
         let (width, height) = self.cut_size(area);
-        let mut cut = RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
+        let black = || RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
+        let mut cut = None;
         let scale = self.cut_scale(area);
         for (screen, frame) in frames.iter().enumerate() {
             let Some((part, to)) = self.laid(area, screen) else {
                 continue;
             };
             let source = crop(frame, self.screens[screen].pixels.0, part);
+            // (Mostly the area is on one screen: that is the picture.)
+            if (to.x, to.y) == (0, 0) && source.dimensions() == (width, height) && self.scale(screen) == scale {
+                return source;
+            }
             let (left, top) = (to.x.into(), to.y.into());
             if self.scale(screen) == scale {
-                imageops::replace(&mut cut, &source, left, top);
+                imageops::replace(cut.get_or_insert_with(black), &source, left, top);
                 continue;
             }
             let times = scale / self.scale(screen);
@@ -395,25 +400,22 @@ impl Desk {
             };
             let (width, height) = (to.width.max(1) as u32, to.height.max(1) as u32);
             let source = imageops::resize(&source, width, height, filter);
-            imageops::replace(&mut cut, &source, left, top);
+            imageops::replace(cut.get_or_insert_with(black), &source, left, top);
         }
-        cut
+        cut.unwrap_or_else(black)
     }
 }
 
 /// `part` must lie inside the frame.
 fn crop(frame: &[u8], across: u32, part: Rect) -> RgbaImage {
-    let (x, width) = (part.x as usize, part.width as usize);
-    let mut pixels = Vec::with_capacity(width * part.height as usize * 4);
-    for row in frame
-        .chunks_exact(across as usize * 4)
-        .skip(part.y as usize)
-        .take(part.height as usize)
-    {
-        for &[blue, green, red, _] in row[x * 4..][..width * 4].as_chunks::<4>().0 {
-            pixels.extend([red, green, blue, 255]);
+    let (across, row) = (across as usize * 4, part.width as usize * 4);
+    let from = part.y as usize * across + part.x as usize * 4;
+    let mut pixels = vec![0; row * part.height as usize];
+    sharecrab_cores::rows(&mut pixels, row, |first, lines| {
+        for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
+            sharecrab_cores::copy_swapped(&frame[from + y * across..][..row], line);
         }
-    }
+    });
     RgbaImage::from_raw(part.width as u32, part.height as u32, pixels)
         .expect("the part lies inside the frame")
 }
