@@ -1,7 +1,7 @@
 //! Work spread over the cores of the processor: on the rows of a picture, or on a list.
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The least for one more thread, in numbers of the result: starting it takes time too.
 const LEAST: usize = 1 << 16;
@@ -11,7 +11,10 @@ pub const MOST: usize = 8;
 
 /// How many cores there are, up to `most`.
 pub fn usable(most: usize) -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get()).min(most).max(1)
+    // (Linux reads several files for the answer, and each picture of a video asks some times.)
+    static ALL: OnceLock<usize> = OnceLock::new();
+    let all = *ALL.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    all.min(most).max(1)
 }
 
 /// Makes the rows of `to`, each `row` numbers long. `make` gets some of them and the number of the first. The
