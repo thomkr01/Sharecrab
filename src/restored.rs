@@ -109,7 +109,9 @@ impl Settings {
         }
         // (A folder on another computer: each capture would go there.)
         let folder = self.screenshots_folder.trim_start().replace('/', r"\");
-        if self.screenshots_folder != here.screenshots_folder && [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net)) {
+        // (Or one of another system: "D:\Shots" would be a folder beside the program on Linux.)
+        let elsewhere = !folder.is_empty() && !std::path::Path::new(self.screenshots_folder.trim()).is_absolute();
+        if self.screenshots_folder != here.screenshots_folder && (elsewhere || [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net))) {
             let theirs = std::mem::replace(&mut self.screenshots_folder, here.screenshots_folder.clone());
             off.push(format!("The screenshots folder ({theirs}): choose it in Settings › Files and folders."));
         }
@@ -250,8 +252,12 @@ mod tests {
             assert!(file.only_as_in(&here).len() == 1 && file.screenshots_folder.is_empty(), "{net}");
         }
         // A folder of this computer comes along.
-        let mut local = Settings { screenshots_folder: "/pictures".into(), ..Default::default() };
-        assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == "/pictures");
+        let (own, other) = if cfg!(windows) { (r"C:\pictures", "/pictures") } else { ("/pictures", r"C:\pictures") };
+        let mut local = Settings { screenshots_folder: own.into(), ..Default::default() };
+        assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == own);
+        // One of the other system has no place here.
+        let mut file = Settings { screenshots_folder: other.into(), ..Default::default() };
+        assert!(file.only_as_in(&here).len() == 1 && file.screenshots_folder.is_empty());
     }
 
     /// What a file from somebody else must not bring along: a value there, and the one here that has to stay.
