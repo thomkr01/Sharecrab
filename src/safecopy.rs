@@ -36,7 +36,15 @@ pub fn iso_week(y: u32, m: u32, d: u32) -> u32 {
 
 fn weekly_name(stem: &str, ext: &str) -> String {
     let t = crate::naming::now();
-    format!("{stem}-{:04}-{:02}-W{:02}.{ext}", t.year, t.month, iso_week(t.year, t.month, t.day))
+    format!("{stem}-{}.{ext}", week_of(t.year, t.month, t.day))
+}
+
+/// The week a day is in, with the year and the month of its Monday: the same for all its days, also when
+/// a month ends in it.
+fn week_of(y: u32, m: u32, d: u32) -> String {
+    let day = crate::dates::days(y.into(), m.into(), d.into());
+    let (year, month, _) = crate::dates::date(day - crate::dates::weekday(day) as i64);
+    format!("{year:04}-{month:02}-W{:02}", iso_week(y, m, d))
 }
 
 /// Before a file is replaced: keep the current one as the last good copy, and once a week as a
@@ -123,6 +131,15 @@ mod tests {
         let found = super::dated(&dir.join("settings.json")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.iter().map(|p| p.file_stem().unwrap().to_str().unwrap()).eq(weeks.iter().map(|w| format!("settings-{w}"))), "{found:?}");
+    }
+
+    #[test]
+    fn a_week_has_one_name() {
+        for (first, last, name) in [((2026, 11, 30), (2026, 12, 6), "2026-11-W49"), ((2026, 12, 28), (2027, 1, 3), "2026-12-W53"), ((2029, 12, 31), (2030, 1, 6), "2029-12-W01")] {
+            for (y, m, d) in [first, last] {
+                assert_eq!(super::week_of(y, m, d), name);
+            }
+        }
     }
 
     #[test]
