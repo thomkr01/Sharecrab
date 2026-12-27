@@ -61,6 +61,13 @@ fn stamp(t: SYSTEMTIME) -> Stamp {
 /// Windows' own memory manager gives most of it back by itself.
 pub fn give_memory_back() {}
 
+/// How many bytes of memory programs can still take without others being moved out.
+pub fn free_memory() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut now = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    if unsafe { GlobalMemoryStatusEx(&mut now) } == 0 { u64::MAX } else { now.ullAvailPhys.min(now.ullAvailPageFile) }
+}
+
 pub fn on_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };

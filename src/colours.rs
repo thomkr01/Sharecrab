@@ -3,8 +3,11 @@
 use image::{DynamicImage, ImageDecoder, RgbaImage};
 use moxcms::ColorProfile;
 
-/// The most a decoded picture may take.
+/// The most a decoded picture may take that Sharecrab reads by itself.
 pub const LIMIT: u64 = 512 * 1024 * 1024;
+
+/// The most pixels of a picture that a person opens. The picture tools make none that has more.
+pub const LARGEST: u64 = 400_000_000;
 
 /// The colours a picture file says it has, when they aren't plainly the screen's.
 pub fn profile(decoder: &mut impl ImageDecoder) -> Option<ColorProfile> {

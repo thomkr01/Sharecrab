@@ -2,7 +2,7 @@
 //! icons, metadata, checksums and folder lists. Nothing here overwrites a file: results get a new
 //! name next to the original.
 
-use crate::colours::{from_light, on_screen, profile, LIMIT};
+use crate::colours::{from_light, on_screen, profile, LARGEST, LIMIT};
 use crate::pngfile::opaque;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
@@ -157,14 +157,46 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
     crate::picturefiles::still(path)
 }
 
-/// `open`, in this program and for the kinds the picture library knows.
-pub(crate) fn read(path: &Path) -> Result<RgbaImage, String> {
+/// A large picture is only read when there is room for it so many times.
+const COPIES: u64 = 4;
+
+/// Why a picture isn't read although nothing is wrong with it.
+pub const TOO_LARGE: &str = "Image exceeds the decoded size limit";
+pub const NO_MEMORY: &str = "Not enough memory for this picture";
+
+/// `open`, in this program and for the kinds the picture library knows. `limit`: the most bytes it may have unpacked.
+pub(crate) fn read(path: &Path, limit: u64) -> Result<RgbaImage, String> {
     let e = |e: image::ImageError| e.to_string();
-    let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
-    let light = matches!(reader.format(), Some(image::ImageFormat::Hdr | image::ImageFormat::OpenExr));
+    let mut reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let kind = reader.format();
+    let light = matches!(kind, Some(image::ImageFormat::Hdr | image::ImageFormat::OpenExr));
+    let mut most = image::Limits::default();
+    most.max_alloc = Some(limit.max(LIMIT));
+    reader.limits(most);
     let mut decoder = reader.into_decoder().map_err(e)?;
-    if decoder.total_bytes() > LIMIT {
-        return Err("Image exceeds the decoded size limit".into());
+    let (w, h) = decoder.dimensions();
+    let pixels = u64::from(w) * u64::from(h);
+    let bytes = decoder.total_bytes();
+    if bytes > limit || bytes > LIMIT && pixels > LARGEST {
+        return Err(TOO_LARGE.into());
+    }
+    // (A grey one takes four times as much later.)
+    if bytes.max(pixels * 4) > LIMIT {
+        // (Most readers find out by themselves, before they fill the memory, that a small file can't have so much in
+        // it. These fill up what is missing. So many pixels are in one byte at most.)
+        let packed = match kind {
+            Some(image::ImageFormat::Bmp) => 256,
+            Some(image::ImageFormat::Jpeg) => 512,
+            Some(image::ImageFormat::Gif) => 4096,
+            _ => u64::MAX,
+        };
+        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() < pixels / packed {
+            return Err(crate::picturefiles::DAMAGED.into());
+        }
+        // (For what is read, what comes of it, and its copies. The system can end a program that takes more.)
+        if limit > LIMIT && crate::os::pc::free_memory() < pixels * 4 * COPIES {
+            return Err(NO_MEMORY.into());
+        }
     }
     let (upright, colours) = (decoder.orientation().map_err(e)?, profile(&mut decoder));
     let mut img = DynamicImage::from_decoder(decoder).map_err(e)?;
@@ -250,7 +282,7 @@ pub fn combine(list: &[RgbaImage], vertical: bool, gap: u32) -> Option<RgbaImage
     let sum = |f: fn(&RgbaImage) -> u32| list.iter().map(f).sum::<u32>() + gap * (n - 1);
     let max = |f: fn(&RgbaImage) -> u32| list.iter().map(f).max().unwrap_or(1);
     let (w, h) = if vertical { (max(|i| i.width()), sum(|i| i.height())) } else { (sum(|i| i.width()), max(|i| i.height())) };
-    if w as u64 * h as u64 > 400_000_000 {
+    if w as u64 * h as u64 > LARGEST {
         return None;
     }
     let mut out = RgbaImage::new(w, h);
@@ -451,19 +483,28 @@ fn sharpened(img: &RgbaImage, soft: f32, from: i32) -> RgbaImage {
 
 /// Makes a picture in strips on all cores, each with so many rows around it as count for its own.
 fn in_strips(img: &RgbaImage, around: u32, make: impl Fn(&RgbaImage) -> RgbaImage + Sync) -> RgbaImage {
+    // A core makes no more at once than a picture in 4K has: `make` can take ten times the memory of its strip.
+    in_strips_of(1 << 23, img, around, make)
+}
+
+/// The same with about so many pixels in a strip at most.
+fn in_strips_of(pixels: u32, img: &RgbaImage, around: u32, make: impl Fn(&RgbaImage) -> RgbaImage + Sync) -> RgbaImage {
     let (w, h) = img.dimensions();
     let row = w as usize * 4;
     // (A strip that is mostly the rows around it isn't worth a core.)
     let cores = (h / (2 * around)).clamp(1, crate::cores::MOST as u32) as usize;
-    if crate::cores::usable(cores) == 1 {
+    let most = (pixels / w.max(1)).max(4 * around);
+    if h <= most && crate::cores::usable(cores) == 1 {
         return make(img);
     }
     let mut out = RgbaImage::new(w, h);
     crate::cores::rows_on(cores, &mut out, row, |first, to| {
-        let first = first as u32;
-        let (top, end) = (first.saturating_sub(around), (first + (to.len() / row) as u32 + around).min(h));
-        let done = if end - top == h { make(img) } else { make(&crate::shrink::cut(img, (0, top, w, end - top))) };
-        to.copy_from_slice(&done.as_raw()[(first - top) as usize * row..][..to.len()]);
+        for (n, to) in to.chunks_mut(most as usize * row).enumerate() {
+            let first = first as u32 + n as u32 * most;
+            let (top, end) = (first.saturating_sub(around), (first + (to.len() / row) as u32 + around).min(h));
+            let done = if end - top == h { make(img) } else { make(&crate::shrink::cut(img, (0, top, w, end - top))) };
+            to.copy_from_slice(&done.as_raw()[(first - top) as usize * row..][..to.len()]);
+        }
     });
     out
 }
@@ -926,6 +967,60 @@ mod tests {
                 let said = file_of(&pic(w, h), ext, 90).map(|_| ());
                 assert!(if ext == "png" { said.is_ok() } else { said.is_err_and(|why| why.contains(&longest.to_string())) }, "{ext}");
             }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A very large picture is made in many strips, and no row shows where one ends.
+    #[test]
+    fn many_strips_are_one_picture() {
+        let img = RgbaImage::from_fn(90, 1000, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, (x * y / 50) as u8]));
+        for pixels in [1, 90 * 77, 90 * 500] {
+            assert!(in_strips_of(pixels, &img, 15, |strip| imageops::fast_blur(strip, 2.0)) == imageops::fast_blur(&img, 2.0), "{pixels}");
+            assert!(in_strips_of(pixels, &img, 12, |strip| imageops::unsharpen(strip, 2.0, 1)) == imageops::unsharpen(&img, 2.0, 1), "{pixels}");
+        }
+    }
+
+    /// What a person opens can be larger than what is read without them, and a small file doesn't get the memory
+    /// that it asks for.
+    #[test]
+    fn how_large_a_picture_can_be() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-large-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let little = pic(64, 64);
+        // Each says that it is this large, and has 64 × 64 pixels in it.
+        let says = |ext: &str, side: u32| {
+            let mut bytes = if ext == "grey" { Vec::new() } else { file_of(&little, ext, 90).unwrap() };
+            if ext == "grey" {
+                image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode(&[9; 64 * 64], 64, 64, image::ExtendedColorType::L8).unwrap();
+            }
+            let short = side as u16;
+            match ext {
+                "png" => {
+                    bytes[16..24].copy_from_slice(&[side.to_be_bytes(), side.to_be_bytes()].concat());
+                    let mut head = Vec::new();
+                    crate::pngfile::chunk(&mut head, b"IHDR", &[&bytes[16..29]]);
+                    bytes[8..33].copy_from_slice(&head);
+                }
+                "bmp" => bytes[18..26].copy_from_slice(&[side.to_le_bytes(), side.to_le_bytes()].concat()),
+                "gif" => bytes[6..10].copy_from_slice(&[short.to_le_bytes(), short.to_le_bytes()].concat()),
+                _ => {
+                    let at = bytes.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap() + 5;
+                    bytes[at..at + 4].copy_from_slice(&[short.to_be_bytes(), short.to_be_bytes()].concat());
+                }
+            }
+            let file = dir.join(format!("{side}.{ext}"));
+            std::fs::write(&file, bytes).unwrap();
+            file
+        };
+        let said = |what: Result<RgbaImage, String>| what.err().unwrap();
+        for ext in ["png", "bmp", "gif", "jpg", "grey"] {
+            let file = says(ext, 20_000);
+            let why = said(open(&file));
+            assert!(if ext == "png" { why.contains("enough data") } else { why == crate::picturefiles::DAMAGED }, "{ext}: {why}");
+            let alone = said(crate::picturefiles::small(&file, 300).map(|i| i.0));
+            assert_eq!(alone, if ext == "grey" { crate::picturefiles::DAMAGED } else { TOO_LARGE }, "{ext}");
+            assert!(ext == "grey" || said(open(&says(ext, 20_001))) == TOO_LARGE, "{ext}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

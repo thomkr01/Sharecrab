@@ -15,7 +15,7 @@ impl App {
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
                         faults::spawn(Code::Background, move || {
-                            if let Ok(img) = crate::imgtools::open(&path) {
+                            if let Ok((img, _)) = crate::picturefiles::small(&path, u32::MAX) {
                                 crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
                             }
                         });

@@ -1,6 +1,6 @@
 //! Reads picture files, for the window and for others that need the pixels.
 
-use crate::colours::{on_screen, profile, LIMIT};
+use crate::colours::{on_screen, profile, LARGEST, LIMIT};
 use crate::imgtools::read;
 use gpui::RenderImage;
 use image::{AnimationDecoder, Frame};
@@ -71,7 +71,7 @@ impl Want {
 
     fn read(self, path: &Path) -> Result<Vec<Frame>, String> {
         match self {
-            Want::Drawn => frames_to_draw(path, LIMIT),
+            Want::Drawn => frames_to_draw(path, LARGEST * 4),
             Want::Ahead(most) => {
                 // (Before it's unpacked. The other readers and animations have the limit themselves.)
                 let size = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_dimensions().ok());
@@ -81,7 +81,7 @@ impl Want {
                 }
                 frames_to_draw(path, most)
             }
-            Want::Still => decode(path, 1, LIMIT),
+            Want::Still => decode(path, 1, LARGEST * 4),
             Want::Small(side) => {
                 let full = decode(path, 1, LIMIT)?.swap_remove(0).into_buffer();
                 let (w, h) = full.dimensions();
@@ -125,8 +125,11 @@ pub fn inside(path: &Path) -> Option<image::ImageFormat> {
     image::guess_format(&start).ok()
 }
 
-/// A picture file's frames, `most` at most. More bytes than `limit` in the frames of an animation are an error.
+/// A picture file's frames, `most` at most. More bytes than `limit` in one picture are an error, and more than
+/// `LIMIT` in the frames of an animation.
 fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
+    let whole = limit;
+    let limit = limit.min(LIMIT);
     let file = || {
         std::fs::File::open(path)
             .map(BufReader::new)
@@ -167,7 +170,7 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
         }
         _ => {}
     }
-    Ok(vec![Frame::new(read(path)?)])
+    Ok(vec![Frame::new(read(path, whole)?)])
 }
 
 /// A picture file as one picture (an animation's first frame).
@@ -237,7 +240,7 @@ impl Reading {
     /// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
     /// that stops it doesn't stop the hotkeys or a recording.
     pub fn picture(self, path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
-        let data = if here { self.by_other(path, Want::Drawn)? } else { frames_to_draw(path, LIMIT)? };
+        let data = if here { self.by_other(path, Want::Drawn)? } else { Want::Drawn.read(path)? };
         Ok(crate::icons::frames_to_show(data))
     }
 
@@ -282,7 +285,7 @@ impl Reading {
     }
 }
 
-const DAMAGED: &str = "This picture is damaged or too large";
+pub const DAMAGED: &str = "This picture is damaged or too large";
 
 /// What `decode_for_other` sends.
 fn received(mut from: impl std::io::Read, most: u64) -> Result<Vec<Frame>, String> {
@@ -294,7 +297,7 @@ fn received(mut from: impl std::io::Read, most: u64) -> Result<Vec<Frame>, Strin
         let size = if n(0) == 0 { n(1) as u64 } else { (n(0) as u64 * n(1) as u64).saturating_mul(4) };
         left = left.checked_sub(size).ok_or(DAMAGED)?;
         let mut data = Vec::new();
-        data.try_reserve_exact(size as usize).map_err(|_| "Not enough memory for this picture")?;
+        data.try_reserve_exact(size as usize).map_err(|_| crate::imgtools::NO_MEMORY)?;
         (&mut from).take(size).read_to_end(&mut data).map_err(|e| e.to_string())?;
         if n(0) == 0 {
             return Err(String::from_utf8_lossy(&data).into_owned());

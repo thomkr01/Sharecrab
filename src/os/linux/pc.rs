@@ -41,6 +41,13 @@ pub fn give_memory_back() {
     }
 }
 
+/// How many bytes of memory programs can still take without others being moved out.
+pub fn free_memory() -> u64 {
+    let all = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = all.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    kb.map_or(u64::MAX, |kb| kb * 1024)
+}
+
 /// It has a battery, and no mains power.
 pub fn on_battery() -> bool {
     supplies_on_battery(Path::new("/sys/class/power_supply"))

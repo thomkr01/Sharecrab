@@ -890,7 +890,8 @@ fn put_right(h: &mut dyn Held, data: &Path, u: &UnderWay) -> io::Result<Option<S
         // Edited since it arrived, or damaged with its drive. Neither is deleted.
         (At::Right, At::Other | At::Right) if at_new && !at_old => {
             drop_part();
-            if crate::imgtools::open(&u.new).is_ok() {
+            use crate::imgtools::{open, NO_MEMORY, TOO_LARGE};
+            if open(&u.new).map_or_else(|why| [TOO_LARGE, NO_MEMORY].contains(&&*why), |_| true) {
                 return Ok(Some(format!("{} was changed after it was moved. The one from before is still there: {}", u.new.display(), u.old.display())));
             }
             switch(h, data, &u.new, &u.old)?;

@@ -48,7 +48,7 @@ pub(super) fn picture(from: Source, (w, h): (f32, f32), window: &mut Window, cx:
         let made = match from {
             Source::File(i) => {
                 let path = i.path.clone();
-                faults::background(cx.background_executor(), Code::Background, move || crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(&i, 1600)))
+                faults::background(cx.background_executor(), Code::Background, move || crate::picturefiles::small(Path::new(&path), 1600).ok().map(|(i, _)| shrunk(&i, 1600)))
             }
             Source::Image(i) => {
                 let i = i.clone();
