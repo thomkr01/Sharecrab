@@ -457,8 +457,17 @@ pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<Pa
     let is = |kinds: &[&str]| kinds.iter().any(|k| ext.eq_ignore_ascii_case(k));
     let image_format = if is(&["jpg", "jpeg"]) { ImageFormat::Jpeg } else if is(&["png"]) { ImageFormat::Png } else { s.image_format };
     let (bytes, _) = encode(&small, &Settings { auto_jpeg: false, image_format, ..s.clone() })?;
-    write_whole(&to, &bytes).map_err(|e| e.to_string())?;
-    Ok(to)
+    write_new(to, &bytes).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_thumbnail_replaces_nothing() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-small-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("photo-thumbnail.png"), "mine").unwrap();
+    let made = save_thumbnail(&RgbaImage::new(40, 20), &dir.join("photo.png"), &Settings::default()).unwrap();
+    assert!(made.is_file() && std::fs::read(dir.join("photo-thumbnail.png")).unwrap() == b"mine");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Share a link with the chosen service: its share page
