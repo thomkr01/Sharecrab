@@ -873,24 +873,32 @@ pub fn hashes(path: &Path) -> Result<Vec<(&'static str, String)>, String> {
 
 /// A folder's contents as an indented text list with sizes.
 pub fn folder_list(dir: &Path) -> String {
-    fn walk(d: &Path, depth: usize, out: &mut String, n: &mut usize) -> u64 {
-        let mut total = 0;
-        let Ok(rd) = std::fs::read_dir(d) else { return 0 };
+    first_of_folder(dir, 100_000)
+}
+
+/// The same with no more than so many of them.
+fn first_of_folder(dir: &Path, most: usize) -> String {
+    /// `n`: how many so far. Gives the size, and whether all of the folder is in the list.
+    fn walk(d: &Path, depth: usize, out: &mut String, n: &mut usize, most: usize) -> (u64, bool) {
+        let (mut total, mut whole) = (0, true);
+        let Ok(rd) = std::fs::read_dir(d) else { return (0, true) };
         let mut list: Vec<_> = rd.flatten().collect();
         list.sort_by_key(|e| e.file_name());
         for e in list {
-            *n += 1;
-            if *n > 100_000 || depth > 60 {
-                return total;
+            if *n >= most || depth > 60 {
+                return (total, false);
             }
+            *n += 1;
             let name = e.file_name().to_string_lossy().into_owned();
             let pad = "  ".repeat(depth);
             // Links aren't followed.
             match e.file_type() {
                 Ok(t) if t.is_dir() => {
                     let mut inner = String::new();
-                    let size = walk(&e.path(), depth + 1, &mut inner, n);
-                    out.push_str(&format!("{pad}{name}\\  ({size} bytes)\n{inner}"));
+                    let (size, all) = walk(&e.path(), depth + 1, &mut inner, n, most);
+                    let size_too = if all { "" } else { "more than " };
+                    whole &= all;
+                    out.push_str(&format!("{pad}{name}\\  ({size_too}{size} bytes)\n{inner}"));
                     total += size;
                 }
                 Ok(t) if t.is_file() => {
@@ -901,11 +909,14 @@ pub fn folder_list(dir: &Path) -> String {
                 _ => {}
             }
         }
-        total
+        (total, whole)
     }
     let mut out = String::new();
     let mut n = 0;
-    let total = walk(dir, 1, &mut out, &mut n);
+    let (total, whole) = walk(dir, 1, &mut out, &mut n, most);
+    if !whole {
+        return format!("{}  (too large to list whole: {n} items are shown, with more than {total} bytes)\n{out}", dir.display());
+    }
     format!("{}  ({total} bytes, {n} item{})\n{out}", dir.display(), crate::plaintext::s_of(n))
 }
 
@@ -953,6 +964,22 @@ mod tests {
         let mut solid = Rgba([10, 20, 30, 255]);
         over(&mut solid, &Rgba([250, 250, 250, 51]));
         assert_eq!(solid, Rgba([58, 66, 74, 255]));
+    }
+
+    /// A list that leaves things out says so.
+    #[test]
+    fn a_long_list_of_a_folder_says_that_it_is_not_whole() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-listed-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        ["a", "b/1", "b/2", "c"].iter().for_each(|f| std::fs::write(dir.join(f), "four").unwrap());
+        let (whole, some) = (first_of_folder(&dir, 5), first_of_folder(&dir, 3));
+        // A folder that lies too deep is left out, and nothing else.
+        std::fs::create_dir_all((0..70).fold(dir.join("b"), |d, _| d.join("d"))).unwrap();
+        let deep = first_of_folder(&dir, 500);
+        assert!(deep.contains("with more than 16 bytes") && deep.contains("  c") && deep.contains("(more than 8 bytes)"), "{deep}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(whole.contains("(16 bytes, 5 items)") && whole.contains("(8 bytes)"), "{whole}");
+        assert!(some.contains("3 items are shown, with more than 8 bytes") && some.contains("(more than 4 bytes)") && !some.contains("  c"), "{some}");
     }
 
     /// All effects are the very pictures that the library makes at once, whatever the size and the strength.
