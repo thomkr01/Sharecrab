@@ -46,6 +46,11 @@ mod own {
     }
 
     pub fn photo(file: &[u8], most: u64) -> Result<(DynamicImage, Option<ColorProfile>), String> {
+        photo_with(file, most, crate::colours::room_to_read)
+    }
+
+    /// `room`: whether so many pixels may take so many bytes each.
+    pub fn photo_with(file: &[u8], most: u64, room: fn(u64, u64) -> bool) -> Result<(DynamicImage, Option<ColorProfile>), String> {
         let not_read = |e: heifer::Error| match e {
             heifer::Error::Unsupported(what) => format!("Sharecrab can't read this kind of photo ({what})"),
             e => format!("This photo is damaged ({e})"),
@@ -66,7 +71,7 @@ mod own {
         // (In one piece, an HDR photo takes twice the room while it's read.)
         let tiles = tile_rows(&parts, &about);
         // (Light values take three times the room. Above 33 megapixels an HDR photo is read as any other.)
-        if light && crate::colours::room_to_read(all, if tiles.is_some() { 16 } else { 32 }) {
+        if light && room(all, if tiles.is_some() { 16 } else { 32 }) {
             // (Whole rows of tiles, so that most are unpacked once.)
             let strip = tiles.map_or(about.height, |rows| (STRIP / about.width / rows).max(1) * rows);
             return Ok((light_values(file, (about.width, about.height), strip, primaries, crate::colours::LIMIT / 16).map_err(not_read)?.into(), None));
@@ -253,7 +258,7 @@ mod tests {
         assert_eq!(got.dimensions(), (96, 64));
         assert!((0..3).all(|c| got.get_pixel(24, 16)[c].abs_diff([217, 42, 52][c]) <= 3));
         // Too large for light values: the screen's colours, white still nearly white.
-        let (img, colours) = own::photo(HDR, 256 * 128 * 32 - 1).unwrap();
+        let (img, colours) = own::photo_with(HDR, 1 << 24, |_, _| false).unwrap();
         assert!(colours.is_none() && img.to_rgba8().get_pixel(192, 32)[0] > 240);
         // Named only inside the packed picture.
         let mut packed = HDR.to_vec();
