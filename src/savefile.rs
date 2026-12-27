@@ -69,6 +69,16 @@ pub fn put(made: &Path, to: &Path) -> std::io::Result<()> {
     done.inspect_err(|_| _ = std::fs::remove_file(made))
 }
 
+/// The same for a file whose name was free when it was begun: another one that has it by now stays as it is.
+pub fn put_new(made: &Path, to: &Path) -> Result<(), String> {
+    let _only = Placing::start(to);
+    if to.metadata().is_ok_and(|m| m.len() > 0) {
+        let _ = std::fs::remove_file(made);
+        return Err("Another file has its name by now".into());
+    }
+    put(made, to).map_err(|e| e.to_string())
+}
+
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Half::make(path, |tmp| std::fs::write(tmp, bytes))?.place(path)

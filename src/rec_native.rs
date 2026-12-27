@@ -196,7 +196,7 @@ impl Exact {
                     rec.push(&f.px, f.time)?;
                     let _ = free_tx.send(f.px);
                 }
-                rec.finish_exact(&out, end, &discard)?;
+                put_exact(&mut rec, &out, end, &discard)?;
                 Ok(missed2.load(Ordering::SeqCst))
             })
             .ok()?;
@@ -1876,14 +1876,11 @@ fn encode_mp4(
     written(result, writer.end(), count, lost)
 }
 
-/// (Its name was free at the start. One that is taken by now stays as it is.)
-fn put_gif(made: &Path, to: &Path) -> Result<(), String> {
-    let _only = crate::os::files::Placing::start(to);
-    if to.metadata().is_ok_and(|m| m.len() > 0) {
-        let _ = std::fs::remove_file(made);
-        return Err("Another file has the name of this GIF".into());
-    }
-    crate::savefile::put(made, to).map_err(|e| e.to_string())
+/// The exact copy comes to its place only whole, as the GIF does.
+fn put_exact(rec: &mut GifRecorder, out: &Path, end: i64, discard: &AtomicBool) -> Result<(), String> {
+    let made = crate::savefile::half_name(out);
+    rec.finish_exact(&made, end, discard)?;
+    crate::savefile::put_new(&made, out)
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
@@ -1928,7 +1925,7 @@ fn encode_gif(
     // (Only a whole one comes to its place.)
     let made = crate::savefile::half_name(out);
     let n = rec.finish(&made, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
-    if let Err(e) = put_gif(&made, out) {
+    if let Err(e) = crate::savefile::put_new(&made, out) {
         rec.for_later = true;
         return Err(format!("{e}. The next start of Sharecrab tries it again."));
     }
@@ -1937,7 +1934,7 @@ fn encode_gif(
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
             crate::faults::part_of(crate::faults::Code::RecordCopy);
-            rec.finish_exact(&to, end, &discard).map(|_| 0)
+            put_exact(&mut rec, &to, end, &discard).map(|_| 0)
         }).ok();
     }
     Ok((n, cut, None))
@@ -1983,6 +1980,27 @@ mod sound_tests {
         assert_eq!(left, b"the recording that runs");
     }
 
+    /// Another file that took the name of an exact copy meanwhile stays, also when the recording is thrown away.
+    #[test]
+    fn an_exact_copy_goes_over_no_other_file() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-exact-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("film.webp");
+        for thrown_away in [false, true] {
+            std::fs::write(&out, b"a screenshot").unwrap();
+            let slot = ExactSlot::default();
+            let mut exact = Exact::start(out.clone(), 64, 64, &slot, Arc::new(AtomicBool::new(thrown_away))).unwrap();
+            let tx = exact.tx.take().unwrap();
+            tx.send(Frame { px: vec![90; 64 * 64 * 4], time: 0 }).unwrap();
+            tx.send(Frame { px: Vec::new(), time: 10_000_000 }).unwrap();
+            drop(tx);
+            let job = slot.lock().unwrap().take().unwrap();
+            let _ = job.join().unwrap();
+            assert!(std::fs::read(&out).is_ok_and(|left| left == b"a screenshot"), "thrown away: {thrown_away}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Another file that took the name of a GIF meanwhile stays, and nothing half stays beside it.
     #[test]
     fn a_gif_goes_over_no_other_file() {
@@ -1991,7 +2009,7 @@ mod sound_tests {
         let (made, to) = (dir.join("made.tmp"), dir.join("film.gif"));
         for (what, goes) in [("first", true), ("second", false)] {
             std::fs::write(&made, what).unwrap();
-            assert_eq!(super::put_gif(&made, &to).is_ok(), goes);
+            assert_eq!(crate::savefile::put_new(&made, &to).is_ok(), goes);
             assert!(!made.exists() && std::fs::read(&to).unwrap() == b"first");
         }
         std::fs::remove_dir_all(&dir).unwrap();

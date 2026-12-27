@@ -445,11 +445,8 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         // The exact copy takes a little longer; the recording itself is ready already.
         let job = exact_job.lock().ok().and_then(|mut j| j.take());
         if let Some(path) = rec.exact {
-            // (Half a copy goes, also when it broke off.)
-            let broke = |_| {
-                let _ = std::fs::remove_file(&path);
-                Err("it stopped unexpectedly".into())
-            };
+            // (Half a copy has another name, and goes by itself later.)
+            let broke = |_| Err("it stopped unexpectedly".into());
             match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
                 Ok(missed) => {
                     if missed > 0 {
