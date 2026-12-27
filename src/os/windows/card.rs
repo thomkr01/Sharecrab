@@ -42,3 +42,31 @@ pub fn drawn(p: Arc<Surface>) -> gpui::AnyElement {
 pub fn current(window: &Window) -> Option<Card> {
     window.d3d11_device()
 }
+
+/// What Windows' own pictures of a window or a screen come with.
+pub type Filmed = (
+    windows::Graphics::DirectX::Direct3D11::IDirect3DDevice,
+    windows::Graphics::Capture::Direct3D11CaptureFramePool,
+    windows::Graphics::Capture::GraphicsCaptureSession,
+    windows::Graphics::SizeInt32,
+);
+
+/// Let Windows bring the pictures of a window or a screen to this graphics device, without the
+/// pointer. `set` has the last word before the first one.
+pub fn film(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    item: &windows::Graphics::Capture::GraphicsCaptureItem,
+    set: impl FnOnce(&windows::Graphics::Capture::Direct3D11CaptureFramePool, &windows::Graphics::Capture::GraphicsCaptureSession) -> windows::core::Result<()>,
+) -> windows::core::Result<Filmed> {
+    use windows::core::Interface;
+    use windows::Graphics::{Capture::Direct3D11CaptureFramePool, DirectX::DirectXPixelFormat};
+    use windows::Win32::{Graphics::Dxgi::IDXGIDevice, System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice};
+    let device = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
+    let size = item.Size()?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+    let session = pool.CreateCaptureSession(item)?;
+    session.SetIsCursorCaptureEnabled(false)?;
+    set(&pool, &session)?;
+    session.StartCapture()?;
+    Ok((device, pool, session, size))
+}

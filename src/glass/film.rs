@@ -43,7 +43,7 @@ impl Film {
     pub fn start(device: &ID3D11Device, screen: HMONITOR, without: HWND, news: News, pace: i64) -> Result<Film> {
         let item: GraphicsCaptureItem = unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForMonitor(screen)? };
         let mut turn = 0;
-        let (_, pool, session, _) = crate::rec_native::film(device, &item, |pool, session| {
+        let (_, pool, session, _) = crate::os::card::film(device, &item, |pool, session| {
             // Never with Windows' coloured frame around the screen, or with the window in it.
             session.SetIsBorderRequired(false)?;
             if session.IsBorderRequired()? {

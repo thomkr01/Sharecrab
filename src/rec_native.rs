@@ -503,7 +503,7 @@ struct Duplicator {
     newest: Option<Instant>,
     /// It came soon after the one before.
     moves: bool,
-    /// How long the next picture of a screen that moves is waited for (ms). Beside a game, Windows brings many of them
+    /// How long the next picture of a screen or window that moves is waited for (ms). Beside a game, Windows brings many of them
     /// late. (At 60 a second beside a full graphics card, 127 of 841 were missing without the wait, and 17 with it. The
     /// game stayed as fast.)
     late: u32,
@@ -568,6 +568,8 @@ struct WindowPictures {
     pool: windows::Graphics::Capture::Direct3D11CaptureFramePool,
     session: windows::Graphics::Capture::GraphicsCaptureSession,
     size: windows::Graphics::SizeInt32,
+    /// Has something when a picture came.
+    news: std::sync::mpsc::Receiver<()>,
 }
 
 /// Keep Windows' COM (its MTA) until Sharecrab ends. It would end with the last thread that asked
@@ -579,36 +581,6 @@ pub(crate) fn keep_com() {
     KEPT.call_once(|| {
         let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
     });
-}
-
-/// What Windows' own pictures of a window or a screen come with.
-#[cfg(windows)]
-type Filmed = (
-    windows::Graphics::DirectX::Direct3D11::IDirect3DDevice,
-    windows::Graphics::Capture::Direct3D11CaptureFramePool,
-    windows::Graphics::Capture::GraphicsCaptureSession,
-    windows::Graphics::SizeInt32,
-);
-
-/// Let Windows bring the pictures of a window or a screen to this graphics device, without the
-/// pointer. `set` has the last word before the first one.
-#[cfg(windows)]
-pub(crate) fn film(
-    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
-    item: &windows::Graphics::Capture::GraphicsCaptureItem,
-    set: impl FnOnce(&windows::Graphics::Capture::Direct3D11CaptureFramePool, &windows::Graphics::Capture::GraphicsCaptureSession) -> windows::core::Result<()>,
-) -> windows::core::Result<Filmed> {
-    use windows::core::Interface;
-    use windows::Graphics::{Capture::Direct3D11CaptureFramePool, DirectX::DirectXPixelFormat};
-    use windows::Win32::{Graphics::Dxgi::IDXGIDevice, System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice};
-    let device = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
-    let size = item.Size()?;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
-    let session = pool.CreateCaptureSession(item)?;
-    session.SetIsCursorCaptureEnabled(false)?;
-    set(&pool, &session)?;
-    session.StartCapture()?;
-    Ok((device, pool, session, size))
 }
 
 /// A graphics device of one's own.
@@ -624,12 +596,17 @@ impl WindowPictures {
         use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
         keep_com();
         let item: GraphicsCaptureItem = unsafe { windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(windows::Win32::Foundation::HWND(window.hwnd as _))? };
-        let (device, pool, session, size) = film(device, &item, |_, session| {
+        let (came, news) = std::sync::mpsc::sync_channel(1);
+        let (device, pool, session, size) = crate::os::card::film(device, &item, |pool, session| {
             // No coloured frame around the window on the screen (Windows 10 always shows it).
             let _ = session.SetIsBorderRequired(false);
+            pool.FrameArrived(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+                let _ = came.try_send(());
+                Ok(())
+            }))?;
             Ok(())
         })?;
-        Ok(WindowPictures { window, device, pool, session, size })
+        Ok(WindowPictures { window, device, pool, session, size, news })
     }
 }
 
@@ -759,14 +736,23 @@ impl Duplicator {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
+        let wait = Duration::from_millis(self.wait() as u64);
         let Source::Window(w) = &mut self.from else { return false };
         let offset = w.window.offset;
+        let until = Instant::now() + wait;
+        let mut newest = None;
+        loop {
+            while let Ok(f) = w.pool.TryGetNextFrame() {
+                newest = Some(f);
+            }
+            // (`news` can be of a picture that was taken already: then once more.)
+            if newest.is_some() || w.news.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
+                break;
+            }
+        }
+        // (After the wait: the pointer is drawn from here.)
         if let Some(at) = crate::capture::window_rect_raw(w.window.hwnd as _) {
             self.origin = (at.x + offset.0, at.y + offset.1);
-        }
-        let mut newest = None;
-        while let Ok(f) = w.pool.TryGetNextFrame() {
-            newest = Some(f);
         }
         let mut hit = false;
         if let Some(f) = newest {
@@ -790,6 +776,7 @@ impl Duplicator {
                     hit = true;
                 }
             }
+            self.came();
         }
         if cursor {
             let now = crate::capture::cursor_top_left().map(|(x, y)| (x - self.origin.0, y - self.origin.1));
@@ -860,8 +847,7 @@ impl Duplicator {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            let wait = self.newest.filter(|at| self.moves && !Duplicator::still(*at, Instant::now())).map_or(0, |_| self.late);
-            match dup.AcquireNextFrame(wait, &mut info, &mut res) {
+            match dup.AcquireNextFrame(self.wait(), &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     // Nothing new on the screen: a screenshot inside the recorded area has its picture.
@@ -897,7 +883,7 @@ impl Duplicator {
             let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
             self.note_asks();
             if info.LastPresentTime != 0 {
-                self.moves = self.newest.replace(Instant::now()).is_some_and(|at| !Duplicator::still(at, Instant::now()));
+                self.came();
             }
             if let (Some(tex), Some(screen), true) = (&tex, self.screen, self.newest.is_some()) {
                 self.answer_asks(tex, screen);
@@ -992,7 +978,26 @@ impl Duplicator {
         }
     }
 
-    /// Whether a screen whose newest picture came `at` stands still now. (Pictures of a film are up to 42 ms apart.)
+    /// Let Windows give a window's next picture `ms` after the last one. (Else it leaves out all that come within
+    /// about 16 ms: on a screen of 165 Hz, 55 a second are left.)
+    fn pace(&self, ms: u32) {
+        if let Source::Window(w) = &self.from {
+            // (Before Windows 11 24H2 it has no such setting.)
+            let _ = w.session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: ms as i64 * 10_000 });
+        }
+    }
+
+    /// A new picture is here.
+    fn came(&mut self) {
+        self.moves = self.newest.replace(Instant::now()).is_some_and(|at| !Duplicator::still(at, Instant::now()));
+    }
+
+    /// How long the next picture is waited for (ms): not at all once nothing has moved for a moment.
+    fn wait(&self) -> u32 {
+        self.newest.filter(|at| self.moves && !Duplicator::still(*at, Instant::now())).map_or(0, |_| self.late)
+    }
+
+    /// Whether a screen or window whose newest picture came `at` stands still now. (Pictures of a film are up to 42 ms apart.)
     fn still(at: Instant, now: Instant) -> bool {
         now.saturating_duration_since(at) >= Duration::from_millis(100)
     }
@@ -1488,6 +1493,7 @@ impl Direct {
         d.game = game;
         // (Never more than half of the time that each picture has, so that it delays no other.)
         d.late = (500 / fps.max(1)).min(8);
+        d.pace(500 / fps.max(1));
         // The card turns the picture into a video picture (and draws the webcam); without that the
         // processor does it.
         if d.painter().is_none() {
