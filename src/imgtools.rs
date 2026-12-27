@@ -481,10 +481,14 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
     out
 }
 
-/// `imageops::unsharpen` on all cores.
+/// `imageops::unsharpen` on all cores, and each pixel stays as solid as it was.
 fn sharpened(img: &RgbaImage, soft: f32, from: i32) -> RgbaImage {
     // (Rows further away than this don't count for each other.)
-    in_strips(img, (soft * 4.0).ceil() as u32 + 4, |strip| imageops::unsharpen(strip, soft, from))
+    let mut out = in_strips(img, (soft * 4.0).ceil() as u32 + 4, |strip| imageops::unsharpen(strip, soft, from));
+    if !opaque(img) {
+        out.pixels_mut().zip(img.pixels()).for_each(|(to, was)| to[3] = was[3]);
+    }
+    out
 }
 
 /// Makes a picture in strips on all cores, each with so many rows around it as count for its own.
@@ -974,11 +978,13 @@ mod tests {
                 let what = format!("{w} x {h}, {s}");
                 assert!(effect(&img, Effect::Brightness, s) == imageops::brighten(&img, (s * 1.5) as i32), "brightness, {what}");
                 // (The library changes how solid a pixel is as well.)
-                let mut contrast = imageops::contrast(&img, s);
-                contrast.pixels_mut().zip(img.pixels()).for_each(|(to, from)| to[3] = from[3]);
-                assert!(effect(&img, Effect::Contrast, s) == contrast, "contrast, {what}");
+                let solid_as_before = |mut made: RgbaImage| {
+                    made.pixels_mut().zip(img.pixels()).for_each(|(to, from)| to[3] = from[3]);
+                    made
+                };
+                assert!(effect(&img, Effect::Contrast, s) == solid_as_before(imageops::contrast(&img, s)), "contrast, {what}");
                 assert!(effect(&img, Effect::Blur, s) == imageops::fast_blur(&img, (s.abs() / 8.0).max(0.1)), "blur, {what}");
-                assert!(effect(&img, Effect::Sharpen, s) == imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
+                assert!(effect(&img, Effect::Sharpen, s) == solid_as_before(imageops::unsharpen(&img, (s.abs() / 30.0).max(0.3), 1)), "sharpen, {what}");
             }
         }
     }
