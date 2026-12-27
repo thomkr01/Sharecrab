@@ -194,6 +194,10 @@ pub(super) fn file_name(file: &serde_json::Value) -> String {
 /// The most custom themes, or own glasses, that are kept.
 pub(super) const MOST_KEPT: usize = 30;
 
+fn list_is_full() -> String {
+    format!("The list holds {MOST_KEPT} custom themes. Delete one first.")
+}
+
 /// Changes to a custom theme being made are undone and done again in order; changes to one thing
 /// close together are one step, and a theme that can't be read is no change.
 #[test]
@@ -569,6 +573,18 @@ impl App {
         }
     }
 
+    /// What was changed is only here. False: the list has no room for it.
+    pub(in crate::ui) fn keep_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        !self.theme_draft.as_ref().is_some_and(|d| !d.undo.is_empty()) || self.keep_draft(cx)
+    }
+
+    /// The same on the way out, where nobody sees a message any more.
+    pub(in crate::ui) fn keep_last_changes(&mut self, cx: &mut Context<Self>) {
+        if !self.keep_changes(cx) {
+            self.say_at_next_start(format!("The changes to your custom theme weren't kept: {}", list_is_full()), cx);
+        }
+    }
+
     /// Ctrl+S: the custom theme being made is kept in the list and used.
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.theme_draft.as_ref().map(|d| d.file.to_string()) else { return };
@@ -589,7 +605,7 @@ impl App {
         let Some(file) = self.theme_draft.as_ref().map(|d| d.file.clone()) else { return false };
         let mut kept = s.saved_themes.clone();
         if !keep_file(&mut kept, &file) {
-            self.toast(format!("The list holds {MOST_KEPT} custom themes. Delete one first."), true);
+            self.toast(list_is_full(), true);
             return false;
         }
         self.edit(cx, |s| s.saved_themes = kept);
