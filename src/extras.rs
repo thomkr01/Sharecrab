@@ -161,34 +161,50 @@ pub const PACKED: &str = "Folder upload";
 /// Whether this link in `base` leads to a folder that it lies in itself: its files would be packed again and again,
 /// and with `/` those of the whole computer.
 fn leads_back(base: &Path, link: &Path) -> std::io::Result<bool> {
-    let to = link.canonicalize()?;
-    Ok(link.ancestors().skip(1).take_while(|above| above.starts_with(base)).any(|above| above.canonicalize().is_ok_and(|above| above.starts_with(&to))))
+    // (Windows can't say it of a folder on some drives that are made in memory. A circle goes through its link twice.)
+    let real = |p: &Path| p.canonicalize().or_else(|_| std::fs::read_link(p).map(|to| p.parent().unwrap_or(p).join(to))).or_else(|_| std::path::absolute(p));
+    let to = real(link)?;
+    Ok(link.ancestors().skip(1).take_while(|above| above.starts_with(base)).any(|above| real(above).is_ok_and(|above| above.starts_with(&to))))
 }
 
 /// The files in a folder and in those below it, with their names in the package. Each is looked for only when it is
-/// asked for: one that is gone by then is left out.
+/// asked for: one that is gone by then is left out. One that can't be looked at is an error: the package would seem whole.
 fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), String>> + '_ {
     let mut below = Vec::new();
     let mut next = Some(base.to_path_buf());
+    // (Gone, and not with the whole drive; or a link that leads to itself.)
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound && base.is_dir() || e.raw_os_error() == Some(if cfg!(windows) { 1921 } else { 40 });
+    let why = |p: &Path, e: std::io::Error| Some(Err(format!("{}: {e}", p.display())));
     std::iter::from_fn(move || loop {
         if let Some(folder) = next.take() {
-            match std::fs::read_dir(folder) {
-                Ok(list) => below.push(list.flatten()),
-                Err(e) => return Some(Err(e.to_string())),
+            match std::fs::read_dir(&folder) {
+                Ok(list) => below.push((folder, list)),
+                Err(e) if folder != base && gone(&e) => {}
+                Err(e) => return why(&folder, e),
             }
         }
-        let Some(e) = below.last_mut()?.next() else {
-            below.pop();
-            continue;
+        let (folder, list) = below.last_mut()?;
+        let e = match list.next() {
+            Some(Ok(e)) => e,
+            Some(Err(e)) => return why(folder, e),
+            None => {
+                below.pop();
+                continue;
+            }
         };
         let p = e.path();
-        if p.is_dir() {
+        let is = match std::fs::metadata(&p) {
+            Ok(is) => is,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return why(&p, e),
+        };
+        if is.is_dir() {
             match e.file_type().is_ok_and(|t| t.is_symlink()).then(|| leads_back(base, &p)) {
                 Some(Ok(true)) => {}
                 Some(Err(e)) => return Some(Err(format!("Where {} leads to isn't known: {e}", p.display()))),
                 _ => next = Some(p),
             }
-        } else if p.is_file() {
+        } else if is.is_file() {
             let name = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
             return Some(Ok((p, name)));
         }
@@ -222,14 +238,14 @@ fn zip_into(dir: &Path, made: &Path, file: std::fs::File) -> Result<(), String> 
             return Ok((one, None));
         }
         let mut alone = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        pack(&mut alone, &one)?;
+        pack(&mut alone, &one).map_err(|e| format!("{}: {e}", one.0.display()))?;
         alone.finish_into_readable().map(|packed| (one, Some(packed))).map_err(|e| e.to_string())
     }, |made: Result<(_, Option<ZipArchive<_>>), String>| {
         let made = made?;
         empty = false;
         match made {
             (_, Some(mut packed)) => zip.raw_copy_file(packed.by_index_raw(0).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
-            (one, None) => pack(&mut zip, &one),
+            (one, None) => pack(&mut zip, &one).map_err(|e| format!("{}: {e}", one.0.display())),
         }
     })?;
     if empty {
@@ -270,6 +286,28 @@ mod tests {
     fn read(img: &image::RgbaImage) -> Vec<String> {
         let mut other = std::process::Command::new(std::env::current_exe().unwrap());
         super::read_by(other.args(["--exact", "extras::tests::the_other_program", "--nocapture"]).env("SHARECRAB_TEST_QR", "1"), img)
+    }
+
+    /// What can't be read is said: the package would look whole. A broken link holds nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_entered_is_said() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("sharecrab-locked-{:x}", crate::naming::random_u64()));
+        let locked = dir.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("b"), "b").unwrap();
+        symlink(dir.join("nowhere"), dir.join("broken")).unwrap();
+        symlink(dir.join("round"), dir.join("round")).unwrap();
+        let may = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(super::files_of(&dir).map(Result::unwrap).map(|(_, name)| name).eq(["locked/b"]));
+        may(0o444);
+        // (The system's own user may enter it all the same.)
+        let kept_out = std::fs::metadata(locked.join("b")).is_err();
+        let said = super::files_of(&dir).any(|one| one.is_err());
+        may(0o755);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(said || !kept_out);
     }
 
     /// A picture that looks a little like a QR code stops the library, but not Sharecrab.

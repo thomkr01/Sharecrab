@@ -29,6 +29,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("cloud.rs", 1, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
     ("compare.rs", 21, "the comparison with ShareX, only in test builds on Windows"),
     ("convert.rs", 13, "WMV is Windows' own, MP4 hangs on the switches of the build, and ffmpeg has another file name and is ended another way"),
+    ("extras.rs", 1, "the number that each system gives for links that lead in a circle"),
     ("folders.rs", 2, "a Linux desktop has a folder for what programs keep, and one for pictures"),
     ("gamecap.rs", 17, "reads a game through the graphics driver of Windows"),
     ("glass.rs", 12, "each system draws the glass through its own graphics"),
