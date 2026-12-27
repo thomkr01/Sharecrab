@@ -127,9 +127,11 @@ impl<'a> Made<'a> {
     }
 }
 
+const TOO_BIG: &str = "the result would be too big";
+
 pub(super) fn resize(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let at_once = job.at_once(|size| it::new_size(size, job.with.w, job.with.h));
-    job.each_on(at_once, out, "resized", None, |i| Ok(it::resize(&i, job.with.w, job.with.h)))
+    job.each_on(at_once, out, "resized", None, |i| it::resize(&i, job.with.w, job.with.h).ok_or(TOO_BIG.into()))
 }
 
 pub(super) fn thumbnail(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -146,7 +148,6 @@ pub(super) fn convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    const TOO_BIG: &str = "the result would be too big";
     // (Before all of them take their memory. Some files don't say their size here: they count after that.)
     it::combined(job.files.iter().filter_map(|p| it::size(p)), job.with.vertical, job.with.gap).ok_or(TOO_BIG)?;
     let img = it::combine(&job.open_all()?, job.with.vertical, job.with.gap).ok_or(TOO_BIG)?;

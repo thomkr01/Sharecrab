@@ -301,18 +301,18 @@ pub fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
 /// The size that `resize` makes of this one. Width or height 0 = keep the shape.
 pub fn new_size((iw, ih): (u32, u32), w: u32, h: u32) -> (u32, u32) {
     let (iw, ih) = (iw.max(1), ih.max(1));
-    let (w, h) = match (w, h) {
+    let other = |side: u32, of: u32, to: u32| (u64::from(side) * u64::from(to) / u64::from(of)).clamp(1, u32::MAX.into()) as u32;
+    match (w, h) {
         (0, 0) => (iw, ih),
-        (w, 0) => (w, (ih as u64 * w as u64 / iw as u64).max(1) as u32),
-        (0, h) => ((iw as u64 * h as u64 / ih as u64).max(1) as u32, h),
+        (w, 0) => (w, other(ih, iw, w)),
+        (0, h) => (other(iw, ih, h), h),
         x => x,
-    };
-    (w.min(20_000), h.min(20_000))
+    }
 }
 
-pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+pub fn resize(img: &RgbaImage, w: u32, h: u32) -> Option<RgbaImage> {
     let (w, h) = new_size(img.dimensions(), w, h);
-    crate::shrink::resize(img, w, h, FilterType::Lanczos3)
+    (u64::from(w) * u64::from(h) <= LARGEST).then(|| crate::shrink::resize(img, w, h, FilterType::Lanczos3))
 }
 
 /// How large pictures of these sizes are together, unless that is too large.
@@ -1010,6 +1010,14 @@ mod tests {
         }
     }
 
+    /// A long picture keeps its shape.
+    #[test]
+    fn a_long_picture_is_not_squashed() {
+        assert_eq!(new_size((1920, 40_000), 1280, 0), (1280, 26_666));
+        assert_eq!(new_size((1200, 30_000), 0, 0), (1200, 30_000));
+        assert!(resize(&pic(1, 60_000), 20_000, 0).is_none());
+    }
+
     /// The size of a result is known before its pictures are read.
     #[test]
     fn what_is_too_large_together_is_known_from_the_sizes() {
@@ -1173,8 +1181,8 @@ mod tests {
     #[test]
     fn sizes_parts_and_joins() {
         let a = pic(100, 40);
-        assert_eq!(resize(&a, 50, 0).dimensions(), (50, 20));
-        assert_eq!(resize(&a, 0, 80).dimensions(), (200, 80));
+        assert_eq!(resize(&a, 50, 0).unwrap().dimensions(), (50, 20));
+        assert_eq!(resize(&a, 0, 80).unwrap().dimensions(), (200, 80));
         let parts = split(&a, 3, 2);
         assert_eq!(parts.len(), 6);
         assert_eq!(parts.iter().take(3).map(|p| p.width()).sum::<u32>(), 100);
