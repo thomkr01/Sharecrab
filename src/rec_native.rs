@@ -897,19 +897,21 @@ impl Duplicator {
                 if hit {
                     if let Some(tex) = tex {
                         let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: reaches.0.max(a.x) as u32, bottom: reaches.1.max(a.y) as u32, back: 1 };
-                        if bx.right == bx.left || bx.bottom == bx.top {
+                        let made = if bx.right == bx.left || bx.bottom == bx.top {
                             // (None of the area is there.)
+                            true
                         } else if d.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT {
                             let (white, peak) = self.screen_hdr.unwrap_or((200.0, 1000.0));
                             let t = crate::gpu::Tone::new(self.hdr, self.game, white, peak);
                             let latest = self.latest.clone();
-                            if let Some(p) = self.painter() {
-                                p.tone(&tex, &bx, &latest, t);
-                            }
+                            // (Without the graphics memory for it, there is no picture.)
+                            self.painter().is_some_and(|p| p.tone(&tex, &bx, &latest, t))
                         } else {
                             self.ctx.CopySubresourceRegion(&self.latest, 0, 0, 0, 0, &tex, 0, Some(&bx));
-                        }
-                        self.has_copy = true;
+                            true
+                        };
+                        self.has_copy |= made;
+                        hit = made;
                     }
                 }
             }
