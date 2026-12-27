@@ -364,15 +364,21 @@ impl Editor {
             return;
         }
         self.end_select_drag(f32::INFINITY);
+        let mut shapes = self.shapes.clone();
+        for &i in &self.selected {
+            if let Some(s) = shapes.get_mut(i) {
+                f(s);
+            }
+        }
+        // (Nothing is another: no step, and what was undone can still come back.)
+        if shapes == self.shapes {
+            return;
+        }
         if !self.sel_snapped {
             self.snapshot();
             self.sel_snapped = true;
         }
-        for &i in &self.selected {
-            if let Some(s) = self.shapes.get_mut(i) {
-                f(s);
-            }
-        }
+        self.shapes = shapes;
         self.steps.touched();
     }
 
@@ -503,14 +509,13 @@ impl Editor {
     /// middle of them all.
     fn turn_selected(&mut self, d: f32) {
         let Some((r, _)) = self.sel_frame() else { return };
-        self.snapshot();
-        let c = r.center();
-        for &i in &self.selected.clone() {
-            if let Some(s) = self.shapes.get_mut(i) {
+        let (c, mut shapes) = (r.center(), self.shapes.clone());
+        for &i in &self.selected {
+            if let Some(s) = shapes.get_mut(i) {
                 s.rotate(c, d);
             }
         }
-        self.sel_snapped = false;
+        self.put_shapes(shapes);
     }
 
     fn duplicate_selected(&mut self) {
@@ -525,20 +530,22 @@ impl Editor {
         if self.selected.is_empty() {
             return;
         }
-        self.snapshot();
         let mut idx = self.selected.clone();
         idx.sort_unstable();
         idx.dedup();
         let picked: Vec<Shape> = idx.iter().filter_map(|&i| self.shapes.get(i).cloned()).collect();
         let rest: Vec<Shape> = self.shapes.iter().enumerate().filter(|(i, _)| !idx.contains(i)).map(|(_, s)| s.clone()).collect();
         let n = picked.len();
-        if front {
-            let start = rest.len();
-            self.shapes = rest.into_iter().chain(picked).collect();
-            self.selected = (start..start + n).collect();
-        } else {
-            self.shapes = picked.into_iter().chain(rest).collect();
-            self.selected = (0..n).collect();
+        let start = if front { rest.len() } else { 0 };
+        self.put_shapes(if front { [rest, picked] } else { [picked, rest] }.concat());
+        self.selected = (start..start + n).collect();
+    }
+
+    /// The drawings as they are from now on: a step of its own, if anything is another.
+    fn put_shapes(&mut self, shapes: Vec<Shape>) {
+        if shapes != self.shapes {
+            self.snapshot();
+            self.shapes = shapes;
         }
         self.sel_snapped = false;
     }
@@ -1783,7 +1790,7 @@ impl Editor {
     /// A slider was let go: the picture changes.
     fn apply_levels(&mut self) {
         let Some(a) = self.sliding.take() else { return };
-        if self.adjusting.as_ref().map(|x| x.1) == Some(a) {
+        if self.adjusting.as_ref().map_or(Adjust::default(), |x| x.1) == a {
             return;
         }
         if self.adjusting.is_none() {
@@ -2303,6 +2310,25 @@ mod tests {
     use super::shapes::*;
     use crate::signs::Piece;
     use super::*;
+
+    /// A change that changes nothing is no step: what was undone can still come back.
+    #[test]
+    fn nothing_changed_is_no_step() {
+        let mut e = white(200, 100);
+        let draw = |e: &mut Editor, x: f32| e.commit(Shape::new(Kind::Rect, pos2(x, 10.0), pos2(x + 20.0, 40.0), STYLE));
+        draw(&mut e, 10.0);
+        draw(&mut e, 60.0);
+        e.undo();
+        e.selected = vec![0];
+        e.set_color(STYLE.color);
+        e.restack_selected(true);
+        e.turn_selected(0.0);
+        e.sliding = Some(Adjust::default());
+        e.apply_levels();
+        assert!(e.steps.can_redo());
+        e.turn_selected(0.5);
+        assert!(!e.steps.can_redo() && e.steps.len() == 2);
+    }
 
     /// Closing asks only when the picture is another one than the one that was opened or saved last.
     #[test]
