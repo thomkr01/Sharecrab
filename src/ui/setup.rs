@@ -610,7 +610,7 @@ impl App {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let Ok(held) = this.update(cx, |app: &mut App, _| {
-                let shown = visible(app.hwnd) && !window::minimised(app.hwnd);
+                let shown = visible(app.hwnd) && window::on_screen(app.hwnd);
                 let held = if shown { app.thumbs.held(true) } else { Vec::new() };
                 // (The next drawing begins again.)
                 app.watches_shown = !held.is_empty();

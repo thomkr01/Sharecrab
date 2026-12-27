@@ -23,7 +23,7 @@ fn look(s: &Settings) -> Here {
 impl App {
     fn shows_hardware(&self) -> bool {
         let part = SETTINGS.get(self.settings_index()).map(|c| c.show);
-        in_settings(self.page) && [Some(Part::Task(0)), Some(Part::Task(6))].contains(&part) && (self.shot.is_some() || visible(self.hwnd) && !window::minimised(self.hwnd))
+        in_settings(self.page) && [Some(Part::Task(0)), Some(Part::Task(6))].contains(&part) && (self.shot.is_some() || visible(self.hwnd) && window::on_screen(self.hwnd))
     }
 
     /// Looks again and again while such a page is seen, so that the page follows what is plugged in.

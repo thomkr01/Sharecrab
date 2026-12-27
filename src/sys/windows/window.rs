@@ -23,6 +23,11 @@ pub fn minimised(hwnd: isize) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd as _) != 0 }
 }
 
+/// Whether a window that's shown can be seen, as far as Windows tells.
+pub fn on_screen(hwnd: isize) -> bool {
+    !minimised(hwnd)
+}
+
 /// Off the screen and behind everything, never the window in use: for pictures of the app.
 pub fn show_aside(hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW};

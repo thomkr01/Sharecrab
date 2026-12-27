@@ -29,6 +29,8 @@ static JOBS: LazyLock<(async_channel::Sender<Job>, async_channel::Receiver<Job>)
 static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
 /// It's open, but the person went to another window, or to another workspace.
 static MAIN_AWAY: AtomicBool = AtomicBool::new(false);
+/// It's open, but the desktop says that no part of it is on a screen.
+static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The main window is being opened: the graphics can take a moment.
 static OPENING: AtomicBool = AtomicBool::new(false);
 
@@ -92,11 +94,18 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                     MAIN_HANDLE.set(Some(window.window_handle()));
                     MAIN_OPEN.store(true, Ordering::SeqCst);
                     MAIN_AWAY.store(false, Ordering::SeqCst);
+                    MAIN_HIDDEN.store(false, Ordering::SeqCst);
                     MAIN_PLACE.set(Some(window.window_bounds()));
                     let view = opened(window, cx);
                     view.update(cx, |_, cx| {
                         cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach();
                         cx.observe_window_activation(window, |_, window, _| MAIN_AWAY.store(!window.is_window_active(), Ordering::SeqCst)).detach();
+                        cx.observe_window_visibility(window, |_, now, _, cx| {
+                            MAIN_HIDDEN.store(!now.is_visible(), Ordering::SeqCst);
+                            // (What goes on only while it's seen begins again with a drawing.)
+                            cx.notify();
+                        })
+                        .detach();
                     });
                     view
                 })
@@ -339,6 +348,11 @@ pub fn opening() -> bool {
 /// Or it can be: not every desktop tells whether a window is on a screen, so only the active one surely is.
 pub fn minimised(hwnd: isize) -> bool {
     hwnd == MAIN && MAIN_AWAY.load(Ordering::SeqCst)
+}
+
+/// Whether a window that's shown can be seen, as far as the desktop tells: also beside the active one.
+pub fn on_screen(hwnd: isize) -> bool {
+    hwnd != MAIN || !MAIN_HIDDEN.load(Ordering::SeqCst)
 }
 
 /// (What a window still saves goes on only as long as it's there: it is minimised, or stays open where the
