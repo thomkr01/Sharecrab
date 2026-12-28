@@ -47,8 +47,12 @@ struct Line {
 struct Head {
     id: u64,
     time: u64,
+    /// Its text was read. (Not when that is empty: a reader that knew less wrote it. This one writes `NOTHING`.)
     read: bool,
 }
+
+/// The text of a picture that has none.
+const NOTHING: &str = " ";
 
 const START: &[u8] = b"{\"id\":";
 
@@ -66,7 +70,7 @@ impl Head {
         // (All of them are looked at, not only up to the first: that way it takes a tenth of the time.)
         let odd = rest.iter().fold(false, |odd, b| odd | (*b < b' '));
         let whole = rest.ends_with(b"}") && !odd && memchr::memmem::find(rest, START).is_none();
-        whole.then(|| Head { id, time, read: rest.starts_with(b",\"text\":") })
+        whole.then(|| Head { id, time, read: rest.starts_with(b",\"text\":") && !rest.starts_with(b",\"text\":\"\"") })
     }
 }
 
@@ -438,7 +442,8 @@ impl Index {
             // (A new capture's window stays where it is.)
             same && !l.read
         })?;
-        self.append(ids.iter().map(|id| Line { id: *id, time: before.time, text: Some(text.trim().to_string()), window: window.clone() }))?;
+        let text = Some(text.trim()).filter(|t| !t.is_empty()).unwrap_or(NOTHING);
+        self.append(ids.iter().map(|id| Line { id: *id, time: before.time, text: Some(text.to_string()), window: window.clone() }))?;
         Ok(!ids.is_empty())
     }
 
