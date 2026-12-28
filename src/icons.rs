@@ -22,6 +22,8 @@ mod notes;
 pub use notes::*;
 mod waves;
 pub use waves::*;
+mod words;
+use words::*;
 
 /// What the controls ask of the program they are in. main.rs gives it before there is any window.
 pub struct Program {
@@ -2915,39 +2917,6 @@ impl RenderOnce for Field {
     }
 }
 
-/// The word that a double click here is in, or beside.
-fn word_at(t: &str, i: usize) -> (usize, usize) {
-    let letter = |c: char| c.is_alphanumeric() || c == '_';
-    let (a, b) = (t[..i].trim_end_matches(letter).len(), t.len() - t[i..].trim_start_matches(letter).len());
-    if a < b { (a, b) } else { (word_start(t, i), word_end(t, i)) }
-}
-
-fn word_start(t: &str, i: usize) -> usize {
-    let mut at = i;
-    let mut seen = false;
-    for (k, c) in t[..i].char_indices().rev() {
-        let w = c.is_alphanumeric() || c == '_';
-        if seen && !w {
-            break;
-        }
-        seen |= w;
-        at = k;
-    }
-    at
-}
-
-fn word_end(t: &str, i: usize) -> usize {
-    let mut seen = false;
-    for (k, c) in t[i..].char_indices() {
-        let w = c.is_alphanumeric() || c == '_';
-        if seen && !w {
-            return i + k;
-        }
-        seen |= w;
-    }
-    t.len()
-}
-
 /// Selected text to the clipboard. False: it isn't there, so it must not be cut.
 pub fn copy_words(text: &str, cx: &mut App) -> bool {
     crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -4485,5 +4454,11 @@ mod tests {
         assert!(f.as_mut().poll(&mut cx).is_pending());
         w.wake();
         assert!(f.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn a_double_click_beside_a_word_takes_what_is_there() {
+        assert_eq!(word_at("hello, world", 6), (5, 7));
+        assert_eq!(word_at("a\n\nb", 2), (2, 2));
     }
 }
