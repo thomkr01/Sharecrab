@@ -2092,6 +2092,8 @@ pub struct Switch {
 /// The height of a switch's track and the width of its knob. Both are round at their ends.
 const SWITCH_H: f32 = 20.0;
 const SWITCH_KNOB: f32 = 12.0;
+/// Whether the system lets animations show.
+pub static SWITCHES_GLIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub fn switch(id: impl Into<ElementId>, on: bool, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> Switch {
     Switch { id: id.into(), on, set: Rc::new(set) }
 }
@@ -2103,7 +2105,7 @@ impl RenderOnce for Switch {
         let st = window.use_keyed_state(self.id.clone(), cx, |_, _| (on, None::<Instant>));
         let t = st.update(cx, |s, _| {
             if s.0 != on {
-                *s = (on, Some(Instant::now()));
+                *s = (on, SWITCHES_GLIDE.load(std::sync::atomic::Ordering::Relaxed).then(Instant::now));
             }
             s.1.map(|at| (at.elapsed().as_secs_f32() / SWITCH_GLIDE).min(1.0)).unwrap_or(1.0)
         });

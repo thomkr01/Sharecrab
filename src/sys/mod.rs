@@ -34,11 +34,12 @@ pub fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
     });
 }
 
-/// The mouse wheel glides only where the system lets animations show. No window waits for the answer.
+/// The mouse wheel and switches glide only where the system lets animations show. No window waits for the answer.
 pub fn follow_motion(cx: &mut gpui::App) {
     let asked = crate::faults::background(cx.background_executor(), crate::faults::Code::Background, pc::moves_now);
     cx.spawn(async move |cx| {
         if let Some(moves) = asked.await {
+            crate::icons::SWITCHES_GLIDE.store(moves, std::sync::atomic::Ordering::Relaxed);
             cx.update(|cx| cx.set_wheel_glide(moves));
         }
     })
