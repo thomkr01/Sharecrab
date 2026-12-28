@@ -486,6 +486,12 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
         }
         Some(full)
     };
+    // An area that is on the screens.
+    let part = |r: Rect| -> Option<RgbaImage> {
+        let screen = capture::virtual_screen();
+        let full = everything(screen)?;
+        Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
+    };
     let take = match action.info().does {
         // (Whatever it films: the whole game.)
         Does::Film { gif, what: Filmed::Region | Filmed::FixedRegion | Filmed::Window } => return native::record_game(shared, settings, mon, gif, front),
@@ -501,13 +507,11 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
         }
         Take::LastRegion if settings.last_region.is_some() => {
             let [x, y, w, h] = settings.last_region.unwrap_or_default();
-            let r = Rect { x, y, w, h };
-            let screen = capture::virtual_screen();
-            let crop = everything(screen).and_then(|full| {
-                let r = r.intersect(&screen)?;
-                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
-            });
-            finish(shared, crop, front, false, "Last region");
+            let last = Rect { x, y, w, h };
+            match last.intersect(&capture::virtual_screen()) {
+                Some(r) => finish(shared, part(r), front, false, "Last region"),
+                None => no_picture_of(shared, last),
+            }
         }
         Take::Region | Take::LastRegion | Take::LiveRegion | Take::DrawRegion => {
             // Picking an area would take the game out of fullscreen: take the whole game screen.
@@ -529,14 +533,11 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
             Some(img) => tasks::start_ocr(shared.clone(), img, false),
             None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
+        // (One that is on no screen is told there.)
         Take::FixedRegion if settings.custom_region.is_some() => {
-            let [x, y, w, h] = settings.custom_region.unwrap_or_default();
-            let screen = capture::virtual_screen();
-            let crop = everything(screen).and_then(|full| {
-                let r = Rect { x, y, w, h }.intersect(&screen)?;
-                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
-            });
-            finish(shared, crop, front, false, "Fixed region");
+            if let Some(r) = fixed_region(shared) {
+                finish(shared, part(r), front, false, "Fixed region");
+            }
         }
         Take::FixedRegion => finish(shared, game_screen(), front, true, "Game"),
         // The others only work with something shown over the game.
