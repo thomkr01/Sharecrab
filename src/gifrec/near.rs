@@ -4,6 +4,9 @@
 /// How far a pixel may be from its own colour: 3, 4 and 2 times the squares of the steps in red, green and blue.
 /// (Text was a third smaller and films by nearly half or more, for about half a dB. With 200 they lost up to 1.5.)
 const NEAR: i32 = 140;
+/// The colours of a film can be so far apart that none is near to another. Then the nearest one is near enough, if it's
+/// no farther than this.
+const FARTHEST: i32 = 1000;
 /// Not near enough.
 const FAR: i32 = i32::MAX;
 /// So many runs are known at once.
@@ -26,13 +29,18 @@ impl Distances {
         for (a, x) in colours.iter().enumerate() {
             for (b, y) in colours.iter().enumerate() {
                 let step = |k: usize| (i32::from(x[k]) - i32::from(y[k])).pow(2);
-                let far = 3 * step(0) + 4 * step(1) + 2 * step(2);
                 // (What stays as it is isn't a colour.)
                 let one_is_clear = clear.is_some_and(|clear| usize::from(clear) == a || usize::from(clear) == b);
-                if a == b || far <= NEAR && !one_is_clear {
-                    all[a << 8 | b] = if a == b { 0 } else { far };
+                if a != b && !one_is_clear {
+                    all[a << 8 | b] = 3 * step(0) + 4 * step(1) + 2 * step(2);
                 }
             }
+            let from_here = &mut all[a << 8..][..256];
+            // (With fewer colours than there is room for, each of them is exact. And each has its own limit: beside a few
+            // strong ones, those of a dark picture lie close together.)
+            let limit = if colours.len() < 256 { NEAR } else { from_here.iter().min().map_or(NEAR, |far| (*far).clamp(NEAR, FARTHEST)) };
+            from_here.iter_mut().filter(|far| **far > limit).for_each(|far| *far = FAR);
+            from_here[a] = 0;
         }
         Distances(all)
     }
@@ -172,6 +180,23 @@ pub fn packed(pixels: &[u8], left_out: &[u8], table: &[u8], clear: Option<u8>, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A film's colours can be far apart: some are near to each other all the same. Those of a few are exact.
+    #[test]
+    fn a_film_has_near_colours_too() {
+        let grid = |step: usize, many: usize| (0..many).map(|n| [n % 8, n / 8 % 8, n / 64].map(|at| (at * step) as u8)).collect::<Vec<_>>();
+        let near = |step, many: usize| {
+            let distances = Distances::of(&grid(step, many), Some((many - 1) as u8));
+            (0..255).filter(|a| (0..=255).any(|b| b != *a && distances.between(*a, b) != FAR)).count()
+        };
+        assert!(near(12, 256) >= 128, "{}", near(12, 256));
+        assert_eq!(near(12, 200), 0, "each is exact");
+        assert_eq!(near(30, 256), 0, "too far");
+        // Dark ones that lie close together beside others that don't.
+        let mixed: Vec<[u8; 3]> = (0..256).map(|n| if n < 100 { [n as u8; 3] } else { [(n % 13 * 18) as u8, (n / 13 * 12) as u8, 255] }).collect();
+        let distances = Distances::of(&mixed, Some(255));
+        assert!((0..100u8).all(|a| (0..100).all(|b| distances.between(a, b) == FAR || distances.between(a, b) <= NEAR)));
+    }
 
     /// Another reader gets each pixel near to what it was, and what stays as it is stays.
     #[test]
