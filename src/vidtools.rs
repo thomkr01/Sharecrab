@@ -210,7 +210,8 @@ fn a_minute_has_sixty_seconds() {
 
 /// A sheet of pictures from across a video, with their times.
 pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, String> {
-    let n = (cols * rows).clamp(1, 100);
+    let (cols, rows) = (cols.clamp(1, 10), rows.clamp(1, 10));
+    let n = cols * rows;
     let length = length(from).ok_or("the video's length isn't known")?;
     let mut shots: Vec<(RgbaImage, f64)> = Vec::new();
     // One picture at the middle of each equal part. (The video stays open: one without an index is read
@@ -293,6 +294,18 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_has_no_more_places_than_pictures() {
+        use crate::testvideos::*;
+        let from = temp("sheet");
+        let to = from.with_extension("png");
+        exact_video(&from, 64, 64, &RED, 1, HD.k, false);
+        sheet(&from, &to, 12, 1).unwrap();
+        // Ten of 64 with a gap of 6 around each; 20 for the time.
+        assert_eq!(image::image_dimensions(&to).unwrap(), (10 * 64 + 11 * 6, 64 + 20 + 2 * 6));
+        [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
 
     /// A GIF whose pictures say no time plays, and so it can be trimmed.
     #[test]

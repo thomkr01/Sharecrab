@@ -127,9 +127,9 @@ fn width_and_height(width: NumBox, c: &Choices, cx: &Context<App>) -> Div {
     wrap().child(text("Width")).child(width).child(text("Height")).child(whole("height", c.h, 0.0..=20_000.0, cx, |c| &mut c.h))
 }
 
-/// So many across and down, `most` of each at most.
+/// So many across and down, `most` of each at most. (Another tool can have left more.)
 fn grid(c: &Choices, most: f64, cx: &Context<App>) -> Div {
-    wrap().child(text("Columns")).child(whole("cols", c.cols, 1.0..=most, cx, |c| &mut c.cols)).child(text("Rows")).child(whole("rows", c.rows, 1.0..=most, cx, |c| &mut c.rows))
+    wrap().child(text("Columns")).child(whole("cols", c.cols.min(most as u32), 1.0..=most, cx, |c| &mut c.cols)).child(text("Rows")).child(whole("rows", c.rows.min(most as u32), 1.0..=most, cx, |c| &mut c.rows))
 }
 
 // ------------------------------------------------------------- the controls of each tool (table.rs)
