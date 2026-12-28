@@ -1003,7 +1003,8 @@ impl Duplicator {
             return false;
         }
         let open = self.open_again();
-        self.film = film.filter(|f| !open && !f.outdated());
+        // (Not one of a graphics card that is gone.)
+        self.film = film.filter(|f| !open && !f.outdated() && !crate::os::card::is_gone(&self.device));
         if self.film.is_none() {
             self.start_film();
         }
