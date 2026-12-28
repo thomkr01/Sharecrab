@@ -320,7 +320,8 @@ impl CutList {
 
     /// Whether anything is other than in the file.
     pub fn changed(&self) -> bool {
-        self.undo.first().is_some_and(|first| *first != self.now)
+        // (What was before a drag that is still held isn't a step yet.)
+        self.undo.first().or(self.held.as_ref()).is_some_and(|first| *first != self.now)
     }
 
     pub fn undo(&mut self) -> bool {
@@ -472,5 +473,14 @@ mod tests {
         assert_eq!((heard(&list), list.only_first()), ([1., 0., 0.], true));
         list.now.rows[0].muted = true;
         assert_eq!((heard(&list), list.only_first()), ([0., 1., 1.], false));
+    }
+
+    #[test]
+    fn a_drag_that_is_held_is_a_change() {
+        let mut l = CutList::new(10., 0);
+        l.hold();
+        assert!(!l.changed());
+        l.trim_start(2.);
+        assert!(l.changed());
     }
 }
