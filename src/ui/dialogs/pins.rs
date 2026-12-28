@@ -9,7 +9,16 @@ const MENU: [&str; 4] = ["Copy", "Save as…", "Actual size", "Close"];
 pub(super) struct Pin {
     pub(super) app: WeakEntity<App>,
     pub(super) img: Arc<image::RgbaImage>,
+    /// Without copies larger than are shown. The pixels of one that was drawn are on the graphics card alone.
     pub(super) pic: Pic,
+    /// How wide the largest copy in it is, or in the one that is being made.
+    pub(super) copy: u32,
+    /// When the graphics card lost one last.
+    pub(super) lost: Option<Instant>,
+    /// Another is on its way.
+    pub(super) making: bool,
+    /// How many were made: only the newest counts.
+    pub(super) made: u32,
     /// Screen pixels for each of the picture's.
     pub(super) scale: f32,
     /// The screen's scale it was last sized on.
@@ -36,6 +45,28 @@ impl Pin {
             .spawn(async move { window::size_pin(hwnd, (w, h)) })
             .detach();
         cx.notify();
+    }
+
+    /// Is the picture still there, and fine enough for this size? Else it's made again, and shown as it is until then.
+    fn look_after(&mut self, cx: &mut Context<Self>) {
+        let copy = Pic::copy_for(self.img.width(), self.size().0 as u32);
+        // (Not while one is made for it already.)
+        let lost = self.pic.is_lost() && !self.making;
+        if !lost && copy <= self.copy {
+            return;
+        }
+        // One that isn't shown for some time can go. A card that loses each at once never keeps one: the pixels then
+        // stay in memory, so that it isn't made on and on.
+        let stays = lost && self.lost.replace(Instant::now()).is_some_and(|last| last.elapsed() < Duration::from_secs(5));
+        (self.copy, self.making, self.made) = (copy, true, self.made + 1);
+        let (img, number) = (self.img.clone(), self.made);
+        in_background(cx, move || Some((Pic::no_larger(&img, copy, stays), number)), |pin, (pic, number), cx| {
+            if number == pin.made {
+                pin.making = false;
+                std::mem::replace(&mut pin.pic, pic).free(cx);
+                cx.notify();
+            }
+        });
     }
 
     /// What was chosen in the menu, from 1 (0: nothing).
@@ -91,6 +122,8 @@ impl Render for Pin {
             self.dpi = dpi;
             self.resize(cx);
         }
+        self.look_after(cx);
+        let (drawn, me) = (self.pic.clone(), cx.weak_entity());
         let size = window.viewport_size();
         sheet()
             .id("pin")
@@ -132,6 +165,12 @@ impl Render for Pin {
                 }
             }))
             .child(self.pic.sized(size.width.into(), size.height.into()))
+            // (That it's lost can show only when it's drawn: once more, to have it made again.)
+            .children((!self.making).then(|| gpui::canvas(|_, _, _| {}, move |_, _, _, cx| {
+                if drawn.is_lost() {
+                    cx.defer(move |cx| _ = me.update(cx, |_, cx| cx.notify()));
+                }
+            })))
             .child(div().absolute().inset_0().border_1().border_color(pal().accent))
             .tip(crate::sys::words::PIN_TIP)
     }
@@ -154,7 +193,10 @@ impl App {
         let aside = self.shot.is_some();
         let img = Arc::new(img);
         let of = img.clone();
-        let made = faults::background(cx.background_executor(), Code::Action, move || Pic::new(&of));
+        // (As it's shown on the screen with the app. On another one it's made again if that shows it larger.)
+        let scale = first_scale(img.dimensions(), window::screen_of(self.hwnd));
+        let copy = Pic::copy_for(img.width(), (img.width() as f32 * scale).round() as u32);
+        let made = faults::background(cx.background_executor(), Code::Action, move || Pic::no_larger(&of, copy, false));
         cx.spawn(async move |this, cx| {
             let Some(pic) = made.await else { return };
             let options = WindowOptions {
@@ -166,7 +208,7 @@ impl App {
                 is_minimizable: false,
                 ..Default::default()
             };
-            let opened = cx.open_window(window::for_desktop(options), |window, cx| {
+            let opened = cx.open_window(window::for_desktop(options), move |window, cx| {
                 let me = window.window_handle();
                 let _ = this.update(cx, |app, _| app.pins.push(me));
                 cx.new(|cx| {
@@ -174,7 +216,7 @@ impl App {
                         let _ = pin.app.update(cx, |app, _| app.pins.retain(|p| *p != me));
                     })
                     .detach();
-                    Pin { app: this, img, pic, scale: 1.0, dpi: window::pixels(window), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle(), _keys: None }
+                    Pin { app: this, img, pic, copy, lost: None, making: false, made: 0, scale, dpi: window::pixels(window), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle(), _keys: None }
                 })
             });
             // Placed here, where nothing of the app is in use: the window tells it of its new size.

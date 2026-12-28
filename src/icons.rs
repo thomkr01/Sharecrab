@@ -1414,14 +1414,28 @@ fn for_the_card(img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl Pic {
     pub fn new(img: &image::RgbaImage) -> Pic {
-        Pic::made(img, render_image)
+        Pic::made(img, img.width(), render_image)
     }
 
     /// Its pixels leave the memory once the graphics card has them, all but the smallest copy's.
     /// Only for one window, and only where another is made when it `is_lost`: until then the
     /// smallest copy stands in.
     pub fn for_the_card(img: &image::RgbaImage) -> Pic {
-        Pic::made(img, for_the_card)
+        Pic::made(img, img.width(), for_the_card)
+    }
+
+    /// For one window that shows it `wide` screen pixels wide or less: without the copies larger than it needs
+    /// (`copy_for`). `stays`: its pixels stay in memory.
+    pub fn no_larger(img: &image::RgbaImage, wide: u32, stays: bool) -> Pic {
+        Pic::made(img, wide, if stays { render_image } else { for_the_card })
+    }
+
+    /// The width of the smallest copy that isn't narrower than `wide`, of a picture this wide.
+    pub fn copy_for(mut width: u32, wide: u32) -> u32 {
+        while width / 2 >= wide.max(1) {
+            width /= 2;
+        }
+        width
     }
 
     /// The graphics card let go of it, or the graphics card itself is gone.
@@ -1429,14 +1443,15 @@ impl Pic {
         self.levels.iter().any(|l| l.is_lost())
     }
 
-    fn made(img: &image::RgbaImage, show: fn(image::RgbaImage) -> Arc<RenderImage>) -> Pic {
+    fn made(img: &image::RgbaImage, wide: u32, show: fn(image::RgbaImage) -> Arc<RenderImage>) -> Pic {
         let mut levels = Vec::new();
         let mut last = None::<image::RgbaImage>;
+        let largest = Pic::copy_for(img.width(), wide).min(MOST_DRAWN);
         loop {
             let from = last.as_ref().unwrap_or(img);
             let (w, h) = from.dimensions();
-            if w.max(h) <= MOST_DRAWN {
-                let smallest = w.max(h) <= 256 || w < 2 || h < 2;
+            let smallest = w.max(h) <= 256 || w < 2 || h < 2;
+            if w.max(h) <= MOST_DRAWN && (w <= largest || smallest) {
                 levels.push(if smallest { render_image } else { show }(from.clone()));
                 if smallest {
                     break;
@@ -4096,6 +4111,23 @@ mod tests {
     }
 
     /// A drag and the time until it's read again need the smallest copy.
+    #[test]
+    fn a_smaller_window_needs_no_large_copies() {
+        let img = image::RgbaImage::new(3840, 2160);
+        let widths = |wide| Pic::no_larger(&img, wide, false).levels.iter().map(|l| l.size(0).width.0).collect::<Vec<_>>();
+        assert_eq!(widths(3840), [3840, 1920, 960, 480, 240]);
+        assert_eq!(widths(1921), widths(3840));
+        assert_eq!(widths(1920), [1920, 960, 480, 240]);
+        assert_eq!(widths(9000), widths(3840));
+        assert_eq!(widths(0), [240], "one is always there");
+        // Narrow ones, longer than a graphics card draws.
+        for ((w, h), first) in [((1, 20_000), (1, 10_000)), ((20_000, 1), (10_000, 1)), ((3, 40_000), (1, 10_000))] {
+            let long = Pic::new(&image::RgbaImage::new(w, h)).levels[0].size(0);
+            assert_eq!((long.width.0, long.height.0), first);
+        }
+        assert_eq!((Pic::copy_for(3840, 1536), Pic::copy_for(3840, 9000), Pic::copy_for(1, 0)), (1920, 3840, 1));
+    }
+
     #[test]
     fn a_picture_for_the_card_keeps_its_smallest_copy() {
         let pic = Pic::for_the_card(&image::RgbaImage::from_pixel(840, 630, image::Rgba([1, 2, 3, 255])));
