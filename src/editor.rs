@@ -963,10 +963,11 @@ impl Editor {
         }
     }
 
-    /// (A drag that is still held is a step of its own before that.)
+    /// (A drag that is still held is a step of its own before that. What is changed on the selection after it is one too.)
     fn snapshot(&mut self) {
         self.end_select_drag(f32::INFINITY);
         self.steps.add(self.shapes.clone(), self.step);
+        self.sel_snapped = false;
     }
 
     fn state(&mut self) -> State {
@@ -2520,6 +2521,20 @@ mod tests {
         e.selected = vec![0];
         e.delete_selected();
         assert!(!e.unsaved());
+    }
+
+    #[test]
+    fn a_colour_after_the_light_is_a_step_of_its_own() {
+        let mut e = white(200, 100);
+        e.commit(Shape::new(Kind::Rect, pos2(10.0, 10.0), pos2(30.0, 40.0), STYLE));
+        e.selected = vec![0];
+        e.set_color(COLORS[4]);
+        e.sliding = Some(Adjust { light: -30.0, ..Default::default() });
+        e.apply_levels();
+        let darker = e.base.clone();
+        e.set_color(COLORS[3]);
+        e.undo();
+        assert!(e.base == darker && e.shapes[0].style.color == COLORS[4]);
     }
 
     /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
