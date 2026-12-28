@@ -784,34 +784,39 @@ pub struct Previous {
     pub items: Vec<Item>,
     /// Folders that couldn't be opened.
     pub shut: Vec<PathBuf>,
-    /// The drive of its custom folder isn't there now.
-    pub away: bool,
+    /// Its custom folders whose drive isn't there now.
+    pub away: Vec<PathBuf>,
 }
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
-/// `again`: only the custom folder is looked at, whose drive wasn't there before.
-pub fn import_previous(again: bool) -> Previous {
+/// `again`: only the custom folders are looked at whose drive wasn't there before (`then`; without a name all of them).
+pub fn import_previous(again: bool, then: &[PathBuf]) -> Previous {
+    // (One folder can be written in several ways.)
+    let name = |p: &Path| PathBuf::from(crate::os::files::one_name(p));
     // (When the folder was moved, captures from before are still in the old one.)
     let own = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir());
-    let moved = crate::sharex_import::find_local().filter(|p| Some(p) != own.as_ref());
+    let moved = crate::sharex_import::find_local().filter(|p| Some(name(p)) != own.as_deref().map(name));
     let bases: Vec<PathBuf> = moved.into_iter().chain(own).collect();
     let Some(base) = bases.first() else {
         return Previous::default();
     };
-    let (mut roots, mut away) = (bases.iter().map(|b| b.join("Screenshots")).collect::<Vec<_>>(), false);
+    let (mut roots, mut away) = (bases.iter().map(|b| b.join("Screenshots")).collect::<Vec<_>>(), Vec::new());
     roots.retain(|r| !again && r.exists());
     if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
             // (A folder of another system is none here, and no drive to wait for.)
             for root in crate::sharex_import::custom_folders(&v).filter(|p| p.is_absolute()) {
+                if again && !then.is_empty() && !then.contains(&root) {
+                    continue;
+                }
                 if !crate::os::files::drive_there(&root) {
-                    away = true;
+                    away.push(root);
                     continue;
                 }
                 // (One can be inside the other.)
-                roots.retain(|r| !r.starts_with(&root));
-                if !roots.iter().any(|r| root.starts_with(r)) {
+                roots.retain(|r| !name(r).starts_with(name(&root)));
+                if !roots.iter().any(|r| name(&root).starts_with(name(r))) {
                     roots.push(root);
                 }
             }
@@ -876,6 +881,33 @@ pub fn ids_beside(items: &[Item]) -> impl FnMut(u64) -> u64 + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (The captures in the others were listed the first time, and can have been removed since.)
+    #[cfg(windows)]
+    #[test]
+    fn only_the_folder_that_was_away_is_looked_at_again() {
+        const NAME: &str = "history::tests::only_the_folder_that_was_away_is_looked_at_again";
+        let Some(home) = crate::oldfiles::in_a_folder_of_its_own(NAME) else { return };
+        let (sharex, second) = (home.join("Documents").join("ShareX"), home.join("second"));
+        let shots = sharex.join("Screenshots");
+        for folder in [&shots, &second] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("a.png"), b"png").unwrap();
+        }
+        let settings = |one: &Path, two: &Path| {
+            let all = serde_json::json!({"UseCustomScreenshotsPath": true, "CustomScreenshotsPath": one, "CustomScreenshotsPath2": two});
+            std::fs::write(sharex.join("ApplicationConfig.json"), all.to_string()).unwrap();
+        };
+        // (Q: must not be there.)
+        settings(Path::new(r"Q:\gone"), &second);
+        let first = import_previous(false, &[]);
+        assert!(first.away == [PathBuf::from(r"Q:\gone")] && first.items.len() == 2);
+        let later = import_previous(true, &first.away);
+        assert!(later.away == first.away && later.items.is_empty(), "listed the first time");
+        // One folder in two ways is one.
+        settings(Path::new(&shots.to_string_lossy().to_lowercase()), &second);
+        assert_eq!(import_previous(false, &[]).items.len(), 2);
+    }
 
     #[test]
     fn files_of_one_second_have_their_own_ids() {

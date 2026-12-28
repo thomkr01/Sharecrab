@@ -83,9 +83,10 @@ fn media_in(dir: &Path, inside: bool) -> Files {
         if out.0.len() > 1_000_000 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(d) else {
-            out.1.push(d.into());
-            return;
+        let rd = match std::fs::read_dir(d) {
+            Ok(rd) => rd,
+            // (A folder that isn't there has nothing that is missing.)
+            Err(e) => return if e.kind() != std::io::ErrorKind::NotFound { out.1.push(d.into()) },
         };
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
@@ -1309,6 +1310,12 @@ fn vk_of(name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_is_not_there_is_not_shut() {
+        let none = std::env::temp_dir().join(format!("sharecrab-none-{:x}", crate::naming::random_u64()));
+        assert!(media_files(&none).1.is_empty());
+    }
 
     /// On Windows both slashes are alike, on Linux \\ is a letter like any other.
     #[test]
