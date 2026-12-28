@@ -367,7 +367,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         return Some(stitch.finish());
     }
     if stitch.height() >= LONGEST_SCROLL {
-        shared.send(Event::Status(format!("The scrolling capture stopped at its limit: {LONGEST_SCROLL} pixels.")));
+        shared.send(Event::Failed(format!("The scrolling capture stopped at its limit: {LONGEST_SCROLL} pixels.")));
     } else if gap {
         shared.send(Event::Failed("Only the continuous part of the scrolling capture could be joined.".into()));
     }

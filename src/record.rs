@@ -427,7 +427,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
                 Ok((path, missed)) => {
                     if missed > 0 {
-                        shared.send(Event::Status(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
+                        shared.send(Event::Failed(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
                     }
                     let item = made(&path, Kind::Gif, "Screen recording (exact copy)", rec.size, rec.window.clone());
                     let file = (path, Some(item.id));
