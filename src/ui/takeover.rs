@@ -29,7 +29,7 @@ impl Takeover {
 }
 
 #[cfg(windows)]
-pub(super) fn hidden_output(program: &str, args: &[&str]) -> String {
+pub(super) fn hidden_output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> String {
     use std::os::windows::process::CommandExt;
     std::process::Command::new(program)
         .args(args)
@@ -75,10 +75,10 @@ pub(super) fn take_over_hotkeys(snipping: bool, sharex: bool) {
             crate::autostart::set_print_screen_free(true);
         }
         if sharex {
-            let _ = hidden_output("taskkill", &["/IM", "ShareX.exe"]);
+            let _ = hidden_output(crate::os::files::system_program("taskkill.exe"), &["/IM", "ShareX.exe"]);
             std::thread::sleep(Duration::from_millis(1500));
             if sharex_running() {
-                let _ = hidden_output("taskkill", &["/F", "/IM", "ShareX.exe"]);
+                let _ = hidden_output(crate::os::files::system_program("taskkill.exe"), &["/F", "/IM", "ShareX.exe"]);
             }
         }
         std::thread::sleep(Duration::from_millis(800));

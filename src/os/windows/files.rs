@@ -7,6 +7,13 @@ use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION};
 
+/// One of Windows' own programs, by its full path: a program of the same name in another folder isn't started for it.
+pub fn system_program(name: &str) -> std::path::PathBuf {
+    let mut dir = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
+    Path::new(&String::from_utf16_lossy(&dir[..n.min(260)])).join(name)
+}
+
 /// The drive a file is on, or will be.
 fn drive(f: &Path) -> Option<[u16; 1024]> {
     let f = f.ancestors().find(|f| f.is_dir())?;

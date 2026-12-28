@@ -417,7 +417,7 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
-                    let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &ff.id().to_string()]).creation_flags(0x0800_0000).output();
+                    let _ = std::process::Command::new(crate::os::files::system_program("taskkill.exe")).args(["/F", "/T", "/PID", &ff.id().to_string()]).creation_flags(0x0800_0000).output();
                 }
                 #[cfg(target_os = "linux")]
                 unsafe {

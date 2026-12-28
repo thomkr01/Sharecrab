@@ -3832,10 +3832,7 @@ pub mod adminkeys {
     /// Windows' own schtasks, by its full path.
     fn schtasks(args: &[&std::ffi::OsStr]) -> bool {
         use std::os::windows::process::CommandExt;
-        let mut dir = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
-        let exe = Path::new(&String::from_utf16_lossy(&dir[..n.min(260)])).join("schtasks.exe");
-        std::process::Command::new(exe).args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
+        std::process::Command::new(crate::os::files::system_program("schtasks.exe")).args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
     }
 
     /// The task: started only when asked for, for this user, also on battery, without an end time.

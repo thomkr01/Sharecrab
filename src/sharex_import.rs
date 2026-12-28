@@ -346,7 +346,7 @@ fn make_junction(from: &Path, to: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
+        std::process::Command::new(crate::os::files::system_program("cmd.exe"))
             .args(["/C", "mklink", "/J"])
             .arg(from)
             .arg(to)

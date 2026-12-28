@@ -27,7 +27,10 @@ pub fn uninstall_from_temp(args: &[String]) -> bool {
 pub fn remove_self_later() {
     let Ok(me) = std::env::current_exe() else { return };
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("cmd")
+    let cmd = crate::os::files::system_program("cmd.exe");
+    // (In Windows' own folder: the command line starts `ping` from the folder it is in, if there is one.)
+    let _ = std::process::Command::new(&cmd)
+        .current_dir(cmd.parent().unwrap_or(&cmd))
         .raw_arg(deletes(&me))
         .creation_flags(0x0800_0000)
         .spawn();
