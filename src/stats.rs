@@ -1168,8 +1168,8 @@ impl Look<'_> {
                 for (d, v) in dated() {
                     *per.entry(d).or_default() += v;
                 }
-                let best = per.iter().max_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0))).map(|(d, v)| format!("busiest: {}, {}", day_text(*d), value(*v, space))).unwrap_or_default();
                 let first = today - weekday(today) as i64 - 52 * 7;
+                let best = per.iter().filter(|(d, _)| (first..=today).contains(*d)).max_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0))).map(|(d, v)| format!("busiest: {}, {}", day_text(*d), value(*v, space))).unwrap_or_default();
                 let amounts: Vec<f64> = (first..=today).map(|d| per.get(&d).copied().unwrap_or(0.0)).collect();
                 let parts = (first..).zip(&amounts).map(|(d, v)| (format!("{}\n{}", day_text(d), plural(*v, space)), Act::Pick(Pick::Days(d, d)))).collect();
                 drawing(best, Plot::Year { days: amounts, first }, parts)
@@ -1214,6 +1214,17 @@ fn streaks(list: impl Iterator<Item = i64>, today: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_busiest_day_is_in_the_diagram() {
+        let today = days(2026, 12, 26);
+        let line = |id: u32, unix: i64| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"/{id}.png\",\"unix\":{unix},\"bytes\":9}}\n");
+        // Two of 1 June 2024, and one of 20 December 2026.
+        let all = records(&crate::history::parse(&(line(1, 1_717_243_200) + &line(2, 1_717_243_300) + &line(3, 1_797_768_000))));
+        let look = Look { recs: all.iter().collect(), by_space: false, span: Span::Months, range: None, today };
+        let side = look.chart(Chart::Calendar, (6, 8)).side;
+        assert!(side.contains("20 Dec"), "{side}");
+    }
 
     #[test]
     fn a_copy_that_a_filter_leaves_alone_counts() {
