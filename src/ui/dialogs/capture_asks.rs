@@ -99,7 +99,7 @@ impl App {
                 }
             }))
         };
-        let there = v.item.exists();
+        let there = self.there(&v.item);
         let buttons = wrap()
             .mt(px(SPACE_S))
             .child(button("Copy link", |app, _, url| { app.copy(url, "Link copied"); }))

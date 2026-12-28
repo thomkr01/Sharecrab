@@ -608,6 +608,12 @@ impl App {
         .detach();
     }
 
+    /// Whether an item's file was there at the last look (`look_for_files`). What is drawn asks this and never the
+    /// drive: one that is slow or away would hold the window up.
+    pub(super) fn there(&self, item: &Item) -> bool {
+        !self.gone.contains(&item.path)
+    }
+
     /// This file is there, or gone.
     pub(super) fn file_seen(&mut self, path: String, there: bool, cx: &mut Context<Self>) {
         if self.gone.contains(&path) != there {

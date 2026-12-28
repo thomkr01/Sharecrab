@@ -54,7 +54,8 @@ pub(super) fn with_length(pic: impl IntoElement, facts: Option<crate::videothumb
 pub(crate) fn preview(thumbs: &mut Thumbs, path: &Path, w: f32, h: f32, scale: f32, glyph: &str) -> Div {
     let p = pal();
     let name = path.to_string_lossy();
-    let visual = crate::videothumb::is_video(path) || crate::viewer::supported_file(path);
+    // (By its name alone: a drive that is away would hold the window up.)
+    let visual = crate::videothumb::is_video(path) || crate::viewer::known(path);
     let mut shown = None;
     if visual {
         if let Some(Thumb::Ready(pic)) = thumbs.get(&name, w.max(h) * scale) {

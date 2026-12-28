@@ -287,7 +287,7 @@ impl App {
     }
 
     pub(super) fn upload_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
-        let last = self.items.iter().find(|i| i.exists()).cloned();
+        let last = self.items.iter().find(|i| self.there(i)).cloned();
         vec![
             line(cx, "\u{E8A5}  Upload file...", |_, cx| {
                 ask(cx, || rfd::FileDialog::new().set_title("Upload files").pick_files(), |app, files, _| app.upload_paths(&files));
@@ -327,8 +327,8 @@ impl App {
             }
             line(cx, label, move |app, _| app.open_tool(t))
         };
-        let last = self.items.iter().find(|i| i.exists()).cloned();
-        let last_picture = self.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
+        let last = self.items.iter().find(|i| self.there(i)).cloned();
+        let last_picture = self.items.iter().find(|i| i.kind == Kind::Image && self.there(i)).cloned();
         let link = self.items.iter().find(|i| !i.url.is_empty()).cloned();
         vec![
             line(cx, "Image editor…", |app, cx| {

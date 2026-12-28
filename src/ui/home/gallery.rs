@@ -299,7 +299,7 @@ impl App {
             Press::Drag if self.seen.pressed.is_some_and(|from| (t.at - from).length() > 6.0) => {
                 self.seen.pressed = None;
                 let files = self.items.iter().find(|i| i.id == id).map(|i| self.dragged_with(i)).unwrap_or_default();
-                if path.exists() {
+                if !self.gone.contains(&*path.to_string_lossy()) {
                     self.drag_out(files, cx);
                 }
             }
@@ -308,7 +308,7 @@ impl App {
                     return cx.notify();
                 }
                 self.picks.one(id);
-                if t.clicks == 2 && path.exists() {
+                if t.clicks == 2 && !self.gone.contains(&*path.to_string_lossy()) {
                     tasks::open_path(path);
                 }
             }
@@ -345,7 +345,7 @@ impl App {
         if self.picks.marked() && self.picks.has(it.id) {
             return self.picked_menu(cx);
         }
-        let exists = it.exists();
+        let exists = self.there(&it);
         let picture = exists && it.kind == Kind::Image;
         // The link is the online address when uploaded, otherwise the file's place on this PC.
         let online = !it.url.is_empty();

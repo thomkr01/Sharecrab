@@ -7,8 +7,9 @@ impl App {
     pub(super) fn about_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let built = |v: Option<&str>| v.filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default();
         let version = format!("Version: {}{}{}", crate::updates::shown_version(), built(option_env!("SHARECRAB_COMMIT")), built(option_env!("SHARECRAB_BUILT")));
-        let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-        let about = format!("{version} \u{B7} {}", human_size(size));
+        // (Once: this is drawn often, and the program that runs stays as it is.)
+        static SIZE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0));
+        let about = format!("{version} \u{B7} {}", human_size(*SIZE));
         let copy = App::on(cx, move |app, _, _| {
             app.copy(&format!("{} {version}", crate::APP_NAME), "Version copied.");
         });
