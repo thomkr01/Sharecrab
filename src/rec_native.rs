@@ -438,6 +438,8 @@ struct Duplicator {
     listed: bool,
     /// A program had the screen to itself (exclusive full screen) when that was last looked at.
     alone: (bool, Instant),
+    /// The older screen copy, while it's needed.
+    older: Option<crate::capture::GdiGrabber>,
 }
 
 /// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
@@ -625,7 +627,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, reaches: (area.x + area.w, area.y + area.h), hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0, film: None, apart: 8, listed: false, alone: (false, Instant::now()) })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, reaches: (area.x + area.w, area.y + area.h), hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0, film: None, apart: 8, listed: false, alone: (false, Instant::now()), older: None })
     }
 
     fn is_window(&self) -> bool {
@@ -1017,7 +1019,8 @@ impl Duplicator {
         if let Some((now, _)) = &now {
             *output = now.clone();
         }
-        let opened = unsafe { open_screen(output, &self.device) };
+        // (The pictures of a turned screen come as they were before the turn.)
+        let opened = if crate::os::card::turned(output) { None } else { unsafe { open_screen(output, &self.device) } };
         if let Some((_, r)) = now {
             self.moved(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
         }
@@ -1048,14 +1051,19 @@ impl Duplicator {
         self.painter.as_mut()
     }
 
+    /// The screen is turned and Windows doesn't film it (an HDR screen, or Windows before 11 24H2).
+    fn turned(&self) -> bool {
+        self.film.is_none() && matches!(&self.from, Source::Screen(None, output) if crate::os::card::turned(output))
+    }
+
     /// The older screen copy's picture as the newest one. While nothing at all moves on the
     /// screen, the driver gives none, not even a first one. The driver's next one replaces it.
     fn stand_in(&mut self) -> bool {
-        let Some(mut g) = crate::capture::GdiGrabber::new(self.area.w, self.area.h) else { return false };
-        let px = g.grab(self.origin.0, self.origin.1, false);
-        if self.screen_hdr.is_some() {
-            crate::applog::line("Recording: nothing moves, so the first picture has Windows' normal colours instead of HDR.");
+        if self.older.is_none() {
+            self.older = crate::capture::GdiGrabber::new(self.area.w, self.area.h);
         }
+        let Some(g) = self.older.as_mut() else { return false };
+        let px = g.grab(self.origin.0, self.origin.1, false);
         unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
         true
     }
@@ -1423,6 +1431,7 @@ pub struct Direct {
     ring_side: u32,
     stood_in: bool,
     stand_in_at: Option<Instant>,
+    tried: Instant,
     d: Duplicator,
     _trim: mf::Trim,
 }
@@ -1473,6 +1482,7 @@ impl Direct {
             ring_side: 0,
             stood_in: false,
             stand_in_at: None,
+            tried: Instant::now(),
             _trim: mf::Trim(d.device.clone()),
             d,
         })
@@ -1484,7 +1494,7 @@ impl Direct {
 
     /// Something in the picture changed since the last call. None: it can't be read now.
     pub fn changed(&mut self) -> Option<bool> {
-        let mut changed = self.d.poll(self.cursor)?;
+        let mut changed = self.d.poll(self.cursor).inspect(|_| self.d.older = None).or_else(|| self.beside())?;
         // A new webcam picture is a change too.
         self.cam_now = self.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
         changed |= self.cam_now != self.cam_seq;
@@ -1494,6 +1504,22 @@ impl Direct {
 
     pub fn reopen(&mut self) -> bool {
         self.d.reopen()
+    }
+
+    /// The picture of a turned screen by the older screen copy. (Each second the screen is tried again: it can be
+    /// turned back.)
+    fn beside(&mut self) -> Option<bool> {
+        if !self.d.turned() || crate::os::card::fault(&self.d.device).is_err() {
+            return None;
+        }
+        if self.tried.elapsed() >= Duration::from_secs(1) {
+            self.tried = Instant::now();
+            if self.d.reopen() || crate::os::pc::asks_for_administrator() {
+                return None;
+            }
+        }
+        self.stood_in = self.d.stand_in();
+        self.stood_in.then_some(true)
     }
 
     /// A reader's screen is at another place now. (Only one entry changes: a screen that took this place can be there too.)
@@ -1528,6 +1554,10 @@ impl Direct {
         let at = *self.stand_in_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
         if !self.d.has_copy && !self.stood_in && !self.d.game && Instant::now() >= at {
             self.stood_in = self.d.stand_in();
+            self.d.older = None;
+            if self.d.screen_hdr.is_some() {
+                crate::applog::line("Recording: nothing moves, so the first picture has Windows' normal colours instead of HDR.");
+            }
         }
         self.d.has_copy || self.stood_in
     }
@@ -1645,9 +1675,6 @@ fn capture_loop(
         if lost.is_some_and(|at| at.elapsed() >= REFRESH_AT_LEAST) {
             // (The same reader goes on where the screen is smaller now, and no longer holds the whole area.)
             let mut back = dupe.as_mut().is_some_and(|d| d.reopen());
-            if dupe.as_ref().is_some_and(|d| matches!(&d.from, Source::Screen(Some(_), output) if crate::os::card::turned(output))) {
-                (dupe, back) = (None, false);
-            }
             if !back {
                 let new = match extras.window.filter(|_| window) {
                     Some(w) => Duplicator::of_window(w, area, false),
