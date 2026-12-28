@@ -68,7 +68,9 @@ impl App {
         let laid = Laid { size: (f32::from(window.viewport_size().width).max(HISTORY_LEAST), HISTORY_ROW), gap: 0.0, cols: 1, head: HISTORY_ROW };
         let framed = self.framed(sideways, laid, all, &at, cx).h_full().child(scrollbar("history-bar", &at));
         let table = card_box().mb_0().px(px(0.0)).py(px(0.0)).flex_1().min_h_0().overflow_hidden().child(framed);
-        let says = small(format!("{items}, newest first. Double-click a name to open it."));
+        // (Found ones have those first that are about the words.)
+        let order = if self.filter.trim().is_empty() { ", newest first" } else { "" };
+        let says = small(format!("{items}{order}. Double-click a name to open it."));
         let room = f32::from(window.viewport_size().width) - self.beside_page(window) - HISTORY_SEARCH;
         div()
             .flex()
