@@ -107,11 +107,15 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             v.push(("Changed".into(), crate::history::local_time_text(t)));
         }
     }
-    let size = if crate::ownreaders::kind(path).is_some() { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
+    let own = crate::ownreaders::kind(path).is_some();
+    let size = if own { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
     if let Some((w, h)) = size {
         v.push(("Picture".into(), format!("{w} × {h}")));
     }
-    // (Any file can be asked about, also a video of many GB: what is said in a picture stands early in it.)
+    // (Any file can be asked about, also a video of many GB. Only a picture says more.)
+    if !own && crate::picturefiles::inside(path).is_none() {
+        return v;
+    }
     let mut data = Vec::new();
     if std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 << 20), &mut data)).is_err() {
         return v;
@@ -124,7 +128,7 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             v.extend(png_text(&data[i + 4..i + 8], body));
             i += 12 + len;
         }
-    } else if image::guess_format(&data).is_ok() || crate::ownreaders::kind(path).is_some() {
+    } else {
         v.extend(other_texts(&data));
     }
     // (Some programs write it with small faults. What can be read is shown.)
