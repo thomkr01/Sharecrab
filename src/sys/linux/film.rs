@@ -355,7 +355,7 @@ pub fn capture_loop(
             break;
         }
         if held(&clock, &stop, last_time >= 0) {
-            (last_taken, in_pause) = (None, true);
+            (last_taken, in_pause) = (None, from_pause(in_pause, waiting));
             waiting = waiting.map(|_| Instant::now());
             continue;
         }
@@ -452,9 +452,19 @@ fn lost(e: &str) {
     crate::applog::line(&format!("Warning: the screen can't be recorded now: {e}"));
 }
 
+/// Whether the next picture is from a pause. Not without a new one: then it was in the recording before.
+fn from_pause(was: bool, waiting: Option<Instant>) -> bool {
+    was || waiting.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_from_before_a_pause_stays() {
+        assert!(!from_pause(false, None) && from_pause(false, Some(Instant::now())) && from_pause(true, None));
+    }
 
     #[test]
     fn a_stop_takes_only_the_first_picture() {
