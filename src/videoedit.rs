@@ -155,6 +155,8 @@ impl VideoEdit {
         if self.list.go_on(kept) {
             self.changed();
             self.note = "Your unsaved cuts are back. Undo gives the whole video.".into();
+        } else {
+            self.note = "Your unsaved cuts don't fit this video any more.".into();
         }
     }
 
@@ -551,6 +553,13 @@ pub const SHORTEST: f64 = SHORT * 3.;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_cuts_that_do_not_fit_are_told() {
+        let mut edit = VideoEdit::new("none.mp4".into(), 10., 1, 1.5, 0.03);
+        edit.go_on(CutList::new(10., 2).state().clone());
+        assert!(!edit.note.is_empty());
+    }
 
     fn touch(e: &mut VideoEdit, press: Press, x: f32, y: f32) -> Option<(Press, f64)> {
         let all = Rect::from_min_size(pos2(0., 0.), vec2(NAMES + 1000. + SIDE, Layout::height(e.list.rows().len())));
