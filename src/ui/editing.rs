@@ -690,6 +690,11 @@ impl App {
 
     pub(super) fn say_at_next_start(&mut self, says: String, cx: &mut Context<Self>) {
         crate::applog::line(&format!("Error: {says}"));
+        self.keep_for_next_start(says, cx);
+    }
+
+    /// The same for what may still come right: not in the log.
+    pub(super) fn keep_for_next_start(&mut self, says: String, cx: &mut Context<Self>) {
         self.edit(cx, |s| {
             if !s.at_next_start.contains(&says) {
                 s.at_next_start.push(says);

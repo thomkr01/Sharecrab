@@ -125,10 +125,11 @@ impl App {
         if self.holds() {
             // (Also when it can wait: Windows may end Sharecrab meanwhile.)
             let says = self.waiting.as_ref().map(|w| format!("{} {LOST}", w.says)).unwrap_or_default();
-            self.say_at_next_start(says, cx);
             if !self.forced {
+                self.keep_for_next_start(says, cx);
                 return None;
             }
+            self.say_at_next_start(says, cx);
         }
         // A recording that had no room for more is kept, and what comes after it is done first.
         if let Some(w) = self.waiting.take().filter(|w| !w.files.is_empty()) {
