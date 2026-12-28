@@ -830,6 +830,11 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
         }
     }
     let _ = std::fs::remove_file(parts);
+    // (Its name isn't on the drive before all of it is. When that can't be made sure, it's saved all the same.)
+    let sure = std::fs::OpenOptions::new().write(true).open(&whole).and_then(|f| f.sync_all());
+    if let Err(e) = sure {
+        crate::applog::line(&format!("A replay isn't surely on the drive yet: {e}"));
+    }
     place(&whole, folder, &name.to_string_lossy(), LONG_WAIT).map_err(|e| e.to_string())
 }
 

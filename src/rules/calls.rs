@@ -136,7 +136,7 @@ const RULES: &[Rule] = &[
             ("rescue.rs", 1, "the code of a fault, for the next start"),
             ("safecopy.rs", 1, "a copy under a free name"),
             ("savefile.rs", 5, "this is the one way itself"),
-            ("replay.rs", 1, "a clip that a program reads, and half of its copy is removed"),
+            ("replay.rs", 2, "a clip that a program reads, half of its copy is removed, and a clip is written to the drive before it gets its name"),
             ("sharex_import.rs", 1, "a copy, and half of one is removed"),
             ("squeeze.rs", 1, "under another name first"),
             ("sys/linux/replay.rs", 2, "a working file"),
