@@ -1751,7 +1751,7 @@ fn capture_loop(
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let mut lights = if dupe.is_none() { HdrBelow::new(area, ready) } else { Vec::new() };
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
-    let (mut only_driver, mut driver_gave, mut missed) = (false, false, false);
+    let (mut only_driver, mut driver_gave) = (false, false);
     // Since when there is no picture from the driver.
     let mut gone = None::<Instant>;
     let mut made = 0usize;
@@ -1795,7 +1795,7 @@ fn capture_loop(
         }
         // However still the screen is, a fresh picture now and then (in case a change wasn't
         // reported); games are only ever read through the driver (the older way gives black).
-        let refresh = missed || last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
+        let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
         let origin = dupe.as_ref().map_or((area.x, area.y), |d| d.origin);
         let ring_now = ring_in(extras.highlight, origin);
@@ -1803,7 +1803,7 @@ fn capture_loop(
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let again = std::mem::replace(&mut missed, true); // (Until the encoder has it.)
+        let again = last_taken.take().is_none(); // (Until the encoder has the picture.)
         // A buffer to fill: one the encoder handed back, or a new one while there are few.
         let mut buf = match free.try_recv() {
             Ok(b) => b,
@@ -1878,9 +1878,8 @@ fn capture_loop(
         // Real time stamps keep the video at the right speed even when a frame is late.
         let t = clock.ticks().max(last_time + 1);
         last_time = t;
-        last_taken = Some(Instant::now());
         match frames.try_send(Frame { px: buf, time: t }) {
-            Ok(()) => missed = false,
+            Ok(()) => last_taken = Some(Instant::now()),
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
                 dropped.fetch_add(u64::from(report != Some(false)), Ordering::Relaxed);
                 made -= 1; // that buffer is gone; another may be made
