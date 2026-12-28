@@ -1880,17 +1880,18 @@ impl Editor {
         self.removing = true;
         self.note = None;
         let base = self.base.clone();
+        let with = model.clone();
         let work = faults::background(cx.background_executor(), Code::Action, {
             let base = base.clone();
-            move || crate::bgremove::remove(&base, &model, gpu)
+            move || crate::bgremove::remove(&base, &with, gpu)
         });
         cx.spawn(async move |this, cx| {
             let done = work.await.unwrap_or_else(|| Err(Code::Action.what().into()));
             let _ = this.update(cx, |e, cx| {
                 e.removing = false;
                 let failed = match done {
-                    // The picture itself was changed meanwhile: that change stays. (Undone, it's the same again.)
-                    Ok(_) if e.base != base => Some("The picture changed meanwhile: remove the background again.".into()),
+                    // The picture itself was changed meanwhile: once more, as it is now. (Undone, it's the same again.)
+                    Ok(_) if e.base != base => return e.remove_background(model, gpu, cx),
                     Ok(img) => {
                         e.snapshot();
                         e.new_base(Arc::new(img), None);
