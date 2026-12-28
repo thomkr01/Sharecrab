@@ -245,7 +245,6 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
             let turn = if stitch.upward != sideways.get() { NOTCH * notches } else { -NOTCH * notches };
             if !system.wheel(turn, sideways.get()) {
                 auto = false;
-                gap = true;
                 if !has_bar { break; }
                 continue;
             }
@@ -564,6 +563,9 @@ mod tests {
         /// The round, counted from the last one, in which the page goes further than two pictures can tell.
         jumps: Option<i32>,
         presses: RefCell<Vec<Command>>,
+        /// The wheel can't be turned (any more), and what the bar said.
+        stuck: bool,
+        said: RefCell<Vec<String>>,
     }
 
     fn dot(x: i32, y: i32) -> image::Rgba<u8> {
@@ -617,6 +619,9 @@ mod tests {
         }
         fn wheel(&self, turn: i32, sideways: bool) -> bool {
             assert!(AREA.contains(self.pointer.get().0, self.pointer.get().1), "the wheel reaches the page");
+            if self.stuck {
+                return false;
+            }
             if !sideways {
                 let from = self.at.get();
                 if self.glides.is_some() {
@@ -649,7 +654,9 @@ mod tests {
         fn show_bar(&self, _: Rect, _: bool) -> bool {
             self.has_bar
         }
-        fn update_bar(&self, _: &str, _: bool) {}
+        fn update_bar(&self, text: &str, _: bool) {
+            self.said.borrow_mut().push(text.into());
+        }
         fn hide_bar(&self) {}
         fn pressed(&self) -> Option<Command> {
             self.presses.borrow_mut().pop()
@@ -720,6 +727,15 @@ mod tests {
         let first = system.rows().0;
         assert!(run(&system, true).unwrap() == system.page((first, system.rows().1)));
         assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h));
+    }
+
+    /// Nothing is lost then: the person goes on by hand.
+    #[test]
+    fn a_wheel_that_cannot_be_turned_is_no_lost_join() {
+        let system = Pretend { has_bar: true, stuck: true, by_hand: 35, rounds: Cell::new(8), ..Default::default() };
+        run(&system, false).unwrap();
+        let said = system.said.borrow();
+        assert!(said.iter().any(|s| s.contains("Scroll the page yourself")) && !said.iter().any(|s| s.contains("Lost the join")), "{said:?}");
     }
 
     #[test]
