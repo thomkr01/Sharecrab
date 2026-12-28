@@ -46,6 +46,30 @@ pub fn find_ffmpeg(setting: &str) -> Option<PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
+/// Where ffmpeg is, as last seen, and looked for again after 3 seconds. Beside the window: a folder of PATH can be on
+/// a drive that is away. None: not known yet, and `then` runs when it is.
+pub fn found_ffmpeg(setting: &str, then: impl FnOnce() + Send + 'static) -> Option<Option<PathBuf>> {
+    type Found = (String, Option<PathBuf>, std::time::Instant);
+    static FOUND: crate::locks::Mutex<Option<Found>> = crate::locks::Mutex::new(None);
+    static LOOKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let found = FOUND.lock().ok()?.clone().filter(|f| f.0 == setting);
+    if found.as_ref().is_none_or(|f| f.2.elapsed().as_secs() >= 3) && !LOOKS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let (setting, before) = (setting.to_string(), found.as_ref().map(|f| f.1.clone()));
+        crate::faults::spawn(crate::faults::Code::Convert, move || {
+            let now = find_ffmpeg(&setting);
+            let is_new = before.as_ref() != Some(&now);
+            if let Ok(mut found) = FOUND.lock() {
+                *found = Some((setting, now, std::time::Instant::now()));
+            }
+            LOOKS.store(false, std::sync::atomic::Ordering::SeqCst);
+            if is_new {
+                then();
+            }
+        });
+    }
+    found.map(|f| f.1)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     H264,

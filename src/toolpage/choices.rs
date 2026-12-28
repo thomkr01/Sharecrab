@@ -12,7 +12,6 @@ use crate::style::*;
 use crate::ui::{ask, card_below, card_box, card_head, card_switch};
 use gpui::{div, prelude::*, px, App as Cx, Context, Div, Window};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
 
 /// How wide thumbnails are made at first.
 pub(super) const SMALL_WIDTH: u32 = 256;
@@ -45,12 +44,12 @@ pub(super) struct Choices {
     pub later: bool,
     /// Background remover: the model and the graphics card.
     pub model: (String, bool),
-    /// Video converter: format and quality (indexes), width, sound, and ffmpeg when needed.
+    /// Video converter: format and quality (indexes), width, sound, and where ffmpeg is, as chosen in Settings.
     pub vformat: usize,
     pub vquality: usize,
     pub vwidth: u32,
     pub sound: bool,
-    pub ffmpeg: Option<PathBuf>,
+    pub ffmpeg: String,
     /// For GIFs, as chosen in Settings.
     pub plain_colours: bool,
 }
@@ -84,7 +83,7 @@ impl Default for Choices {
             vquality: 2,
             vwidth: 0,
             sound: true,
-            ffmpeg: None,
+            ffmpeg: String::new(),
             plain_colours: false,
         }
     }
@@ -245,13 +244,16 @@ pub(super) fn video(page: &mut ToolPage, s: &Settings, wake: &Wake, cx: &Context
     use crate::convert::QUALITY;
     let c = &mut page.with;
     c.plain_colours = s.plain_gifs();
+    c.ffmpeg.clone_from(&s.ffmpeg_path);
     let f = c.video_format();
+    let mut ffmpeg = None;
     if f == Format::Av1 {
         // (Also when the graphics card makes it: it may refuse this video.)
-        c.ffmpeg = crate::convert::find_ffmpeg(&s.ffmpeg_path);
+        let w = wake.clone();
+        ffmpeg = crate::convert::found_ffmpeg(&s.ffmpeg_path, move || w.wake());
     }
     let w = wake.clone();
-    let note = (f.needs_ffmpeg(move || w.wake()) == Some(true)).then(|| match &c.ffmpeg {
+    let note = ffmpeg.filter(|_| f.needs_ffmpeg(move || w.wake()) == Some(true)).map(|found| match found {
         Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
         None => text("This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording).").text_color(pal().red),
     });

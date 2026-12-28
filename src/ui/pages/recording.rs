@@ -24,22 +24,13 @@ pub(super) fn line(label: &'static str, wide: f32, inner: impl IntoElement) -> D
     setsearch::setting(label, "", row().relative().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner)))
 }
 
-/// Where ffmpeg is, looked for at most every 3 seconds: the page is drawn often, and a folder of PATH can be slow.
-fn ffmpeg_now(setting: &str) -> Option<PathBuf> {
-    type Found = (String, Option<PathBuf>, std::time::Instant);
-    static FOUND: crate::locks::Mutex<Option<Found>> = crate::locks::Mutex::new(None);
-    let look = || crate::convert::find_ffmpeg(setting);
-    let Ok(mut found) = FOUND.lock() else { return look() };
-    found.take_if(|f| f.0 != setting || f.2.elapsed().as_secs() >= 3);
-    found.get_or_insert_with(|| (setting.to_string(), look(), std::time::Instant::now())).1.clone()
-}
-
 pub(super) fn recording_part(s: &Settings, here: &Here, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
     let has_ffmpeg = crate::sys::can_have(crate::sys::Depends::Ffmpeg);
-    let found = if has_ffmpeg { ffmpeg_now(&s.ffmpeg_path) } else { None };
+    let found = if has_ffmpeg { crate::convert::found_ffmpeg(&s.ffmpeg_path, { let wake = wake.clone(); move || wake.wake() }) } else { None };
     let ff_sub = match &found {
-        Some(p) => format!("Only for AV1 in the video converter, when the graphics card can't make it. Using {}", p.display()),
-        None => "Only for AV1 in the video converter, when the graphics card can't make it. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
+        None => "Only for AV1 in the video converter, when the graphics card can't make it.".to_string(),
+        Some(Some(p)) => format!("Only for AV1 in the video converter, when the graphics card can't make it. Using {}", p.display()),
+        Some(None) => "Only for AV1 in the video converter, when the graphics card can't make it. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
     };
     let wake = wake.clone();
     let mut codec_sub = "H.264 plays everywhere. H.265 looks better at the same size, but some browsers and apps can't play it.".to_string();

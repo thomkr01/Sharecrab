@@ -296,6 +296,8 @@ pub(super) fn background(job: &Job, out: &mut Outcome) -> Result<(), String> {
 
 pub(super) fn video_convert(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let c = &job.with;
-    let o = crate::convert::Options { format: c.video_format(), quality: c.vquality, width: c.vwidth, start: c.from, end: c.to, fps: c.fps, sound: c.sound, ffmpeg: c.ffmpeg.clone(), plain_colours: c.plain_colours };
+    // (The page can still be looking for it.)
+    let ffmpeg = if c.video_format() == crate::convert::Format::Av1 { crate::convert::find_ffmpeg(&c.ffmpeg) } else { None };
+    let o = crate::convert::Options { format: c.video_format(), quality: c.vquality, width: c.vwidth, start: c.from, end: c.to, fps: c.fps, sound: c.sound, ffmpeg, plain_colours: c.plain_colours };
     job.make_one(out, &job.look, |first, to| crate::convert::convert(first, to, &o, &job.look))
 }
