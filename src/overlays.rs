@@ -69,8 +69,14 @@ pub mod preview {
         ((w, h), out)
     }
 
-    /// The picture that comes in place of a preview's own while it's on the screen.
-    pub type Next = Arc<Mutex<Option<RgbaImage>>>;
+    /// What becomes of a preview while it's on the screen.
+    pub enum Then {
+        /// This picture comes in place of its own.
+        Shows(RgbaImage),
+        Goes,
+    }
+
+    pub type Next = Arc<Mutex<Option<Then>>>;
 
     /// Give each recording its own receiver so a slow GIF cannot open another capture.
     /// `open`: how its file is opened.
@@ -81,10 +87,13 @@ pub mod preview {
         let next = Next::default();
         let there = next.clone();
         std::thread::spawn(move || {
-            if let Ok(path) = rx.recv() {
-                *there.lock().unwrap_or_else(|e| e.into_inner()) = says(if gif { "GIF saved" } else { "Video saved" }, "Click to open");
-                let _ = saved.send(path);
-            }
+            let path = rx.recv();
+            // (Without a file nothing is being saved any more. Another message says why.)
+            *there.lock().unwrap_or_else(|e| e.into_inner()) = match &path {
+                Ok(_) => says(if gif { "GIF saved" } else { "Video saved" }, "Click to open").map(Then::Shows),
+                Err(_) => Some(Then::Goes),
+            };
+            let _ = path.map(|path| saved.send(path));
         });
         let ready = Mutex::new(Some(ready));
         show(img, next, Box::new(move || {
@@ -120,23 +129,32 @@ pub mod preview {
             assert!((opacity(SHOW + FADE / 2) - 0.5).abs() < 0.01);
         }
 
-        /// Its words change once the file is there.
+        /// Its words change once the file is there. Without one it goes.
         #[test]
         fn a_saved_recording_says_so() {
-            let mut shown = None;
-            let done = recording(false, |_| (), |img, next, _| shown = Some((img, next)));
-            let (saving, next) = shown.unwrap();
-            assert!(next.lock().unwrap().is_none());
-            done.send("a.mp4".into()).unwrap();
-            let since = std::time::Instant::now();
-            let saved = loop {
-                if let Some(img) = next.lock().unwrap().take() {
-                    break img;
+            for file in [Some("a.mp4".into()), None] {
+                let mut shown = None;
+                let done = recording(false, |_| (), |img, next, _| shown = Some((img, next)));
+                let (saving, next) = shown.unwrap();
+                assert!(next.lock().unwrap().is_none());
+                let there = file.is_some();
+                if let Some(file) = file {
+                    done.send(file).unwrap();
                 }
-                assert!(since.elapsed().as_secs() < 10, "nothing came");
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            assert!(saved.dimensions() == saving.dimensions() && saved != saving);
+                drop(done);
+                let since = std::time::Instant::now();
+                let then = loop {
+                    if let Some(then) = next.lock().unwrap().take() {
+                        break then;
+                    }
+                    assert!(since.elapsed().as_secs() < 10, "nothing came");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                match then {
+                    Then::Shows(saved) => assert!(there && saved.dimensions() == saving.dimensions() && saved != saving),
+                    Then::Goes => assert!(!there),
+                }
+            }
         }
 
         /// The card keeps the picture's shape, fits the box, and has its border.

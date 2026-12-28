@@ -4,7 +4,7 @@
 use super::over::{self, Spot, TakesKeys};
 use super::window::{for_desktop, later};
 use crate::capture::Rect;
-use crate::overlays::preview::{self, card, opacity, Next, MARGIN};
+use crate::overlays::preview::{self, card, opacity, Next, Then, MARGIN};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity};
 use gpui::{div, prelude::*, px, size, AsyncApp, Context, MouseButton, Pixels, RenderImage, Size, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions};
 use image::RgbaImage;
@@ -157,12 +157,12 @@ async fn run(this: u32, img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Sen
                 toast.since = Instant::now();
             }
             let next = toast.next.lock().ok().and_then(|mut next| next.take());
-            if let Some(img) = next {
+            let left = if matches!(next, Some(Then::Goes)) { 0.0 } else { opacity(toast.since.elapsed()) };
+            if let Some(Then::Shows(img)) = next {
                 toast.img = img;
                 toast.size(over::pixels(window));
                 cx.notify();
             }
-            let left = opacity(toast.since.elapsed());
             if over || left == 0.0 {
                 window.remove_window();
             } else if left < 1.0 && fades {

@@ -4,7 +4,7 @@
 //! can't pull a fullscreen game out of fullscreen): it's only shown, on top. Never over a fullscreen
 //! or borderless program.
 
-use crate::overlays::preview::{self, card, opacity, Next};
+use crate::overlays::preview::{self, card, opacity, Next, Then};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Instant;
@@ -215,9 +215,13 @@ unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 let next = t.next.lock().ok().and_then(|mut next| next.take());
                 let (another, before) = (next.is_some(), t.alpha);
-                if let Some(img) = next {
-                    let ((w, h), bgra) = card(&img, t.scale);
-                    (t.size, t.bgra) = ((w as i32, h as i32), bgra);
+                match next {
+                    Some(Then::Shows(img)) => {
+                        let ((w, h), bgra) = card(&img, t.scale);
+                        (t.size, t.bgra) = ((w as i32, h as i32), bgra);
+                    }
+                    Some(Then::Goes) => return None,
+                    None => {}
                 }
                 t.alpha = (255.0 * opacity(t.shown.elapsed())) as u8;
                 Some((t.alpha, another || t.alpha != before))
