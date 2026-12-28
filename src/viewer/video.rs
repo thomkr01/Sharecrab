@@ -79,12 +79,6 @@ fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: Giver<Message>,
     }
 }
 
-/// Whether a GIF has a second picture. (None is unpacked for that, however large they are.)
-fn moves(path: &Path) -> bool {
-    let all = std::fs::File::open(path).ok().and_then(|f| ::gif::Decoder::new(std::io::BufReader::new(f)).ok());
-    all.is_some_and(|mut all| (0..2).all(|_| matches!(all.next_frame_info(), Ok(Some(_)))))
-}
-
 // A screen recording can represent gigabytes of uncompressed GIF frames.
 // Only keep the current frame and a short queue, even for looping files.
 /// `most`: how many bytes one picture of a GIF that plays may take.
@@ -99,7 +93,7 @@ fn stream_gif(path: &Path, most: u64, mut emit: impl FnMut(f64, Output) -> bool)
     let is_gif = crate::picturefiles::inside(path) == Some(image::ImageFormat::Gif);
     if !is_gif || gif(path)?.total_bytes() > most {
         emit(0., picture(crate::picturefiles::still(path)?));
-        let moves = is_gif && moves(path);
+        let moves = is_gif && crate::picturefiles::moves(path);
         return if moves { Err("This GIF is too large to play here: this is its first picture".into()) } else { Ok(()) };
     }
     let mut pts = 0.;

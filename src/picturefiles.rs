@@ -184,7 +184,8 @@ pub fn moves(path: &Path) -> bool {
     match inside(path) {
         Some(image::ImageFormat::WebP) => file().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()),
         Some(image::ImageFormat::Png) => file().and_then(|f| image::codecs::png::PngDecoder::new(f).ok()).is_some_and(|d| d.is_apng().unwrap_or(false)),
-        Some(image::ImageFormat::Gif) => crate::imgtools::gif(path).is_ok_and(|gif| gif.into_frames().take(2).filter(|f| f.is_ok()).count() > 1),
+        // (None is unpacked for that, however large they are.)
+        Some(image::ImageFormat::Gif) => file().and_then(|f| ::gif::Decoder::new(f).ok()).is_some_and(|mut all| (0..2).all(|_| matches!(all.next_frame_info(), Ok(Some(_))))),
         _ => false,
     }
 }
@@ -354,6 +355,20 @@ pub fn decode_for_other(path: &Path, args: impl Iterator<Item = OsString>) -> st
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// (Its two pictures would take more than a gigabyte unpacked.)
+    #[test]
+    fn a_large_gif_moves_too() {
+        let file = std::env::temp_dir().join(format!("sharecrab-large-{:x}.gif", crate::naming::random_u64()));
+        let mut made = ::gif::Encoder::new(std::fs::File::create(&file).unwrap(), 12000, 12000, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for n in 0..2u8 {
+            made.write_frame(&::gif::Frame { width: 1, height: 1, delay: 10, buffer: vec![n].into(), ..Default::default() }).unwrap();
+        }
+        drop(made);
+        let seen = moves(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(seen);
+    }
 
     /// A picture with the name of another kind opens like any other.
     #[test]
