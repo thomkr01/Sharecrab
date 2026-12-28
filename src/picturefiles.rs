@@ -143,7 +143,14 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
             let mut options = resvg::usvg::Options::default();
             // SVG files opened from Explorer must not read linked local files.
             options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-            options.fontdb_mut().load_system_fonts();
+            // (All fonts are read only for a drawing that has text: that can be more than 100 MB.)
+            let usual = resvg::usvg::FontResolver::default_font_selector();
+            options.font_resolver.select_font = Box::new(move |font, all| {
+                if all.is_empty() {
+                    std::sync::Arc::make_mut(all).load_system_fonts();
+                }
+                usual(font, all)
+            });
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
             let tree = resvg::usvg::Tree::from_data(&bytes, &options).map_err(|e| e.to_string())?;
             let size = tree.size().to_int_size();
