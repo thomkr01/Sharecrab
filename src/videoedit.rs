@@ -250,6 +250,12 @@ impl VideoEdit {
         self.head
     }
 
+    /// What is held on the time line is let go.
+    pub fn let_go(&mut self) {
+        self.drag = None;
+        self.list.let_go();
+    }
+
     /// The wheel over the time line, at `x`: zoom in and out with Ctrl, move along without.
     pub fn wheel(&mut self, x: f32, lines: f32, ctrl: bool) {
         let Some(all) = self.drawn.get() else { return };
@@ -636,5 +642,18 @@ mod tests {
         assert_eq!(crop_pixels(None, 160, 96), None);
         assert_eq!(crop_pixels(Some([0.25, 0.5, 1., 1.]), 160, 96), Some((40, 48, 120, 48)));
         assert_eq!(crop_pixels(Some([0.999, 0.999, 1., 1.]), 161, 97), Some((113, 49, 48, 48)));
+    }
+
+    #[test]
+    fn a_save_ends_a_drag() {
+        let mut e = VideoEdit::new("none.mp4".into(), 10., 2, 16. / 9., 0.05);
+        let y = RULER + 10.;
+        touch(&mut e, Press::Down, NAMES, y);
+        touch(&mut e, Press::Drag, NAMES + 100., y);
+        e.let_go();
+        let kept = e.list.length();
+        // The save failed, and the button is still down.
+        assert_eq!(touch(&mut e, Press::Drag, NAMES + 300., y), None);
+        assert_eq!(e.list.length(), kept);
     }
 }

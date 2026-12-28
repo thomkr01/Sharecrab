@@ -127,6 +127,11 @@ impl Viewer {
         if !crate::native::format_to_running(&name) {
             crate::settings::Settings::keep_editor_format(&name);
         }
+        // (The time line or a handle can still be held.)
+        if let Some(scrub) = self.scrub.take() {
+            video.release(scrub);
+        }
+        edit.let_go();
         if !video.stands_still() {
             video.play_pause();
         }
@@ -138,8 +143,6 @@ impl Viewer {
             plain_colours: crate::settings::Settings::kept_plain_gifs(),
             look: Default::default(),
         };
-        // (A handle can still be held.)
-        edit.list.let_go();
         edit.saving = true;
         edit.look = how.look.clone();
         edit.look.saved(0, 1);
