@@ -24,10 +24,13 @@ unsafe fn class(name: &str, proc: WNDPROC, cursor: windows_sys::core::PCWSTR) {
     RegisterClassW(&wc);
 }
 
-/// Run a window's messages on a thread of its own until it closes.
-fn own_thread(f: impl FnOnce() -> HWND + Send + 'static) {
+/// Run a window's messages on a thread of its own until it closes. It is made when this comes back: switched once
+/// more at once, it has to be there to be closed.
+pub(super) fn own_thread(f: impl FnOnce() -> HWND + Send + 'static) {
+    let (made, is_made) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || unsafe {
         let w = f();
+        drop(made);
         if w.is_null() {
             return;
         }
@@ -37,6 +40,7 @@ fn own_thread(f: impl FnOnce() -> HWND + Send + 'static) {
             DispatchMessageW(&m);
         }
     });
+    let _ = is_made.recv_timeout(std::time::Duration::from_secs(1));
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -200,10 +204,9 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         *a = actions;
     }
     *BAR_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = at;
-    // (Switched once more at once, it has to be there to be closed.)
-    let (made, is_made) = std::sync::mpsc::channel::<()>();
+    // (A window that closes under the pointer doesn't say that this has left it.)
+    HOVER.store(-1, Ordering::SeqCst);
     own_thread(move || unsafe {
-        let _made = made;
         class("SharecrabActions", Some(bar_proc), IDC_ARROW);
         let n = BAR_ACTIONS.lock().map(|a| a.len()).unwrap_or(0) as i32;
         let size = |dpi: u32| ((GRIP + n * BUTTON) * dpi as i32 / 96, BUTTON * dpi as i32 / 96);
@@ -228,7 +231,6 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         ShowWindow(win, SW_SHOWNOACTIVATE);
         win
     });
-    let _ = is_made.recv_timeout(std::time::Duration::from_secs(1));
 }
 
 /// The toolbar's place (to remember it). None: it's closed, or has none yet.
@@ -457,5 +459,13 @@ mod tests {
         assert!(toolbar_open());
         toggle_toolbar(Vec::new(), None);
         assert!(!toolbar_open());
+    }
+
+    #[test]
+    fn the_ring_switched_twice_at_once_is_gone() {
+        toggle_highlighter();
+        assert!(highlighter_on());
+        toggle_highlighter();
+        assert!(!highlighter_on());
     }
 }

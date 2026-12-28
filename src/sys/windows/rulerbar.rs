@@ -44,7 +44,7 @@ pub fn toggle_ruler() {
         unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
         return;
     }
-    std::thread::spawn(|| unsafe {
+    super::screens::own_thread(|| unsafe {
         let n = wide("SharecrabRulerBar");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: GetModuleHandleW(null()), lpszClassName: n.as_ptr(), hCursor: LoadCursorW(null_mut(), IDC_SIZEALL), ..std::mem::zeroed() };
         RegisterClassW(&wc);
@@ -56,18 +56,14 @@ pub fn toggle_ruler() {
         let (x, y) = (mon.x + (mon.w - len) / 2, mon.y + mon.h / 3);
         let w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, n.as_ptr(), wide("Sharecrab ruler").as_ptr(), WS_POPUP, x, y, len, t, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         if w.is_null() {
-            return;
+            return w;
         }
         SetLayeredWindowAttributes(w, 0, 230, LWA_ALPHA);
         RULER.store(w as isize, Ordering::SeqCst);
         ShowWindow(w, SW_SHOW);
         SetForegroundWindow(w);
         SetTimer(w, 1, 15, None);
-        let mut m: MSG = std::mem::zeroed();
-        while IsWindow(w) != 0 && GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
+        w
     });
 }
 

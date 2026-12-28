@@ -52,7 +52,6 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("sys/windows/mod.rs", 1, "a message box while the program waits, before it has a window"),
     ("sys/windows/native.rs", 8, "the hotkeys' thread itself, and small waits"),
     ("sys/windows/opener.rs", 2, "waits for Windows to open something"),
-    ("sys/windows/rulerbar.rs", 1, "the ruler bar's window"),
     ("sys/windows/screens.rs", 1, "the monitor test's window"),
     ("sys/windows/shutter.rs", 1, "starts the shutter"),
     ("sys/windows/toast.rs", 1, "the card in the corner"),
