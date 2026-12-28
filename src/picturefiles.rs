@@ -6,7 +6,7 @@ use gpui::RenderImage;
 use image::{AnimationDecoder, Frame};
 use moxcms::ColorProfile;
 use std::ffi::OsString;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -188,12 +188,25 @@ pub fn moves(path: &Path) -> bool {
     }
     let file = || std::fs::File::open(path).map(BufReader::new).ok();
     match inside(path) {
-        Some(image::ImageFormat::WebP) => file().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()),
-        Some(image::ImageFormat::Png) => file().and_then(|f| image::codecs::png::PngDecoder::new(f).ok()).is_some_and(|d| d.is_apng().unwrap_or(false)),
+        Some(image::ImageFormat::WebP) => file().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()) && file().is_some_and(|f| pictures_in_webp(f, 2) > 1),
+        Some(image::ImageFormat::Png) => file().and_then(|f| ::png::Decoder::new(f).read_info().ok()).is_some_and(|d| d.info().animation_control.is_some_and(|a| a.num_frames > 1)),
         // (None is unpacked for that, however large they are.)
         Some(image::ImageFormat::Gif) => file().and_then(|f| ::gif::Decoder::new(f).ok()).is_some_and(|mut all| (0..2).all(|_| matches!(all.next_frame_info(), Ok(Some(_))))),
         _ => false,
     }
+}
+
+/// How many pictures an animated WebP has, `most` at the most. (A row of parts: a name, a length, the bytes. An exact
+/// copy of a recording in which nothing changed has one.)
+fn pictures_in_webp(mut file: impl Read + Seek, most: usize) -> usize {
+    let (mut n, mut head) = (0, [0; 8]);
+    let mut there = file.seek(SeekFrom::Start(12)).is_ok();
+    while there && n < most && file.read_exact(&mut head).is_ok() {
+        n += usize::from(&head[..4] == b"ANMF");
+        let long = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        there = file.seek_relative(i64::from(long) + i64::from(long % 2)).is_ok();
+    }
+    n
 }
 
 /// A picture file as one picture (an animation's first frame).
@@ -471,4 +484,15 @@ mod tests {
         assert_eq!(read, Ok(2));
     }
 
+    #[test]
+    fn one_picture_does_not_move() {
+        let file = std::env::temp_dir().join(format!("sharecrab-one-{:x}.webp", crate::naming::random_u64()));
+        let mut rec = crate::gifrec::GifRecorder::new(64, 64).unwrap();
+        rec.push(&[90; 64 * 64 * 4], 0).unwrap();
+        rec.push(&[90; 64 * 64 * 4], 5_000_000).unwrap();
+        rec.finish_exact(&file, 10_000_000, &Default::default()).unwrap();
+        let seen = moves(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(!seen);
+    }
 }
