@@ -99,11 +99,14 @@ pub(super) fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
                 }
             })
         }
+        let was = a.clone();
         let choose = App::on(cx, move |_, _, cx| {
             let question = || crate::sys::files::programs(rfd::FileDialog::new()).pick_file();
+            // (Another one can stand in its place by the answer.)
+            let was = was.clone();
             ask(cx, question, move |app, f, cx| {
                 app.edit(cx, |s| {
-                    if let Some(a) = s.actions.get_mut(i) {
+                    if let Some(a) = s.actions.iter_mut().find(|a| **a == was) {
                         a.program = f.display().to_string();
                     }
                 });
