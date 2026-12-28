@@ -170,6 +170,12 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
                 return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most, limit);
             }
         }
+        // (One with the name of another kind. One that is too large, or cut off, is still seen as one picture.)
+        Some(image::ImageFormat::Gif) if most > 1 => {
+            if let Ok(all) = crate::imgtools::gif(path).and_then(|d| frames(d.into_frames(), None, most, limit)) {
+                return Ok(all);
+            }
+        }
         _ => {}
     }
     Ok(vec![Frame::new(read(path, whole)?)])
@@ -451,4 +457,18 @@ mod tests {
         assert!(waiting.join().unwrap().err().unwrap().contains("Nobody waits"));
         assert!(started.elapsed() < LONGEST / 2);
     }
+
+    #[test]
+    fn a_gif_with_another_name_moves() {
+        let file = std::env::temp_dir().join(format!("sharecrab-named-{:x}.png", crate::naming::random_u64()));
+        let mut made = ::gif::Encoder::new(std::fs::File::create(&file).unwrap(), 8, 8, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for n in 0..2u8 {
+            made.write_frame(&::gif::Frame { width: 8, height: 8, delay: 10, buffer: vec![n; 64].into(), ..Default::default() }).unwrap();
+        }
+        drop(made);
+        let read = Want::Drawn.read(&file).map(|all| all.len());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read, Ok(2));
+    }
+
 }
