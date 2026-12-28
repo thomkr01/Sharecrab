@@ -61,7 +61,7 @@ pub enum Command {
 /// How a scrolling capture starts.
 #[derive(Default)]
 pub struct Start {
-    /// The area as it was before scrolling (from the region picker's picture).
+    /// The area as it was before scrolling (from the region picker's picture), for a page that moves already.
     pub first: Option<RgbaImage>,
     /// The person scrolls (else the setting decides).
     pub by_hand: bool,
@@ -109,7 +109,16 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     if auto {
         point_at_page(&mut moved_pointer);
     }
-    let Some(first) = start.first.or_else(grab) else {
+    let now = if start.wheel == 0 {
+        // The picker's picture can be old: a list beside the page can have moved since. (Nobody scrolled yet.)
+        if !auto {
+            pause(60);
+        }
+        grab()
+    } else {
+        None
+    };
+    let Some(first) = now.or(start.first).or_else(grab) else {
         shared.send(Event::Failed("Nothing could be captured there.".into()));
         return None;
     };
@@ -686,6 +695,19 @@ mod tests {
         assert_eq!(last, PAGE - (VIEW.1 - AREA.y - AREA.h), "all of the page went by");
         assert!(img == system.page((first, last)));
         assert_eq!(system.pointer(), (3, 4), "the pointer is back");
+    }
+
+    /// The picker's picture is only the first one where the page moves already.
+    #[test]
+    fn begins_with_what_the_page_shows_now() {
+        for wheel in [0, -NOTCH] {
+            let system = Pretend { rounds: Cell::new(3), has_bar: true, pointer: Cell::new((AREA.x, AREA.y)), ..Default::default() };
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let shared = Arc::new(Shared { settings: Mutex::new(Settings::default()), tx: Mutex::new(tx), wake: Default::default() });
+            let old = RgbaImage::from_fn(AREA.w as u32, AREA.h as u32, |x, y| dot(x as i32, 9000 + y as i32));
+            let img = capture(&system, &shared, AREA, Start { first: Some(old.clone()), by_hand: true, wheel, ..Default::default() }).unwrap();
+            assert!(img == if wheel == 0 { system.page(system.rows()) } else { old }, "{wheel}");
+        }
     }
 
     /// Within a long even area, only what is above and below the area shows how far the page goes.
