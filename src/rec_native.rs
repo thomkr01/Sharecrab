@@ -94,6 +94,9 @@ pub struct Extras {
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
+    /// The window can't be recorded by itself. (That is told once it's recorded.)
+    #[cfg(windows)]
+    pub covered: Arc<AtomicBool>,
     /// The temporary file with the pictures of a GIF or an exact copy.
     pub kept: gifrec::Kept,
 }
@@ -145,6 +148,22 @@ impl Extras {
     }
 }
 
+#[cfg(windows)]
+impl Extras {
+    fn alone(&self) -> Option<(PickedWindow, &AtomicBool)> {
+        self.window.map(|w| (w, &*self.covered))
+    }
+
+    fn tell_covered(&self) {
+        if self.covered.load(Ordering::SeqCst) {
+            crate::faults::say(NOT_BY_ITSELF.into());
+        }
+    }
+}
+
+/// A window whose own pictures the system doesn't give.
+pub const NOT_BY_ITSELF: &str = "The window can't be recorded by itself here: what lies over it is in the recording too.";
+
 impl Default for Extras {
     fn default() -> Self {
         Extras {
@@ -156,6 +175,8 @@ impl Default for Extras {
             highlight: false,
             #[cfg(windows)]
             window: None,
+            #[cfg(windows)]
+            covered: Default::default(),
             h265: false,
             kept: gifrec::Kept::new(),
         }
@@ -315,7 +336,7 @@ pub fn start_with(
         match start_direct(area, fps, cursor, game, out.clone(), bitrate_kbps, audio.clone(), extras.clone()) {
             // (H.264 from the card is better than H.265 the slow way, and a stuck encoder is waited for once.)
             Err(e) if e != NO_H265 => {}
-            done => return done,
+            done => return done.inspect(|_| extras.tell_covered()),
         }
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -540,13 +561,14 @@ pub fn window_picture(window: PickedWindow, frame: Rect, cursor: bool) -> Option
 #[cfg(windows)]
 impl Duplicator {
     /// The window's pictures when one is wanted; the screen's otherwise, or when Windows can't give them.
-    fn open(area: Rect, window: Option<PickedWindow>, video: bool) -> Option<Duplicator> {
-        if let Some(w) = window {
+    fn open(area: Rect, window: Option<(PickedWindow, &AtomicBool)>, video: bool) -> Option<Duplicator> {
+        if let Some((w, covered)) = window {
             let d = Self::of_window(w, area, video);
+            covered.store(false, Ordering::SeqCst);
             if d.is_some() {
                 return d;
             }
-            crate::applog::line("The window couldn't be recorded by itself: the screen is recorded there.");
+            covered.store(true, Ordering::SeqCst);
         }
         let mut d = Self::new(area, video)?;
         d.start_film();
@@ -1444,7 +1466,7 @@ const PATCH: u32 = 256;
 #[cfg(windows)]
 impl Direct {
     pub fn open(area: Rect, fps: u32, cursor: bool, game: bool, extras: &Extras) -> Result<Direct, String> {
-        let Some(mut d) = Duplicator::open(area, extras.window, true) else {
+        let Some(mut d) = Duplicator::open(area, extras.alone(), true) else {
             return Err("the screen can't be read through the graphics card here".into());
         };
         d.hdr = extras.hdr;
@@ -1649,7 +1671,8 @@ fn capture_loop(
     };
     // Straight from the graphics card when the area is on one monitor; the older screen copy
     // (GDI) otherwise, and as a fallback.
-    let mut dupe = Duplicator::open(area, extras.window, false).map(ready);
+    let mut dupe = Duplicator::open(area, extras.alone(), false).map(ready);
+    extras.tell_covered();
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);

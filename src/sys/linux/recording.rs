@@ -318,7 +318,7 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
             drop(now);
             shared.send(Event::Recording(true));
             if wanted && !alone {
-                shared.send(Event::Status("The window can't be recorded by itself here: what lies over it is in the recording too.".into()));
+                shared.send(Event::Status(crate::rec_native::NOT_BY_ITSELF.into()));
             }
             tell();
         }
