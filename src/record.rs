@@ -207,8 +207,6 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             highlight: s.record_highlight,
             #[cfg(windows)]
             window,
-            #[cfg(windows)]
-            covered: Default::default(),
             h265,
             kept: kept.clone(),
         };
