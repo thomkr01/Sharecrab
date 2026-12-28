@@ -119,7 +119,7 @@ impl App {
 
     /// All work is done: is that the end? Some(false): there is more work now. None: a capture that no
     /// folder takes needs an answer.
-    fn settled(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+    pub(super) fn settled(&mut self, cx: &mut Context<Self>) -> Option<bool> {
         // What it brought goes into the history.
         self.handle_events(cx);
         if self.holds() {
@@ -136,6 +136,9 @@ impl App {
                 self.say_at_next_start(w.says, cx);
             }
             w.files.into_iter().for_each(|f| (f.rest)());
+            return Some(false);
+        }
+        if std::mem::take(&mut self.more_to_do) {
             return Some(false);
         }
         // Questions nobody can answer any more: the files stay, and the next start says so.

@@ -251,6 +251,10 @@ pub struct App {
     editor: Option<Entity<crate::editor::Editor>>,
     /// The editor's own window.
     editor_window: Option<AnyWindowHandle>,
+    /// Edited pictures that are being saved.
+    saving_edits: Vec<editing::Saving>,
+    /// That brought more work on the way out.
+    more_to_do: bool,
     /// Pictures on their way to a window.
     opening: usize,
     pins: Vec<AnyWindowHandle>,
@@ -354,6 +358,11 @@ pub fn in_background_as<T: 'static, R: Send + 'static>(cx: &mut Context<T>, code
         });
     })
     .detach();
+}
+
+/// Copy this picture off the window's thread, then say so.
+fn copy_a_picture(cx: &mut Context<App>, says: &'static str, picture: impl FnOnce() -> Result<image::RgbaImage, String> + Send + 'static) {
+    in_background(cx, move || faults::attempt(Code::CopyPicture, || tasks::copy_image(&picture()?)), move |app, (), _| app.toast(says, false));
 }
 
 /// Open the main window and keep it fed with events.

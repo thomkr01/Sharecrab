@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
+mod edits;
 mod leftovers;
 mod uploads;
+pub use edits::{new_picture, save_edit, Done, Edit, Edited};
 pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
 pub use uploads::{start_upload, start_upload_with, start_uploads, upload_packed};
 
@@ -55,6 +57,8 @@ pub enum Event {
     ShareXImported(Box<crate::sharex_import::Outcome>),
     /// A capture to finish in the editor first (after-capture step "Open in editor").
     EditCapture(Box<(RgbaImage, crate::editor::Pending)>),
+    /// What came of saving an edited picture.
+    Edited(Box<Edited>),
     /// Show a picture pinned on top of everything.
     Pin(Box<RgbaImage>),
     /// The after-capture window: the capture and its steps, to change before they run.

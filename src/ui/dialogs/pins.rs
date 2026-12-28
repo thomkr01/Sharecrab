@@ -42,7 +42,8 @@ impl Pin {
     fn chose(&mut self, picked: i32, window: &mut Window, cx: &mut Context<Self>) {
         match picked {
             1 => {
-                faults::attempt(Code::CopyPicture, || tasks::copy_image(&self.img));
+                let img = self.img.clone();
+                in_background(cx, move || faults::attempt(Code::CopyPicture, || tasks::copy_image(&img)), |_, (), _| {});
             }
             2 => {
                 let img = self.img.clone();

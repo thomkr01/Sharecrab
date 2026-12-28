@@ -241,6 +241,11 @@ fn keep_what_came(shared: &Arc<Shared>, event: Event) {
                 rest();
             }
         }
+        Event::Edited(e) => match e.done {
+            tasks::Done::Saved(item, _) => _ = crate::history::append(&item),
+            tasks::Done::Not(t) => keep(t.code()),
+            tasks::Done::There(..) | tasks::Done::Unchanged(_) | tasks::Done::BrokeOff => {}
+        },
         Event::Fault(fault) => keep(fault.code),
         // (Chosen before the window saw it.)
         Event::Exit { .. } => leaving(),
@@ -286,6 +291,19 @@ mod tests {
         assert!(!soon_again(None), "a program the person started is started again");
         assert!(soon_again(Some(Duration::from_secs(5))));
         assert!(!soon_again(Some(SOON)));
+    }
+
+    /// An edited picture is saved beside the window, which is gone before it hears of that.
+    #[test]
+    fn a_saved_edit_that_no_window_took_is_in_the_history() {
+        let Some(home) = crate::oldfiles::in_a_folder_of_its_own("rescue::tests::a_saved_edit_that_no_window_took_is_in_the_history") else { return };
+        let settings = crate::settings::Settings { screenshots_folder: home.to_string_lossy().into_owned(), ..Default::default() };
+        let taken = crate::editor::Pending { info: Default::default(), window: false, source: "Edited".into(), steps: None, held: None };
+        let item = tasks::new_picture(&settings, &image::RgbaImage::new(4, 4), taken).unwrap().0;
+        let shared = Arc::new(Shared { settings: Mutex::new(settings), tx: Mutex::new(std::sync::mpsc::channel().0), wake: Default::default() });
+        let done = tasks::Done::Saved(item.clone(), None);
+        keep_what_came(&shared, Event::Edited(Box::new(tasks::Edited { id: 1, img: Default::default(), done })));
+        assert_eq!(crate::history::load().iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [item.path]);
     }
 
     #[test]

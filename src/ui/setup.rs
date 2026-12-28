@@ -226,6 +226,8 @@ impl App {
             deleting_online: Vec::new(),
             editor: None,
             editor_window: None,
+            saving_edits: Vec::new(),
+            more_to_do: false,
             opening: 0,
             pins: Vec::new(),
             qr: None,

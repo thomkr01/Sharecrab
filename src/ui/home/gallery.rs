@@ -21,7 +21,7 @@ pub(super) fn tile_width(room: f32) -> f32 {
 impl App {
     pub(super) fn copy_picture(&mut self, p: &Path, cx: &mut Context<Self>) {
         let p = p.to_path_buf();
-        in_background(cx, move || faults::attempt(Code::CopyPicture, || crate::imgtools::open(&p).and_then(|i| tasks::copy_image(&i))), |app, (), _| app.toast("Copied to clipboard", false));
+        copy_a_picture(cx, "Copied to clipboard", move || crate::imgtools::open(&p));
     }
 
     pub(super) fn pin_file(&mut self, p: &Path, cx: &mut Context<Self>) {

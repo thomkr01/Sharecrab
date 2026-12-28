@@ -73,13 +73,18 @@ fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
     SHAPE_CLIP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A picture and its drawings, to know them again.
+type Mark = (std::sync::Weak<RgbaImage>, Vec<Shape>);
+
 pub struct Editor {
     /// The file that was opened. Nothing here writes to it.
     pub source: Option<PathBuf>,
     /// The picture in the history (its id) that it was saved as last.
     saved: Option<u64>,
     /// The picture and its drawings as they were opened or saved last. (Its pixels aren't held for that.)
-    last: (std::sync::Weak<RgbaImage>, Vec<Shape>),
+    last: Mark,
+    /// Both as they were before, while it is still being saved.
+    before: (Option<u64>, Mark),
     _used: Option<crate::working::InUse>,
     pub pending: Option<Pending>,
     base: Arc<RgbaImage>,
@@ -225,6 +230,7 @@ impl Editor {
             source,
             saved: None,
             last: (Arc::downgrade(&base), Vec::new()),
+            before: Default::default(),
             pending,
             original: base.clone(),
             base,
@@ -293,8 +299,28 @@ impl Editor {
     /// Saved as this picture in the history: nothing left to ask about.
     pub fn mark_saved(&mut self, id: u64) {
         self.steps.mark_saved();
-        self.last = (Arc::downgrade(&self.base), self.shapes.clone());
-        self.saved = Some(id);
+        let last = std::mem::replace(&mut self.last, (Arc::downgrade(&self.base), self.shapes.clone()));
+        self.before = (self.saved.replace(id), last);
+    }
+
+    /// It was saved under this number last, or is being saved so.
+    pub fn is_number(&self, id: u64) -> bool {
+        self.saved == Some(id)
+    }
+
+    /// The picture that is saved under this number has this one now, or none: it was never changed.
+    pub fn is_saved_as(&mut self, before: u64, now: Option<u64>) {
+        if self.saved == Some(before) {
+            self.saved = now;
+        }
+    }
+
+    /// Saving it went wrong: it's as unsaved as before.
+    pub fn not_saved(&mut self, id: u64) {
+        if self.saved == Some(id) {
+            (self.saved, self.last) = std::mem::take(&mut self.before);
+            self.steps.not_saved();
+        }
     }
 
     /// The picture in the history that holds all of this already.
@@ -427,9 +453,7 @@ impl Editor {
         self.paste_count = 0;
         #[cfg(not(test))]
         if let Some(img) = drawing_picture(&picked, self.area()) {
-            if let Err(e) = crate::tasks::copy_image(&img) {
-                faults::report(Code::CopyPicture, e);
-            }
+            crate::working::spawn_as(Code::CopyPicture, move || _ = faults::attempt(Code::CopyPicture, || crate::tasks::copy_image(&img)));
         }
         true
     }
@@ -2489,6 +2513,29 @@ mod tests {
 
     fn white(w: u32, h: u32) -> Editor {
         Editor::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])), None, None)
+    }
+
+    #[test]
+    fn a_save_that_failed_leaves_it_as_it_was() {
+        let mut e = white(200, 100);
+        let fails = |e: &mut Editor| {
+            e.mark_saved(5);
+            e.not_saved(5);
+        };
+        fails(&mut e);
+        assert!(!e.unsaved() && e.saved().is_none(), "nothing was changed");
+        e.raster_op(Tool::Redact, pos2(10.0, 10.0), pos2(60.0, 60.0));
+        fails(&mut e);
+        assert!(e.unsaved());
+        e.undo();
+        assert!(!e.unsaved(), "undone");
+        // Saved, changed, failed: the first one is still known.
+        e.mark_saved(6);
+        e.draw_something();
+        fails(&mut e);
+        assert!(e.unsaved());
+        e.undo();
+        assert_eq!(e.saved(), Some(6));
     }
 
     #[test]

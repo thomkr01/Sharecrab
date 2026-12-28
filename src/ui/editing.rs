@@ -81,8 +81,21 @@ pub(super) fn text_trouble(on: bool, e: &std::io::Error) -> String {
     }
 }
 
-/// A new picture in the history, what to say when its folder didn't take it, and the file's bytes when it's a PNG.
-type SavedNew = (Item, Option<String>, Option<Vec<u8>>);
+/// What comes after an edited picture is saved.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum After {
+    Stay,
+    Upload,
+    /// The editor closes, unless something was drawn since.
+    Leave(Leave),
+}
+
+/// An edited picture that is being saved: its number, whether it's copied too, and what comes after that.
+pub(super) struct Saving {
+    pub(super) id: u64,
+    copies: bool,
+    after: Vec<After>,
+}
 
 impl App {
     /// Open a picture in the editor's window, once what it draws is made in the background.
@@ -328,10 +341,13 @@ impl App {
                     let e = ed.read(cx);
                     (e.pending.clone(), e.unsaved(), e.is_original(img))
                 };
-                let Some(mut p) = pending else { return !self.save_edited(ed, img, cx) };
+                let Some(mut p) = pending else {
+                    self.save_edit(ed, img.clone(), After::Leave(Leave::Close), cx);
+                    return true;
+                };
                 // A picture of it as it is now: the capture still waits.
                 if matches!(out, Outcome::SaveOnly(_)) {
-                    self.save_edited(ed, img, cx);
+                    self.save_edit(ed, img.clone(), After::Stay, cx);
                     return true;
                 }
                 // (What was drawn on the screen before is in it, too.)
@@ -343,22 +359,12 @@ impl App {
                 false
             }
             Outcome::Copy(img) => {
-                match tasks::copy_image(img) {
-                    Ok(()) => self.toast("Copied to clipboard", false),
-                    Err(e) => faults::report(Code::CopyPicture, e),
-                }
+                let img = img.clone();
+                copy_a_picture(cx, "Copied to clipboard", move || Ok(img));
                 true
             }
             Outcome::Upload(img) => {
-                match self.edited_picture(ed, img, cx) {
-                    Ok((item, says, _)) => {
-                        if let Some(s) = says {
-                            self.toast(s, true);
-                        }
-                        tasks::start_upload(self.shared.clone(), item);
-                    }
-                    Err(t) => self.still_in_editor(&t, cx),
-                }
+                self.save_edit(ed, img.clone(), After::Upload, cx);
                 true
             }
             Outcome::Pin(img) => {
@@ -370,42 +376,95 @@ impl App {
         }
     }
 
-    /// The edit as a picture in the history, never over the file that was opened. Saved already and not
-    /// changed since: that one. (Else a new one, also after an upload: its link goes on showing what it did.)
-    fn edited_picture(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> Result<SavedNew, tasks::Trouble> {
-        let id = ed.read(cx).saved();
-        if let Some(item) = self.items.iter().find(|i| Some(i.id) == id && Path::new(&i.path).is_file()) {
-            return Ok((item.clone(), None, None));
+    /// Save the edit as a picture in the history, never over the file that was opened, and copy it (not to
+    /// upload it). Saved already and not changed since: that one. (Else a new one, also after an upload: its
+    /// link goes on showing what it did.) The window goes on meanwhile, and `edit_saved` comes after it.
+    pub(super) fn save_edit(&mut self, ed: &Entity<crate::editor::Editor>, img: image::RgbaImage, then: After, cx: &mut Context<Self>) {
+        let saved = ed.read(cx).saved();
+        // (The same once more, while it's still being saved.)
+        if let Some(saving) = self.saving_edits.iter_mut().find(|s| Some(s.id) == saved) {
+            if !saving.after.contains(&then) {
+                saving.after.push(then);
+            }
+            return;
         }
-        let saved = self.save_new_picture(img, as_it_is("Edited"))?;
-        ed.update(cx, |ed, _| ed.mark_saved(saved.0.id));
-        // (Its bytes are there only for a PNG.)
-        if saved.2.is_some() && self.shared.settings().shrink_png {
-            crate::squeeze::later(&self.shared, saved.0.id, Path::new(&saved.0.path));
-        }
-        Ok(saved)
+        let before = self.items.iter().find(|i| Some(i.id) == saved).cloned();
+        let (untouched, source) = {
+            let ed = ed.read(cx);
+            (ed.saved().is_none() && ed.is_original(&img), ed.source.clone())
+        };
+        let id = saved.unwrap_or_else(history::new_id);
+        ed.update(cx, |ed, cx| {
+            ed.mark_saved(id);
+            cx.notify();
+        });
+        let copies = then != After::Upload;
+        self.saving_edits.push(Saving { id, copies, after: vec![then] });
+        let edit = tasks::Edit { id, img: Arc::new(img), before, source, untouched, copy: copies, taken: as_it_is("Edited") };
+        tasks::save_edit(&self.shared, edit);
     }
 
-    /// Save the edited picture as a new one and copy it. Returns whether nothing is left to save.
-    pub(super) fn save_edited(&mut self, ed: &Entity<crate::editor::Editor>, img: &image::RgbaImage, cx: &mut Context<Self>) -> bool {
-        // (Its file can be gone since: this is all there is of it then.)
-        let original = ed.read(cx).source.as_ref().is_some_and(|p| p.is_file());
-        if original && ed.read(cx).saved().is_none() && ed.read(cx).is_original(img) {
-            let copied = tasks::copy_image(img).is_ok();
-            self.toast(if copied { "Nothing was changed, so no new picture was saved. Copied to clipboard" } else { "Nothing was changed, so no new picture was saved" }, false);
-            return true;
-        }
-        match self.edited_picture(ed, img, cx) {
-            Ok((item, says, png)) => {
-                let copied = if tasks::copy_image_with(img, png.as_deref()).is_ok() { " and copied" } else { "" };
-                let kept = if original { ". The original is kept" } else { "" };
-                let wrong = says.is_some();
-                self.toast(says.unwrap_or_else(|| format!("Saved as {}{copied}{kept}", item.file_name())), wrong);
-                true
+    /// An edited picture is saved, or that went wrong.
+    pub(super) fn edit_saved(&mut self, e: tasks::Edited, cx: &mut Context<Self>) {
+        use tasks::Done;
+        let Some(at) = self.saving_edits.iter().position(|s| s.id == e.id) else { return };
+        let Saving { id, copies, after } = self.saving_edits.remove(at);
+        // (On the way out, what begins here is waited for too.)
+        self.more_to_do |= self.quitting;
+        // (Another one can be open by now.)
+        let ed = self.editor.clone().filter(|ed| ed.read(cx).is_number(id));
+        let (item, new, says) = match e.done {
+            Done::Saved(item, says) => (Some(item), true, says),
+            Done::There(item, says) => (Some(item), false, says),
+            Done::Unchanged(says) => (None, false, says),
+            Done::Not(_) | Done::BrokeOff => {
+                let trouble = match e.done {
+                    Done::Not(t) => t,
+                    _ => tasks::Trouble { path: self.shared.settings().screenshots_root(), error: std::io::Error::other("it broke off") },
+                };
+                match ed.filter(|_| !self.forced) {
+                    Some(ed) => {
+                        ed.update(cx, |ed, _| ed.not_saved(id));
+                        self.still_in_editor(&trouble, cx);
+                    }
+                    // It's closed: the window keeps the picture.
+                    None => self.keep_unsaved(&trouble, Arc::unwrap_or_clone(e.img), as_it_is("Edited"), cx),
+                }
+                return;
             }
-            Err(t) => {
-                self.still_in_editor(&t, cx);
-                false
+        };
+        if let Some(ed) = &ed {
+            ed.update(cx, |ed, _| ed.is_saved_as(id, item.as_ref().map(|i| i.id)));
+        }
+        if let Some((says, wrong)) = says {
+            self.toast(says, wrong);
+        }
+        if let Some(item) = item.as_ref().filter(|_| new) {
+            self.added(item.clone(), cx);
+            if item.path.ends_with(".png") && self.shared.settings().shrink_png {
+                crate::squeeze::later(&self.shared, item.id, Path::new(&item.path));
+            }
+        }
+        for then in after {
+            match (then, &item, &ed) {
+                (After::Upload, Some(item), _) => tasks::start_upload(self.shared.clone(), item.clone()),
+                // (It was only looked at so far: to be uploaded it's a picture of the history.)
+                (After::Upload, None, Some(ed)) => {
+                    let img = ed.update(cx, |ed, _| ed.finish());
+                    self.save_edit(ed, img, then, cx);
+                }
+                (After::Upload, None, None) => {}
+                // (Saved for its upload, and to be copied too since.)
+                (_, Some(item), Some(ed)) if !copies && ed.read(cx).saved() == Some(item.id) => self.save_edit(ed, (*e.img).clone(), then, cx),
+                (After::Leave(leave), _, Some(ed)) if !ed.read(cx).at_stake() => self.leave_to(leave, cx),
+                // (The editor was closed meanwhile, or has another picture.)
+                (After::Leave(leave @ (Leave::Quit | Leave::Install)), _, None) if !self.quitting => self.leave_all(leave, cx),
+                // (Drawn on since, so the editor stays: what was to be copied is.)
+                _ if !copies => {
+                    let img = e.img.clone();
+                    copy_a_picture(cx, "Copied to clipboard", move || Ok(Arc::unwrap_or_clone(img)));
+                }
+                _ => {}
             }
         }
     }
@@ -490,14 +549,16 @@ impl App {
 
     pub(super) fn leave_editor(&mut self, save: bool, cx: &mut Context<Self>) {
         let (Some(leave), Some(ed)) = (self.leaving.take(), self.editor.clone()) else { return };
+        if save && ed.read(cx).pending.is_none() {
+            // (It closes once that is done. When it can't be, the reason is shown and another way to save can be
+            // chosen; a picture that waits opens when this one is closed.)
+            let img = ed.update(cx, |ed, _| ed.finish());
+            return self.save_edit(&ed, img, After::Leave(leave), cx);
+        }
         if save {
             // As it is before the typed text is put in: whether it was edited is asked of it later.
             let img = ed.update(cx, |ed, _| ed.finish());
-            if self.editor_outcome(&ed, &crate::editor::Outcome::Done(img), cx) {
-                // Not saved (the reason is shown): the question goes, so that another way to save can be
-                // chosen. A picture that waits opens when this one is closed.
-                return;
-            }
+            self.editor_outcome(&ed, &crate::editor::Outcome::Done(img), cx);
         } else {
             // Left as it was: a waiting capture goes on without the edits.
             let e = ed.read(cx);
@@ -506,6 +567,11 @@ impl App {
                 self.finish_capture(p, e.original_image(), drawn);
             }
         }
+        self.leave_to(leave, cx);
+    }
+
+    /// Nothing in the editor is at stake any more: it closes.
+    fn leave_to(&mut self, leave: Leave, cx: &mut Context<Self>) {
         match leave {
             Leave::Close | Leave::Next => self.close_editor(cx),
             Leave::Quit | Leave::Install => {
@@ -592,49 +658,27 @@ impl App {
     /// `end`).
     pub(super) fn save_at_exit(&mut self, img: image::RgbaImage, pending: crate::editor::Pending, cx: &mut Context<Self>) {
         let s = self.shared.settings();
-        match self.save_new_picture(&img, pending.clone()) {
-            Ok((_, None, _)) => {}
-            Ok((_, Some(says), _)) => self.say_at_next_start(says, cx),
-            Err(t) => {
-                let size = img.as_raw().len() as u64;
-                self.not_saved(*tasks::NotSaved::new(&t, &s, "", tasks::Held::Capture(Box::new((img, crate::editor::Pending { steps: as_it_is("").steps, ..pending })), size)), cx);
+        match tasks::new_picture(&s, &img, pending.clone()) {
+            Ok((item, says, _)) => {
+                self.added(item, cx);
+                if let Some(says) = says {
+                    self.say_at_next_start(says, cx);
+                }
             }
+            Err(t) => self.keep_unsaved(&t, img, pending, cx),
         }
+    }
+
+    /// No folder took this picture, and no window has it: it waits for an answer.
+    fn keep_unsaved(&mut self, t: &tasks::Trouble, img: image::RgbaImage, pending: crate::editor::Pending, cx: &mut Context<Self>) {
+        let size = img.as_raw().len() as u64;
+        let held = tasks::Held::Capture(Box::new((img, crate::editor::Pending { steps: as_it_is("").steps, ..pending })), size);
+        self.not_saved(*tasks::NotSaved::new(t, &self.shared.settings(), "", held), cx);
     }
 
     pub(super) fn say_at_next_start(&mut self, says: String, cx: &mut Context<Self>) {
         crate::applog::line(&format!("Error: {says}"));
         self.edit(cx, |s| s.at_next_start.push(says));
-    }
-
-    /// Save a picture as a new capture in the screenshots folder and add it to the history. With
-    /// what to say when that folder didn't take it and another one did.
-    pub(super) fn save_new_picture(&mut self, img: &image::RgbaImage, taken: crate::editor::Pending) -> Result<SavedNew, tasks::Trouble> {
-        let s = self.shared.settings();
-        let (bytes, ext) = tasks::encode_somehow(img, &s).ok_or_else(|| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other("no picture format can hold it") })?;
-        let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..taken.info };
-        let path = tasks::new_path(&s, &info, taken.window, ext);
-        let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
-        let says = wrong.map(|t| format!("{} {}", t.says(&s), tasks::is_in("capture", &path)));
-        let item = Item {
-            id: history::new_id(),
-            kind: Kind::Image,
-            path: path.to_string_lossy().into_owned(),
-            time: crate::naming::now().text(),
-            unix: crate::naming::unix_time(),
-            url: String::new(),
-            uploads: Vec::new(),
-            source: taken.source,
-            width: img.width(),
-            height: img.height(),
-            bytes: bytes.len() as u64,
-            window: info.window(),
-            more: Default::default(),
-        };
-        history::append(&item);
-        self.keep_window(&item);
-        self.items.insert(0, item.clone());
-        Ok((item, says, (ext == "png").then_some(bytes)))
     }
 }
 

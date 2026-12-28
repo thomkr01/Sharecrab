@@ -176,6 +176,7 @@ impl App {
                     let (img, pending) = crate::rescue::hold(b.0, b.1);
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
                 }
+                Event::Edited(e) => self.edit_saved(*e, cx),
                 Event::Pin(img) => self.add_pin(*img, cx),
                 Event::ShowQr(text, by_itself) => {
                     if self.qr.is_some() {
@@ -383,7 +384,7 @@ impl App {
     }
 
     /// A file that comes into the history.
-    fn added(&mut self, item: Item, cx: &mut Context<Self>) {
+    pub(super) fn added(&mut self, item: Item, cx: &mut Context<Self>) {
         // The folder has room again.
         if self.full_told.as_ref().is_some_and(|f| Path::new(&item.path).starts_with(f)) {
             self.full_told = None;

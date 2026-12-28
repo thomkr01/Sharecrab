@@ -37,12 +37,9 @@ impl App {
             weak(q.text.clone()).into_any_element()
         };
         let there = q.img.is_some();
-        let copy = App::on(cx, |app, _, _| {
-            if let Some(img) = app.qr.as_ref().and_then(|q| q.img.as_ref()) {
-                match tasks::copy_image(img) {
-                    Ok(_) => app.toast("QR code copied", false),
-                    Err(e) => faults::report(Code::CopyPicture, e),
-                }
+        let copy = App::on(cx, |app, _, cx| {
+            if let Some(img) = app.qr.as_ref().and_then(|q| q.img.clone()) {
+                copy_a_picture(cx, "QR code copied", move || Ok(img));
             }
         });
         let save = App::on(cx, |app, _, cx| {

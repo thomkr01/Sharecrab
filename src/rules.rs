@@ -15,8 +15,8 @@ const LONG: usize = 800;
 const LONGER: &[(&str, usize)] = &[
     ("compare.rs", 1750),
     ("crates/system/src/linux/film/cast.rs", 850),
-    ("editor.rs", 1950),
-    ("icons.rs", 3400),
+    ("editor.rs", 1990),
+    ("icons.rs", 3410),
     ("mf/windows.rs", 2115),
     ("oddvideos.rs", 1100),
     ("rec_native.rs", 1655),

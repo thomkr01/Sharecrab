@@ -3,6 +3,7 @@
 use super::*;
 
 /// Where to go once the editor's unsaved edits are answered for.
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Leave {
     Close,
     /// The first of `next_editors`.

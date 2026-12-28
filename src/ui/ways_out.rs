@@ -307,3 +307,95 @@ fn the_log_follows_its_setting() {
         }
     });
 }
+
+/// The window waits for no drive: the editor stays as it is until the edit is saved, and keeps what couldn't be.
+#[test]
+fn an_edit_is_saved_beside_the_window() {
+    let Some(home) = crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::an_edit_is_saved_beside_the_window") else { return };
+    in_a_window(move |app, cx| {
+        app.edit(cx, |s| s.screenshots_folder = home.join("shots").to_string_lossy().into_owned());
+        // (A drive that is slow.)
+        let slow = || {
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            tasks::save_later(move || _ = wait.recv());
+            go
+        };
+        let done = |app: &mut App, cx: &mut Context<App>| {
+            let ed = app.editor.clone().unwrap();
+            let img = ed.update(cx, |ed, _| ed.finish());
+            app.editor_says(&ed, &crate::editor::Outcome::Done(img), cx);
+        };
+        Unsaved::EditedPicture.put(app, cx);
+        let go = slow();
+        done(app, cx);
+        assert!(app.editor.is_some() && app.items.is_empty());
+        // It couldn't be saved: it's as unsaved as before.
+        let id = app.saving_edits[0].id;
+        let trouble = tasks::Trouble { path: home.join("a.png"), error: std::io::ErrorKind::StorageFull.into() };
+        app.edit_saved(tasks::Edited { id, img: Default::default(), done: tasks::Done::Not(trouble) }, cx);
+        assert!(app.editor.is_some() && app.at_stake(cx).is_some() && app.saving_edits.is_empty());
+        // Saved twice while the drive is slow, it's one picture, and the editor closes after it.
+        done(app, cx);
+        done(app, cx);
+        drop(go);
+        tasks::saves_done();
+        app.handle_events(cx);
+        assert!(app.editor.is_none() && app.items.iter().filter(|i| Path::new(&i.path).is_file()).count() == app.items.len());
+        let saved = app.items.len();
+        // Drawn on meanwhile: the editor stays with that.
+        Unsaved::EditedPicture.put(app, cx);
+        let go = slow();
+        done(app, cx);
+        app.editor.clone().unwrap().update(cx, |ed, _| ed.draw_something());
+        drop(go);
+        tasks::saves_done();
+        app.handle_events(cx);
+        assert!(app.items.len() == saved + 1 && app.editor.is_some() && app.at_stake(cx).is_some());
+    });
+}
+
+/// Saved for its upload first, then more is asked of it, or the editor or all of Sharecrab goes.
+#[test]
+fn an_edit_that_is_being_saved_takes_more() {
+    let Some(home) = crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::an_edit_that_is_being_saved_takes_more") else { return };
+    in_a_window(move |app, cx| {
+        app.edit(cx, |s| s.screenshots_folder = home.join("shots").to_string_lossy().into_owned());
+        let begin = |app: &mut App, cx: &mut Context<App>, uploads: bool| {
+            Unsaved::EditedPicture.put(app, cx);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            tasks::save_later(move || _ = wait.recv());
+            let ed = app.editor.clone().unwrap();
+            let img = ed.update(cx, |ed, _| ed.finish());
+            if uploads {
+                app.editor_says(&ed, &crate::editor::Outcome::Upload(img.clone()), cx);
+            }
+            (go, ed, img)
+        };
+        // "Save" after "Upload": the same picture, and it's said.
+        let (go, ed, img) = begin(app, cx, true);
+        app.editor_says(&ed, &crate::editor::Outcome::Done(img), cx);
+        drop(go);
+        for _ in 0..2 {
+            tasks::saves_done();
+            app.handle_events(cx);
+        }
+        assert!(app.editor.is_none() && app.items.len() == 1 && app.saving_edits.is_empty());
+        assert!(app.toasts.iter().any(|t| t.text.starts_with("Saved as")));
+        // "Save changes" on the way out, and the editor is closed before that is done.
+        let (go, ..) = begin(app, cx, false);
+        app.leaving = Some(Leave::Quit);
+        app.leave_editor(true, cx);
+        app.editor_closing(cx);
+        assert!(app.editor.is_none() && !app.quitting);
+        drop(go);
+        tasks::saves_done();
+        app.handle_events(cx);
+        assert!(app.quitting && app.items.len() == 2);
+        // The end waits for an upload that begins only then.
+        let (go, ..) = begin(app, cx, true);
+        drop(go);
+        tasks::saves_done();
+        assert_eq!(app.settled(cx), Some(false));
+        assert_eq!(app.settled(cx), Some(true));
+    });
+}

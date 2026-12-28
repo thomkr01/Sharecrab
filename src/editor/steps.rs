@@ -57,11 +57,13 @@ pub struct Steps {
     redo: Vec<Step>,
     /// So many steps lead to the picture that was opened or saved last. None: none does any more.
     saved: Option<usize>,
+    /// The one before it, while that one is still being saved.
+    before: Option<usize>,
 }
 
 impl Default for Steps {
     fn default() -> Steps {
-        Steps { undo: Vec::new(), redo: Vec::new(), saved: Some(0) }
+        Steps { undo: Vec::new(), redo: Vec::new(), saved: Some(0), before: None }
     }
 }
 
@@ -69,23 +71,34 @@ impl Steps {
     /// Something changes now: what was drawn before it. If the picture changes too, `changes` comes next.
     pub fn add(&mut self, shapes: Vec<Shape>, number: Numbering) {
         // (What comes after a step that was taken back takes the place of what was there.)
-        self.saved = self.saved.filter(|n| *n <= self.undo.len());
+        let there = self.undo.len();
+        self.each(|n| Some(n).filter(|n| *n <= there));
         self.undo.push(Step { picture: Before::Same, shapes, number });
         if self.undo.len() > MOST {
             self.undo.remove(0);
-            self.saved = self.saved.and_then(|n| n.checked_sub(1));
+            self.each(|n| n.checked_sub(1));
         }
         self.redo.clear();
     }
 
     /// Something changed in the newest step, which can have been saved already.
     pub fn touched(&mut self) {
-        self.saved = self.saved.filter(|n| *n != self.undo.len());
+        let newest = self.undo.len();
+        self.each(|n| Some(n).filter(|n| *n != newest));
+    }
+
+    fn each(&mut self, change: impl Fn(usize) -> Option<usize>) {
+        [&mut self.saved, &mut self.before].into_iter().for_each(|n| *n = n.and_then(&change));
     }
 
     /// The picture is saved as it is now.
     pub fn mark_saved(&mut self) {
-        self.saved = Some(self.undo.len());
+        self.before = self.saved.replace(self.undo.len());
+    }
+
+    /// Saving it went wrong: it's as it was before.
+    pub fn not_saved(&mut self) {
+        self.saved = self.before.take();
     }
 
     /// Whether it is the one that was opened or saved last.
