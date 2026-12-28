@@ -268,10 +268,10 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
         of => (None, matches!(of, Of::Chosen)),
     };
     // Else the screen would be recorded where the window was.
-    let gone = window.as_ref().is_some_and(|w| around::windows().is_ok_and(|now| now.iter().all(|n| n.id != w.id))) || chosen && !film::is_ready();
+    let gone = window.as_ref().is_some_and(film::unseen) || chosen && !film::is_ready();
     let wanted = window.is_some();
-    let by_itself = window.filter(|_| !gone).and_then(|w| {
-        let film = film::prepare_window(&w, area, pointer);
+    let by_itself = window.as_ref().filter(|_| !gone).and_then(|w| {
+        let film = film::prepare_window(w, area, pointer);
         film.inspect_err(|e| crate::applog::line(&format!("The window couldn't be recorded by itself: the screen is recorded there. {e:#}"))).ok()?
     });
     let alone = chosen || by_itself.is_some();
@@ -281,7 +281,7 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
             Ok(())
         }
         None if gone || chosen => Ok(()),
-        None => film::prepare(crate::rec_native::recorded_area(area), pointer, &CALLED_OFF),
+        None => film::prepare(crate::rec_native::recorded_area(area), pointer, window, &CALLED_OFF),
     };
     let started = match started {
         _ if gone => Err(record::GONE.into()),

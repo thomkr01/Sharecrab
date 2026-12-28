@@ -33,6 +33,8 @@ struct Films {
     told: Option<Instant>,
     /// None: only a window is shared, or the desktop doesn't ask.
     sharing: Option<Sharing>,
+    /// The window that couldn't be filmed by itself: the screen is filmed where it is.
+    in_place_of: Option<Seen>,
 }
 
 #[derive(Clone)]
@@ -102,16 +104,21 @@ impl Larger {
     }
 }
 
+/// The person doesn't see this window any more. (Not every desktop tells it.)
+pub fn unseen(window: &Seen) -> bool {
+    around::windows().is_ok_and(|now| now.iter().all(|n| n.id != window.id))
+}
+
 impl Films {
     /// A window that the person can't see now brings no pictures: the one that is here can be from a pause.
     fn hidden(&self) -> bool {
-        self.parts.iter().any(|(part, _)| matches!(&part.of, Of::Window(w, _) if around::windows().is_ok_and(|now| now.iter().all(|n| n.id != w.id))))
+        self.parts.iter().any(|(part, _)| matches!(&part.of, Of::Window(w, _) if unseen(w)))
     }
 
     fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
         if let [part @ Part { of: Of::Window(window, place), .. }] = &parts[..] {
             let film = film::of_window(window, *place, pointer)?.ok_or_else(|| Error::msg("this desktop films no window by itself"))?.film;
-            return Ok(Films { parts: vec![(part.clone(), film)], larger: Larger::default(), gaps: false, told: None, sharing: None });
+            return Ok(Films { parts: vec![(part.clone(), film)], larger: Larger::default(), gaps: false, told: None, sharing: None, in_place_of: None });
         }
         let screen = |p: &Part| match &p.of {
             Of::Screen(screen) => Some(screen.clone()),
@@ -133,7 +140,7 @@ impl Films {
         };
         let all = Rect { x: 0, y: 0, ..area };
         let filmed: i64 = parts.iter().filter_map(|p| p.to.intersect(&all)).map(|p| i64::from(p.w) * i64::from(p.h)).sum();
-        Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None, sharing })
+        Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None, sharing, in_place_of: None })
     }
 
     /// The parts that can be filmed now, after the screens changed. What is where can be another place,
@@ -197,8 +204,9 @@ static READY: Mutex<Option<(Rect, Pointer, Films)>> = Mutex::new(None);
 
 /// Opens the films for a recording before it starts: the desktop can ask the person first, but not any
 /// more once it was `called_off`. `Stopped`: the person ended the sharing meanwhile, and was told what that means.
-pub fn prepare(area: Rect, pointer: Pointer, called_off: &AtomicBool) -> Result<(), Error> {
-    let films = Films::open(area, parts(area)?, pointer, called_off)?;
+/// The screen is filmed `in_place_of` a window that can't be filmed by itself.
+pub fn prepare(area: Rect, pointer: Pointer, in_place_of: Option<Seen>, called_off: &AtomicBool) -> Result<(), Error> {
+    let films = Films { in_place_of, ..Films::open(area, parts(area)?, pointer, called_off)? };
     ready().replace((area, pointer, films));
     Ok(())
 }
@@ -229,7 +237,7 @@ pub fn prepare_chosen(pointer: Pointer, called_off: &AtomicBool) -> Result<Rect,
 fn ready_window(film::Filmed { film, size: (w, h), .. }: film::Filmed, (x, y): (i32, i32), of: Of, pointer: Pointer) -> Rect {
     let area = crate::rec_native::recorded_area(Rect { x, y, w: w as i32, h: h as i32 });
     let from = Place { x: 0, y: 0, width: area.w as u32, height: area.h as u32 };
-    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: Rect { x: 0, y: 0, ..area } }, film)], larger: Larger::default(), gaps: false, told: None, sharing: None }));
+    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: Rect { x: 0, y: 0, ..area } }, film)], larger: Larger::default(), gaps: false, told: None, sharing: None, in_place_of: None }));
     area
 }
 
@@ -242,10 +250,15 @@ pub fn is_ready() -> bool {
     })
 }
 
-/// The prepared film is one of a window, and that is gone.
+/// The prepared film is one of a window, and that is gone: the screen would show what was behind it.
 pub fn window_gone() -> bool {
-    let window = ready().as_ref().is_some_and(|(_, _, films)| films.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
-    window && !is_ready()
+    let of = |(_, _, films): &(Rect, Pointer, Films)| (films.in_place_of.clone(), films.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
+    let of = ready().as_ref().map(of);
+    match of {
+        Some((Some(window), _)) => unseen(&window),
+        Some((None, by_itself)) => by_itself && !is_ready(),
+        None => false,
+    }
 }
 
 /// Closes the films of `prepare` when the recording didn't start.
@@ -402,6 +415,11 @@ pub fn capture_loop(
             spare = Some(buf);
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
+        }
+        // (It closed since `window_gone` looked: the encoder takes its time to start.)
+        if last_time < 0 && films.as_ref().and_then(|f| f.in_place_of.as_ref()).is_some_and(unseen) {
+            says = Some(crate::record::GONE.into());
+            break;
         }
         seen.clone_from(&buf);
         if let Some(cam) = &extras.camera {
