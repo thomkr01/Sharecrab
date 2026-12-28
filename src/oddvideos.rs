@@ -408,7 +408,8 @@ fn no_half_file_stays() {
         all
     };
     let temp = if cfg!(windows) { temp } else { temp.join("sharecrab/working") };
-    until("a file to work in", || !names(&temp).is_empty() || names(&dir).len() > 2);
+    // (Not beside the video: an empty file is there for a moment, to see whether the folder can be written to.)
+    until("a file to work in", || !names(&temp).is_empty());
     let working = child.try_wait().unwrap().is_none();
     child.kill().unwrap();
     child.wait().unwrap();

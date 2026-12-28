@@ -117,20 +117,20 @@ pub fn make_beside<T>(src: &Path, what: &str, ext: &str, look: &crate::movie::Lo
         return Err(format!("Nothing can be saved in {}: {e}. Copy the file to another folder first.", folder.display()));
     }
     let _ = std::fs::remove_file(&near);
+    // (What was left when Sharecrab ended in the middle, a day ago or more.)
+    for f in std::fs::read_dir(near.parent().unwrap_or(folder)).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        // (Only our own: its name is all that tells, and the person's folder can have others' files.)
+        let ours = name.strip_prefix(MADE).and_then(|n| n.strip_suffix(".tmp")).is_some_and(|n| u64::from_str_radix(n, 16).is_ok_and(|number| format!("{number:x}") == n));
+        let old = || f.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 3600)));
+        if ours && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
     look.saved(0, 1);
     let done = make(&made).and_then(|said| {
         look.goes_on()?;
-        let to = place(&made).or_else(|_| {
-            // (Copies that were cut off, a day ago or more.)
-            for f in near.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
-                let name = f.file_name().to_string_lossy().into_owned();
-                let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 3600));
-                if old && name.starts_with(MADE) && name.ends_with(".tmp") {
-                    let _ = std::fs::remove_file(f.path());
-                }
-            }
-            copy(&made, &near, look).and_then(|()| place(&near))
-        }).map_err(|e| look.goes_on().err().unwrap_or(format!("Couldn't save it: {e}")))?;
+        let to = place(&made).or_else(|_| copy(&made, &near, look).and_then(|()| place(&near))).map_err(|e| look.goes_on().err().unwrap_or(format!("Couldn't save it: {e}")))?;
         Ok((to, said))
     });
     for left in [made, near] {
@@ -950,6 +950,25 @@ mod tests {
         assert!(grey.pixels().all(|p| p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1));
         let warm = adjust(&img, &Adjust { warmth: 100.0, ..Default::default() });
         assert!(warm.get_pixel(8, 0)[0] > img.get_pixel(8, 0)[0] && warm.get_pixel(8, 0)[2] < img.get_pixel(8, 0)[2]);
+    }
+
+    /// What a conversion that was cut off left beside the video goes at a later one, but nothing that one makes now or that another program made.
+    #[test]
+    fn old_halves_go_at_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-halves-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: String| dir.join(name);
+        let (old, new) = (file(format!("{MADE}1f.tmp")), file(format!("{MADE}2.tmp")));
+        let others = [file("notes.tmp".into()), file(format!("{MADE}notes.tmp")), file(format!("{MADE}.tmp"))];
+        let days = std::time::Duration::from_secs(2 * 24 * 3600);
+        for f in others.iter().chain([&old]) {
+            std::fs::File::create(f).unwrap().set_modified(std::time::SystemTime::now() - days).unwrap();
+        }
+        std::fs::write(&new, b"half").unwrap();
+        make_beside(&dir.join("clip.mov"), "converted", "mp4", &Default::default(), |to| std::fs::write(to, b"whole").map_err(|e| e.to_string())).unwrap();
+        assert_eq!((old.exists(), new.exists()), (false, true));
+        assert!(others.iter().all(|f| f.exists()), "another program's file is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
