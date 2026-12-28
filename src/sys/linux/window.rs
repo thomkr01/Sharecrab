@@ -617,7 +617,8 @@ pub fn drag_pin(hwnd: isize) {
                     later(move |cx| {
                         with(hwnd, cx, |window, _| {
                             let by = gpui::point(px(x as f32 / k), px(y as f32 / k));
-                            window.set_bounds(gpui::Bounds { origin: start.origin + by, size: start.size }, None);
+                            // (The recording bar can get another width meanwhile.)
+                            window.set_bounds(gpui::Bounds { origin: start.origin + by, size: window.bounds().size }, None);
                         })
                     });
                 });

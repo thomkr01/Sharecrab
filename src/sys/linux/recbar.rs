@@ -102,7 +102,7 @@ async fn open(area: Rect, state: State, cx: &mut AsyncApp) -> Option<WindowHandl
     let place = |k: f32| place(area, most, k).map(|((x, y), kept)| ((x + ((most - width) * k).round() as i32, y), kept));
     let (at, kept) = place(1.0)?;
     let size = gpui::size(px(width), px(H as f32));
-    let made = move |_: &mut Window, cx: &mut App| cx.new(|_| Bar { state, time, kept, places: Default::default(), sure: None, placed: false, good: None, last: None });
+    let made = move |_: &mut Window, cx: &mut App| cx.new(|_| Bar { state, time, first: Some(width), asked: None, kept, places: Default::default(), sure: None, placed: false, good: None, last: None });
     let opened = over::open("Sharecrab recording", Spot::At(at), TakesKeys::Never, move |_| size, cx, made).await;
     let bar = opened.inspect_err(|e| crate::applog::line(&format!("Error: the recording bar couldn't be opened: {e:#}"))).ok()?;
     let k = bar.update(cx, |_, window, _| over::units(window)).ok()?;
@@ -123,10 +123,25 @@ fn width(time: f32, state: &State) -> f32 {
     time + (if state.mic { MIC_W } else { 0 } + 3 * BUTTON) as f32
 }
 
+/// Whether a bar is so wide. (The desktop rounds, more on a small scale.)
+fn is_wide(now: Bounds<Pixels>, wide: f32) -> bool {
+    (now.size.width - px(wide)).abs() < px(4.0)
+}
+
+/// The place of a bar that gets so wide: its right edge stays, or its left one.
+fn widened(now: Bounds<Pixels>, wide: f32, right_stays: bool) -> Bounds<Pixels> {
+    let more = if right_stays { px(wide) - now.size.width } else { px(0.0) };
+    Bounds { origin: point(now.origin.x - more, now.origin.y), size: gpui::size(px(wide), now.size.height) }
+}
+
 struct Bar {
     state: State,
     /// The width of the part with the time.
     time: f32,
+    /// How wide it was made at first, until the desktop has given it that size: its bounds are older ones till then.
+    first: Option<f32>,
+    /// What the desktop was asked for last. It can have the place already, and the width only later.
+    asked: Option<Bounds<Pixels>>,
     /// What it must not cover, in the desktop's units.
     kept: Rect,
     places: over::Places,
@@ -145,18 +160,24 @@ impl Bar {
         let sure = self.sure;
         self.sure = self.sure.filter(|at| at.elapsed().as_secs() < SURE_FOR);
         let before = std::mem::replace(&mut self.state, state);
-        // Wider or narrower to the left: the buttons stay under the pointer.
-        let more = width(self.time, &state) - width(self.time, &before);
-        if more != 0.0 {
-            let Bounds { mut origin, mut size } = window.bounds();
-            origin.x -= px(more);
-            size.width += px(more);
-            window.set_bounds(Bounds { origin, size }, None);
+        let wide = width(self.time, &state);
+        let now = window.bounds();
+        self.first = self.first.filter(|first| !is_wide(now, *first));
+        // (Also when it lost its width while it was dragged.)
+        if self.first.is_none() && !is_wide(now, wide) {
+            // Its buttons stay under the pointer.
+            let from = self.asked.filter(|asked| asked.origin == now.origin).unwrap_or(now);
+            self.ask(if is_wide(from, wide) { from } else { widened(from, wide, true) }, window);
         }
         if before != state || self.sure != sure {
             cx.notify();
         }
         self.keep_off(window, cx);
+    }
+
+    fn ask(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.asked = Some(bounds);
+        window.set_bounds(bounds, None);
     }
 
     /// Left over the recorded area, it goes back: it would be in the recording.
@@ -172,7 +193,10 @@ impl Bar {
         if own.intersect(&self.kept).is_none() {
             self.good = Some(now);
         } else if let Some(good) = self.good.filter(|_| rests) {
-            window.set_bounds(good, None);
+            // (It can have another width now. That goes to the side where the recorded area isn't.)
+            let middle = own.x as f32 + f32::from(good.center().x - now.origin.x) * k;
+            let left_of_it = middle < self.kept.x as f32 + self.kept.w as f32 / 2.0;
+            self.ask(widened(good, width(self.time, &self.state), left_of_it), window);
         }
     }
 
@@ -260,5 +284,20 @@ impl Render for Bar {
             .text_color(colour(TEXT))
             .child(grip)
             .children(buttons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With the microphone the bar gets wider, and it can still have the size of a new window then.
+    #[test]
+    fn a_bar_keeps_the_edge_it_is_to_keep() {
+        let bar = |x: f32, w: f32| Bounds { origin: point(px(x), px(708.)), size: gpui::size(px(w), px(36.)) };
+        assert!(!is_wide(bar(0., 8.), 226.) && is_wide(bar(0., 226.4), 226.));
+        assert_eq!(widened(bar(587., 226.), 244., true), bar(569., 244.));
+        assert_eq!(widened(bar(569., 244.), 226., true), bar(587., 226.));
+        assert_eq!(widened(bar(587., 226.), 244., false), bar(587., 244.));
     }
 }
