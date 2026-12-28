@@ -629,14 +629,15 @@ unsafe fn next_sample(reader: &mut Reader, seen: i64) -> Result<Option<(u32, u32
     match reader.read(MF_SOURCE_READER_ANY_STREAM.0 as u32) {
         Ok((_, flags, ..)) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
         Ok(read) => Ok(Some(read)),
-        Err(_) if !reader.stuck && ends_at(reader, seen) => Ok(None),
+        Err(_) if !reader.stuck && ends_at(reader, &reader.path, seen) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
 /// Whether an error after `seen` is taken as the end of the file.
-unsafe fn ends_at(reader: &IMFSourceReader, seen: i64) -> bool {
-    seen > 0 && reader_length(reader).is_none_or(|all| all <= 0 || seen + 5_000_000 >= all)
+unsafe fn ends_at(reader: &IMFSourceReader, path: &std::path::Path, seen: i64) -> bool {
+    // (One that says no length is looked through: the drive can be gone, and that is no end.)
+    seen > 0 && length_of(reader, path).is_some_and(|all| seen + 5_000_000 >= all)
 }
 
 /// Whether Windows refuses to go to `time` because the file has no index: it can't even go to the
@@ -1890,7 +1891,7 @@ fn remux_with(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64
             if let Some((i, at, s)) = again {
                 (idx, time, sample) = (i, at, Some(s));
             } else if let Err(why) = reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
-                if ends_at(&reader, seen) {
+                if ends_at(&reader, from, seen) {
                     break;
                 }
                 return Err(e(why));
@@ -2047,7 +2048,7 @@ unsafe fn key_before(path: &std::path::Path, stream: u32, time: i64) -> windows:
     loop {
         let (mut flags, mut at, mut sample) = (0, 0, None);
         match reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) {
-            Err(_) if ends_at(&reader, seen) => return Ok(key),
+            Err(_) if ends_at(&reader, path, seen) => return Ok(key),
             read => read?,
         }
         // (Nothing comes before that time.)
@@ -2523,7 +2524,7 @@ impl Stills {
                         self.leaves_trim();
                         return Err(e.to_string());
                     }
-                    Err(_) if ends_at(&self.reader, self.seen) => return Ok(None),
+                    Err(_) if ends_at(&self.reader, &self.reader.path, self.seen) => return Ok(None),
                     read => read.map_err(e)?,
                 };
                 self.seen = self.seen.max(time);

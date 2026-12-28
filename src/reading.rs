@@ -9,7 +9,7 @@ use windows::Win32::Media::MediaFoundation::*;
 
 pub struct Reader {
     reader: IMFSourceReader,
-    path: PathBuf,
+    pub path: PathBuf,
     own: Option<Own>,
     /// Something was read from it.
     begun: bool,
