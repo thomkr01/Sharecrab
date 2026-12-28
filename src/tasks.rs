@@ -190,6 +190,11 @@ pub fn shared() -> Option<&'static Arc<Shared>> {
     SHARED.get()
 }
 
+/// Held while the settings are written.
+pub static WRITES: Mutex<()> = Mutex::new(());
+/// A write of them is asked for beside the window and hasn't begun.
+pub static WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Shared {
     pub fn send(&self, e: Event) {
         // The local log keeps what happened; nothing leaves this PC.
@@ -211,13 +216,12 @@ impl Shared {
         self.settings.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// Write the settings as they are now. Their drive can be slow: the lock isn't held for so long, as each
-    /// drawing of the window asks for them. (The turn is taken under it: an older copy would stay in the file.)
+    /// Write the settings as they are once those before are written: no older copy comes after a newer one. (Their
+    /// drive can be slow: `settings` isn't held for so long, as each drawing of the window asks for them.)
     pub fn save(&self) {
-        let now = self.settings.lock().ok().map(|s| (s.clone(), crate::settings::turn()));
-        if let Some((now, turn)) = now {
-            now.save_at(turn);
-        }
+        let _only = WRITES.lock();
+        WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.settings().save();
     }
 
     /// Change the settings elsewhere than in the window (`App::edit`), and write them.

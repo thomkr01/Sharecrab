@@ -159,7 +159,7 @@ impl App {
                 Event::ShareXImported(out) => {
                     let mut out = *out;
                     let before = self.shared.settings().screenshots_root();
-                    out.keep(&self.shared.settings, &self.items);
+                    out.keep(|f| self.shared.change(f), &self.items);
                     self.themed(&out.settings, cx);
                     *self.items = out.items;
                     crate::native::reload_hotkeys();

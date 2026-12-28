@@ -51,7 +51,7 @@ impl App {
         }
         self.keep_style(cx);
         self.keep_last_changes(cx);
-        self.shared.settings().save();
+        self.shared.save();
         if self.at_work() || self.holds() {
             crate::updates::only_setup(crate::updates::FINISHING);
         }
@@ -101,7 +101,7 @@ impl App {
         self.give_up_delayed(cx);
         self.keep_style(cx);
         self.keep_last_changes(cx);
-        self.shared.settings().save();
+        self.shared.save();
         loop {
             finish(true);
             if self.settled(cx) != Some(false) {

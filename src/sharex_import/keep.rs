@@ -6,13 +6,12 @@ use crate::settings::Settings;
 use serde_json::Value;
 
 impl Outcome {
-    /// Make it Sharecrab's: into the settings, and into the history that has `items` now.
-    pub fn keep(&mut self, settings: &crate::locks::Mutex<Settings>, items: &[Item]) {
-        if let Ok(mut g) = settings.lock() {
-            self.onto(&g, items);
-            *g = self.settings.clone();
-        }
-        self.settings.save();
+    /// Make it Sharecrab's: into the settings (`change` is `Shared::change`), and into the history that has `items` now.
+    pub fn keep(&mut self, change: impl FnOnce(&mut dyn FnMut(&mut Settings)), items: &[Item]) {
+        change(&mut |s| {
+            self.onto(s, items);
+            *s = self.settings.clone();
+        });
         // Only the lines that the import changed or added are written.
         let line = |i: &Item| serde_json::to_string(i).unwrap_or_default();
         let was: std::collections::HashMap<u64, String> = items.iter().map(|i| (i.id, line(i))).collect();

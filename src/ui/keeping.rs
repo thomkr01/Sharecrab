@@ -4,15 +4,11 @@
 //! the window (`rescue`) write what isn't written yet.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+use tasks::WAITS;
 
 /// A drag that rests for so long is written before the person lets go, and also when nobody hears that they did.
 const RESTS: Duration = Duration::from_secs(1);
-
-/// A write is asked for and hasn't begun.
-static WAITS: AtomicBool = AtomicBool::new(false);
-/// Held while one writes.
-static WRITES: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
 impl App {
     /// The settings have changed: write them now, or when the person lets go of what changes them.
@@ -48,15 +44,9 @@ impl App {
             return shared.save();
         }
         shared.settings().tell_all();
-        if WAITS.swap(true, Ordering::SeqCst) {
-            return;
+        if !WAITS.swap(true, Ordering::SeqCst) {
+            faults::background(cx.background_executor(), Code::Background, move || shared.save()).detach();
         }
-        faults::background(cx.background_executor(), Code::Background, move || {
-            let _only = WRITES.lock();
-            WAITS.store(false, Ordering::SeqCst);
-            shared.save();
-        })
-        .detach();
     }
 }
 
@@ -66,7 +56,7 @@ pub(super) fn written() -> Settings {
     while WAITS.load(Ordering::SeqCst) {
         std::thread::yield_now();
     }
-    let _writes = WRITES.lock();
+    let _writes = tasks::WRITES.lock();
     Settings::load()
 }
 

@@ -512,7 +512,7 @@ fn main() -> Ended {
     let mut left = shared.settings.lock().map(|mut s| std::mem::take(&mut s.at_next_start)).unwrap_or_default();
     if shot.is_none() && !bench {
         if !left.is_empty() {
-            shared.settings().save();
+            shared.save();
         }
         rescue::left_over().into_iter().for_each(|f| shared.send(tasks::Event::Fault(f)));
         // (A video's drive can take its time.)

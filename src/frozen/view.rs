@@ -74,12 +74,7 @@ impl Frozen {
 
     /// Puts it into the settings.
     fn keep(&self, change: impl FnOnce(&mut Settings)) {
-        let kept = self.shared.settings.lock().ok().and_then(|mut s| {
-            let before = s.clone();
-            change(&mut s);
-            (*s != before).then(|| s.clone())
-        });
-        kept.iter().for_each(|s| s.save());
+        self.shared.change(change);
     }
 
     fn end(&mut self, with: Option<(image::RgbaImage, Does)>, leaving: bool, cx: &App) {
