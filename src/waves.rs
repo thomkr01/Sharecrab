@@ -48,7 +48,7 @@ impl Waves {
         let all = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let Some(values) = all.get(track) else { return vec![0.; parts] };
         let at = |part: usize| (((from + (to - from) * part as f64 / parts as f64).max(0.) * 100.) as usize).min(values.len());
-        (0..parts).map(|p| values[at(p)..at(p + 1).max(at(p) + 1).min(values.len())].iter().max().map_or(0., |&v| v as f32 / 255.)).collect()
+        (0..parts).map(|p| values[at(p)..at(p + 1).max(at(p) + 1).min(values.len())].iter().copied().max().map_or(0., |v| f32::from(v) / 255.)).collect()
     }
 }
 
