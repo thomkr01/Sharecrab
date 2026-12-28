@@ -2951,10 +2951,15 @@ impl FieldState {
 
     /// Put `new` where `range` is, and say so.
     fn put(&mut self, range: Range<usize>, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_as(range, new, false, window, cx);
+    }
+
+    /// `composed`: it takes the place of letters that weren't finished yet, and is one step to undo with them.
+    fn put_as(&mut self, range: Range<usize>, new: &str, composed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let new: String = if self.multi { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace("\r\n", " ").replace(['\r', '\n'], " ") };
         // A word typed on is one step to undo; anything else is its own.
         let typed = new.chars().count() == 1 && new != " " && new != "\n";
-        let goes_on = typed && range.is_empty() && self.redo.is_empty() && self.typed_to == Some(range.start) && self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let goes_on = composed || typed && range.is_empty() && self.redo.is_empty() && self.typed_to == Some(range.start) && self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
         if !goes_on {
             self.undo.push((self.text.clone(), self.caret()));
             if self.undo.len() > 100 {
@@ -3173,14 +3178,16 @@ impl EntityInputHandler for FieldState {
     }
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, new: &str, window: &mut Window, cx: &mut Context<Self>) {
         let marked = self.marked.take();
+        let composed = marked.is_some();
         let r = r.map(|r| self.bytes(r)).or(marked).unwrap_or(self.sel.clone());
-        self.put(r, new, window, cx);
+        self.put_as(r, new, composed, window, cx);
     }
     fn replace_and_mark_text_in_range(&mut self, r: Option<Range<usize>>, new: &str, sel: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         let marked = self.marked.take();
+        let composed = marked.is_some();
         let r = r.map(|r| self.bytes(r)).or(marked).unwrap_or(self.sel.clone());
         let from = r.start;
-        self.put(r, new, window, cx);
+        self.put_as(r, new, composed, window, cx);
         self.marked = (!new.is_empty()).then(|| from..from + new.len());
         if let Some(s) = sel {
             let base = self.utf16_at(from);
