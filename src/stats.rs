@@ -94,20 +94,23 @@ fn record(it: &Item) -> Rec {
         },
         host,
         path: it.path.clone(),
+        capture: 0,
         copy: false,
         file: 0,
         again: false,
     }
 }
 
-/// Every item, with second copies of the same capture marked.
+/// Every item, with the numbers of its capture and its file.
 fn records(items: &[Item]) -> Vec<Rec> {
-    let (mut seen, mut files) = (std::collections::HashSet::new(), HashMap::new());
+    let (mut seen, mut files) = (HashMap::new(), HashMap::new());
     items
         .iter()
-        .map(|it| {
+        .enumerate()
+        .map(|(n, it)| {
             let mut r = record(it);
-            r.copy = it.bytes > 0 && !seen.insert((it.file_name().to_lowercase(), it.unix, it.bytes));
+            // (Without a size nobody knows.)
+            r.capture = if it.bytes > 0 { *seen.entry((it.file_name().to_lowercase(), it.unix, it.bytes)).or_insert(n) } else { n };
             let many = files.len();
             r.file = *files.entry(crate::os::files::one_name(std::path::Path::new(&it.path))).or_insert(many);
             r
@@ -115,11 +118,15 @@ fn records(items: &[Item]) -> Vec<Rec> {
         .collect()
 }
 
-/// The second entries of files that are uploaded twice, without their space: a file takes it once.
+/// Those whose file or capture comes before them in what is looked at, marked so: the second entries of files that are
+/// uploaded twice, as a file takes its space once, and second copies in another folder.
 fn second_entries(all: &[&Rec]) -> HashMap<usize, Rec> {
-    let mut files = std::collections::HashSet::new();
-    let second = all.iter().enumerate().filter(|(_, r)| !files.insert(r.file));
-    second.map(|(n, r)| (n, Rec { again: true, ..(*r).clone() })).collect()
+    let (mut files, mut captures) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    let marked = all.iter().enumerate().filter_map(|(n, r)| {
+        let (again, copy) = (!files.insert(r.file), !captures.insert(r.capture));
+        (again || copy).then(|| (n, Rec { again, copy, ..(*r).clone() }))
+    });
+    marked.collect()
 }
 
 /// Totals by name, biggest first; beyond `most`, the rest is added up as one.
@@ -1208,6 +1215,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copy_that_a_filter_leaves_alone_counts() {
+        let line = |id: u32, dir: &str| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"/{dir}/a.png\",\"unix\":1700000000,\"bytes\":9}}\n");
+        let all = records(&crate::history::parse(&(line(1, "one") + &line(2, "two"))));
+        assert!(all[0].capture == all[1].capture && all[0].file != all[1].file);
+        let copies = |of: &[&Rec]| second_entries(of).values().filter(|r| r.copy).count();
+        assert_eq!((copies(&[&all[0], &all[1]]), copies(&[&all[1]])), (1, 0));
+    }
+
+    #[test]
     fn a_file_uploaded_twice_takes_its_space_once() {
         let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"File\",\"path\":\"/a.pdf\",\"unix\":{},\"bytes\":9}}\n", 1_700_000_000 + id);
         let all = records(&crate::history::parse(&(line(1) + &line(2))));
@@ -1286,7 +1302,10 @@ mod tests {
     fn second_copies_count_once() {
         let it = |path: &str, bytes| Item { id: 1, kind: Kind::Image, path: path.into(), time: "2026-11-24 10:00:00".into(), unix: 5, url: String::new(), uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes, window: String::new(), more: Default::default() };
         let r = records(&[it("C:/a/x.png", 10), it("C:/b/X.png", 10), it("C:/b/x.png", 11), it("C:/c/y.png", 0), it("C:/d/y.png", 0)]);
-        assert_eq!(r.iter().map(|x| x.copy).collect::<Vec<_>>(), [false, true, false, false, false]);
+        let second = second_entries(&r.iter().collect::<Vec<_>>());
+        assert_eq!((0..5).map(|n| second.get(&n).is_some_and(|x| x.copy)).collect::<Vec<_>>(), [false, true, false, false, false]);
+        // One that a filter leaves alone is a capture.
+        assert!(second_entries(&[&r[1]]).is_empty());
     }
 
     /// "Biggest" once opened the folder where a capture was before it was moved.

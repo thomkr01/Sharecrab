@@ -5,7 +5,7 @@ use crate::dates::{date, day_text, days, weekday, MONTHS, WEEKDAYS};
 use crate::style::*;
 use crate::icons::{btn, check, col, field, pal, popup, row, rule, scroll, small, strong, Tipped};
 use gpui::{div, prelude::*, px, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// What the page needs of one history item.
@@ -21,8 +21,9 @@ pub struct Rec {
     pub source: String,
     pub host: String,
     pub path: String,
-    /// The same capture (name, time and size) is in the history already, in another folder: its
-    /// file takes space too, but it's one capture.
+    /// The number of its capture: files with one name, time and size in several folders have the same.
+    pub capture: usize,
+    /// Its capture is counted already, in another folder: its file takes space too, but it's one capture.
     pub copy: bool,
     /// The number of its file: entries of the same one have the same.
     pub file: usize,
@@ -240,7 +241,7 @@ impl Filter {
                 let (f, set, all) = mine();
                 menu("Types", self.kinds.count_ones() as usize + self.formats.len(), move |_, _| {
                     let kinds = KINDS.iter().enumerate().filter_map(|(i, name)| {
-                        let n = all.iter().filter(|r| !r.copy && r.kind == i).count();
+                        let n = captures(&all, |r| r.kind == i);
                         let on = f.kinds & (1 << i) != 0;
                         (n > 0 || on).then(|| line(&set, on, format!("{name}  ({n})"), Pick::Kind(i)))
                     });
@@ -256,7 +257,7 @@ impl Filter {
                 let (f, set, all) = mine();
                 menu("Size", self.sizes.count_ones() as usize, move |_, _| {
                     let sizes = SIZES.iter().enumerate().map(|(i, s)| {
-                        let n = all.iter().filter(|r| !r.copy && r.size() == Some(i)).count();
+                        let n = captures(&all, |r| r.size() == Some(i));
                         line(&set, f.sizes & (1 << i) != 0, format!("{}  ({n})", s.2), Pick::Size(i))
                     });
                     col().gap(px(3.0)).children(sizes).into_any_element()
@@ -433,13 +434,18 @@ pub fn menu(name: &'static str, on: usize, inside: impl FnOnce(&mut Window, &mut
     popup(name, face("face", on > 0, text), move |w, cx| div().min_w(px(180.0)).child(inside(w, cx)).into_any_element())
 }
 
+/// How many captures these are.
+fn captures(all: &[Rec], these: impl Fn(&Rec) -> bool) -> usize {
+    all.iter().filter(|r| these(r)).map(|r| r.capture).collect::<HashSet<_>>().len()
+}
+
 /// How often each name is there, most first.
 fn count(all: &[Rec], of: fn(&Rec) -> &str) -> Vec<(String, usize)> {
-    let mut m: HashMap<&str, usize> = HashMap::new();
-    for r in all.iter().filter(|r| !r.copy) {
-        *m.entry(of(r)).or_default() += 1;
+    let mut m: HashMap<&str, HashSet<usize>> = HashMap::new();
+    for r in all {
+        m.entry(of(r)).or_default().insert(r.capture);
     }
-    let mut v: Vec<_> = m.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+    let mut v: Vec<_> = m.into_iter().map(|(k, all)| (k.to_string(), all.len())).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v
 }
@@ -471,7 +477,7 @@ mod tests {
     use super::*;
 
     fn rec(program: &str, day: Option<i64>, hour: usize, bytes: u64) -> Rec {
-        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), copy: false, file: 0, again: false }
+        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), capture: 0, copy: false, file: 0, again: false }
     }
 
     #[test]
