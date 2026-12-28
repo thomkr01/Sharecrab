@@ -177,6 +177,10 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // (Asked again: a camera can take seconds.)
     #[cfg(windows)]
     shown()?;
+    #[cfg(target_os = "linux")]
+    if crate::sys::film::window_gone() {
+        return Err(GONE.into());
+    }
     // (Now for the same reason: another file could get the name meanwhile. And an earlier recording whose
     // video is gone can have left its sounds.)
     let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());

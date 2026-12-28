@@ -237,6 +237,12 @@ pub fn is_ready() -> bool {
     })
 }
 
+/// The prepared film is one of a window, and that is gone.
+pub fn window_gone() -> bool {
+    let window = ready().as_ref().is_some_and(|(_, _, films)| films.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
+    window && !is_ready()
+}
+
 /// Closes the films of `prepare` when the recording didn't start.
 pub fn forget() {
     let films = ready().take().map(|ready| ready.2);
