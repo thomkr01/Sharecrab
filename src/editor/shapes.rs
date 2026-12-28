@@ -409,6 +409,17 @@ impl Shape {
     }
 }
 
+/// Whether all of these keep their proportions when their size changes.
+pub fn keep_proportions(which: &[usize], shapes: &[Shape]) -> bool {
+    which.iter().all(|&i| shapes.get(i).is_some_and(|s| s.can().size.is_some()))
+}
+
+/// The least and the most times as large as before that these can get together: letters end somewhere.
+pub fn grows(only_text: bool, which: &[usize], shapes: &[Shape]) -> (f32, f32) {
+    let sizes = which.iter().filter(|_| only_text).filter_map(|&i| shapes.get(i)).filter_map(|s| Some((s.can().size?, s.style.size)));
+    sizes.fold((0.05, f32::INFINITY), |(least, most), ((small, large), now)| (least.max(small / now), most.min(large / now)))
+}
+
 /// How far a step's circle reaches from its middle, as a share of its size.
 const STEP_REACH: f32 = 0.75;
 

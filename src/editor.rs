@@ -23,7 +23,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHand
 use crate::letters::{lift, text_rect};
 use paint::{render, Screen};
 use pen::Hand;
-use shapes::{corners, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
+use shapes::{corners, grows, keep_proportions, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
 use steps::{State, Steps};
 pub(crate) use tools::Tool;
 use tools::{Area, Does};
@@ -846,9 +846,12 @@ impl Editor {
                 }
                 let only_text = keep_proportions(&sel, &orig);
                 if (only_text || keep_shape) && sx != 0 && sy != 0 && from.height() > 0.5 {
-                    let k = ((max.y - min.y) / from.height()).abs().max(0.05);
+                    let (least, most) = grows(only_text, &sel, &orig);
+                    let k = ((max.y - min.y) / from.height()).abs().max(least).min(most);
                     let w = from.width() * k;
+                    let h = from.height() * k;
                     if sx < 0 { min.x = max.x - w } else { max.x = min.x + w }
+                    if sy < 0 { min.y = max.y - h } else { max.y = min.y + h }
                 }
                 let local = Rect::from_two_pos(min, max);
                 let to = Rect::from_center_size(from.center() + rot(local.center() - from.center(), angle), local.size());
@@ -892,10 +895,11 @@ impl Editor {
                     // From the corner that stays, by its height.
                     let stays = pos2(if sx < 0 { max.x } else { min.x }, if sy < 0 { max.y } else { min.y });
                     let way = vec2(sx as f32 * from.width() / from.height(), sy as f32);
-                    let least = 0.05 * from.height();
-                    let t = (max.y - min.y).abs().max(least);
+                    let (least, most) = grows(only_text, &sel, &orig);
+                    let (least, most) = (least * from.height(), most * from.height());
+                    let t = (max.y - min.y).abs().max(least).min(most);
                     let out = vec2(if sx < 0 { -pad.0.x } else { pad.1.x }, if sy < 0 { -pad.0.y } else { pad.1.y });
-                    let t = self.snap_along((stays, way, t), least, out, [mx[0].1, my[0].1], &sel, tol, alt);
+                    let t = self.snap_along((stays, way, t), least, out, [mx[0].1, my[0].1], &sel, tol, alt).min(most);
                     Rect::from_two_pos(stays, stays + way * t)
                 } else {
                     let snap = self.snap_values(&mx, &my, &sel, tol, alt);
@@ -1192,11 +1196,6 @@ impl Editor {
     pub fn add_for_test(&mut self, s: Shape) {
         self.commit(s);
     }
-}
-
-/// Whether all of these keep their proportions when their size changes.
-fn keep_proportions(which: &[usize], shapes: &[Shape]) -> bool {
-    which.iter().all(|&i| shapes.get(i).is_some_and(|s| s.can().size.is_some()))
 }
 
 fn screen_rect(r: Rect, to_screen: &dyn Fn(Pos2) -> Pos2) -> Rect {
@@ -2535,6 +2534,23 @@ mod tests {
         e.set_color(COLORS[3]);
         e.undo();
         assert!(e.base == darker && e.shapes[0].style.color == COLORS[4]);
+    }
+
+    #[test]
+    fn a_text_at_its_largest_stays_at_its_corner() {
+        for angle in [0.0, 0.5] {
+            let mut e = white(4000, 3000);
+            e.guides = false;
+            let mut text = words("Hello", pos2(3000.0, 2500.0), COLORS[0], 28.0);
+            text.rotate(text.bounds().center(), angle);
+            e.commit(text);
+            (e.tool, e.selected) = (Tool::Select, vec![0]);
+            let (from, angle) = e.sel_frame().unwrap();
+            let corner = |r: Rect| r.center() + rot(r.max - r.center(), angle);
+            e.sel_drag = Some(SelDrag::Resize { sx: -1, sy: -1, start: from.min, from, angle, orig: e.shapes.clone() });
+            e.drag_select(from.min - from.size() * 29.0, 1.0, true, false);
+            assert!(corner(e.sel_frame().unwrap().0).distance(corner(from)) < 3.0);
+        }
     }
 
     /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
