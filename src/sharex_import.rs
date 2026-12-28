@@ -1003,6 +1003,11 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
     let mut used: Vec<String> = Vec::new();
     let mut moved_to: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (loc, action) in &ch.transfer {
+        // (Such as on a drive that was taken out since the question came.)
+        if !loc.exists() {
+            skipped.push(format!("files from {}: it isn't there any more", loc.display()));
+            continue;
+        }
         let moving = *action == FileAction::Move;
         // Moving ShareX's own screenshots folder is like renaming it: its month folders go
         // straight into Sharecrab's screenshots folder. Everything else goes under "From ShareX".
@@ -1850,5 +1855,17 @@ mod tests {
         for p in [r"%MyPictures%\Shots", r"%mydocuments%\Shots", r"%Desktop%\Shots", r"%ProgramFilesX86%\a.exe"] {
             assert!(Path::new(&expand_env(p)).is_absolute(), "{p}");
         }
+    }
+
+    #[test]
+    fn a_chosen_folder_that_is_gone_is_told() {
+        let base = std::env::temp_dir().join(format!("sharecrab-gone-{:x}", crate::naming::random_u64()));
+        let gone = base.join("Shots");
+        let place = Location { path: gone.clone(), why: "custom screenshots folder".into(), only: None, files: 1, bytes: 9 };
+        let found = Found { locations: vec![place], ..Default::default() };
+        let ch = Choices { transfer: vec![(gone, FileAction::Copy)], dest: base.join("to"), own_folder: base.join("own"), ..Default::default() };
+        let out = apply(&found, ch, &Settings::default(), &[]);
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.skipped.iter().any(|s| s.contains("Shots")), "{:?} {:?}", out.done, out.skipped);
     }
 }
