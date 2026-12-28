@@ -532,21 +532,17 @@ impl App {
 
     /// Change the settings: kept, saved, and whatever they change is done. The only way they change.
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
-        let before = self.shared.settings();
-        let mut s = before.clone();
-        f(&mut s);
-        s.keep_uploader(&before.uploader);
+        // (Held for the change: captures and replay change them too, on other threads.)
+        let (before, s) = {
+            let mut now = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let (before, mut s) = (now.clone(), now.clone());
+            f(&mut s);
+            s.keep_uploader(&before.uploader);
+            *now = s.clone();
+            (before, s)
+        };
         if s == before {
             return;
-        }
-        if let Ok(mut g) = self.shared.settings.lock() {
-            // Keep what other threads may have just changed (`Shared::change` and the captures), such as replay, which
-            // goes off by itself when the desktop's sharing is ended.
-            macro_rules! keep {
-                ($($name:ident)*) => { $(if s.$name == before.$name { s.$name = g.$name.clone(); })* };
-            }
-            keep!(last_region custom_region replay hotkeys toolbar_actions toolbar_open toolbar_place editor_format update_failed admin_keys admin_keys_asked);
-            *g = s.clone();
         }
         if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind, &s.glass_tone) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind, &before.glass_tone) {
             self.themed(&s, cx);
