@@ -34,7 +34,8 @@ png = "0.18"
 flate2 = { version = "1.1", features = ["zlib-rs"] }
 simd-adler32 = "0.3"
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
-rqrr = "0.11.0"
+quircs = "0.10.3"
+rxing = { version = "0.9.4", default-features = false, features = ["encoding_rs", "qrcode", "decoders", "multi_barcode_readers"] }
 oxipng = { version = "10", default-features = false }
 sha2 = "0.11.1"
 sha1 = "0.11.0"

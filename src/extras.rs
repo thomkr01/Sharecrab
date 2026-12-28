@@ -51,8 +51,8 @@ pub fn qr_image(text: impl AsRef<[u8]>, module_px: u32) -> Result<RgbaImage, Str
     Ok(img)
 }
 
-/// Every QR code found in a picture. Another program looks for them (`--read-qr`): the library stops on some
-/// pictures that only look like a code, and that doesn't stop Sharecrab.
+/// Every QR code found in a picture. Another program looks for them (`--read-qr`): a library can stop on a
+/// picture that only looks like a code, and that doesn't stop Sharecrab.
 pub fn qr_read(img: &RgbaImage) -> Vec<String> {
     crate::os::files::own_program().map(|exe| read_by(std::process::Command::new(exe).arg("--read-qr"), img)).unwrap_or_default()
 }
@@ -64,7 +64,7 @@ const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
 fn read_by(other: &mut std::process::Command, img: &RgbaImage) -> Vec<String> {
     use std::io::{BufRead, Write};
     use std::process::Stdio;
-    // (A code is dark on light: what is clear is white.)
+    // (Most codes are dark on light: what is clear is white.)
     let gray = if crate::pngfile::opaque(img) { greys(img) } else { greys(&crate::imgtools::flatten(img, image::Rgba([255; 4]))) };
     let Ok(mut other) = other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
     let (to, from) = (other.stdin.take(), other.stdout.take());
@@ -98,7 +98,7 @@ fn greys(img: &RgbaImage) -> image::GrayImage {
 pub fn serve_qr() {
     use std::io::Read;
     // (Nobody is told: the message could hold some of the picture's text.)
-    std::panic::set_hook(Box::new(|_| std::process::exit(1)));
+    std::panic::set_hook(Box::new(|_| ()));
     // (Also when Sharecrab ended meanwhile.)
     std::thread::spawn(|| {
         std::thread::sleep(LONGEST);
@@ -114,18 +114,66 @@ pub fn serve_qr() {
     }
 }
 
-fn codes_in(gray: image::GrayImage) -> Vec<String> {
-    let mut prepared = rqrr::PreparedImage::prepare(gray);
-    prepared
-        .detect_grids()
-        .into_iter()
-        .filter_map(|g| {
-            let mut text = Vec::new();
-            g.decode_to(&mut text).ok()?;
-            // (One that isn't UTF-8 is Latin-1, which codes had first and many programs still write.)
-            Some(String::from_utf8(text).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
-        })
-        .collect()
+/// A code's text and where it is: left, top, right and bottom of the points that its library gives.
+type Found = (String, [f32; 4]);
+
+/// Two libraries, as each finds codes that the other misses, for dark codes on light and light ones on dark. They work
+/// side by side. (One that breaks off found none.)
+fn codes_in(dark: image::GrayImage) -> Vec<String> {
+    let mut light = dark.clone();
+    image::imageops::invert(&mut light);
+    let ways: [fn(&image::GrayImage) -> Vec<Found>; 2] = [firm_codes, soft_codes];
+    let found = std::thread::scope(|all| {
+        let work = [&dark, &light].map(|gray| ways.map(|codes| all.spawn(move || codes(gray))));
+        work.map(|two| two.map(|codes| codes.join().unwrap_or_default()))
+    });
+    let mut codes = Vec::new();
+    for [mut firm, mut soft] in found {
+        // (The middle of the same code.)
+        let inside = |[l, t, r, b]: [f32; 4], [left, top, right, bottom]: [f32; 4]| (left..right).contains(&((l + r) / 2.)) && (top..bottom).contains(&((t + b) / 2.));
+        soft.retain(|soft| !firm.iter().any(|firm| inside(soft.1, firm.1)));
+        firm.append(&mut soft);
+        codes.extend(firm.into_iter().map(|code| code.0));
+    }
+    codes
+}
+
+fn around(points: impl Iterator<Item = (f32, f32)>) -> [f32; 4] {
+    points.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[l, t, r, b], (x, y)| [l.min(x), t.min(y), r.max(x), b.max(y)])
+}
+
+/// Dark codes on light: also pale ones, and those seen from the side.
+fn firm_codes(gray: &image::GrayImage) -> Vec<Found> {
+    let mut finder = quircs::Quirc::default();
+    let codes = finder.identify(gray.width() as usize, gray.height() as usize, gray).filter_map(Result::ok);
+    codes.filter_map(|code| Some((letters(code.decode().ok()?.payload), around(code.corners.iter().map(|p| (p.x as f32, p.y as f32)))))).collect()
+}
+
+/// The same, also soft ones, those with dots of uneven size, and many at once in different light.
+fn soft_codes(gray: &image::GrayImage) -> Vec<Found> {
+    let mut how = rxing::DecodeHints {
+        TryHarder: Some(true),
+        PossibleFormats: Some([rxing::BarcodeFormat::QR_CODE].into_iter().collect()),
+        // (Each byte becomes one letter, and `letters` has the last word. Else it guesses, and takes "ÆØÅ" for Japanese.)
+        CharacterSet: Some("iso-8859-1".into()),
+        ..Default::default()
+    };
+    let codes = rxing::helpers::detect_multiple_in_luma_with_hints(gray.to_vec(), gray.width(), gray.height(), &mut how).unwrap_or_default();
+    codes.iter().map(|code| (meant(code.getText()).unwrap_or(code.getText().into()), around(code.getPoints().iter().map(|p| (p.x, p.y))))).collect()
+}
+
+/// A code keeps two bytes that could be a Japanese letter as one, also when they are a part of others: back to bytes.
+/// None: the code names its letters itself, or they are Japanese, and the text is right already.
+fn meant(text: &str) -> Option<String> {
+    let japanese = |c: char| rxing::common::CharacterSet::Shift_JIS.encode(c.encode_utf8(&mut [0; 4])).ok();
+    let bytes: Option<Vec<_>> = text.chars().map(|c| u8::try_from(c).map(|b| vec![b]).ok().or_else(|| japanese(c))).collect();
+    let bytes = bytes?.concat();
+    if text.chars().all(|c| c <= '\u{FF}') { Some(letters(bytes)) } else { String::from_utf8(bytes).ok() }
+}
+
+/// Bytes that aren't UTF-8 are Latin-1, which codes had first and many programs still write.
+fn letters(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect())
 }
 
 /// Shorten a link with is.gd (no account needed).
@@ -359,6 +407,74 @@ mod tests {
     fn a_code_with_older_letters_is_read() {
         let img = super::qr_image(b"M\xfcller, Oslo \xc5s", 6).unwrap();
         assert_eq!(read(&img), vec!["Müller, Oslo Ås".to_string()]);
+    }
+
+    /// A picture of `text` as a code with dots of 6 pixels, changed by `how`.
+    fn changed(text: &[u8], how: impl Fn(image::RgbaImage) -> image::RgbaImage) -> Vec<String> {
+        read(&how(super::qr_image(text, 6).unwrap()))
+    }
+
+    /// As many programs show them on a dark page.
+    fn light_on_dark(mut img: image::RgbaImage) -> image::RgbaImage {
+        image::imageops::invert(&mut img);
+        img
+    }
+
+    #[test]
+    fn codes_that_are_hard_to_see_are_read() {
+        use image::imageops::{blur, resize, FilterType};
+        const TEXT: &str = "https://example.com/a?b=c";
+        let scaled = |img: image::RgbaImage| resize(&img, img.width() * 10 / 23, img.height() * 10 / 23, FilterType::Triangle);
+        let pale = |mut img: image::RgbaImage| {
+            img.pixels_mut().for_each(|p| *p = if p[0] > 128 { image::Rgba([190, 190, 190, 255]) } else { image::Rgba([120, 120, 120, 255]) });
+            img
+        };
+        let ways: [(&str, &dyn Fn(image::RgbaImage) -> image::RgbaImage); 5] =
+            [("light on dark", &light_on_dark), ("dots of 2.6 pixels", &scaled), ("both", &|img| light_on_dark(scaled(img))), ("soft", &|img| blur(&img, 2.4)), ("pale", &pale)];
+        for (name, how) in ways {
+            assert_eq!(changed(TEXT.as_bytes(), how), [TEXT], "{name}");
+        }
+    }
+
+    /// Both libraries give the letters that were meant.
+    #[test]
+    fn letters_are_the_same_from_both() {
+        // Norwegian in UTF-8 and in Latin-1, and what looks like Japanese in Latin-1.
+        for text in ["Blåbærsyltetøy, Ærlig talt: ÆØÅ æøå", "ÆØÅ"] {
+            for bytes in [text.as_bytes().to_vec(), text.chars().map(|c| c as u8).collect()] {
+                let gray = super::greys(&super::qr_image(&bytes, 6).unwrap());
+                assert_eq!([super::firm_codes(&gray), super::soft_codes(&gray)].map(|codes| codes[0].0.clone()), [text, text]);
+            }
+        }
+        assert_eq!(changed("日本語のテキスト".as_bytes(), |img| img), ["日本語のテキスト"]);
+    }
+
+    #[test]
+    fn dark_and_light_codes_beside_each_other_are_read() {
+        let one = super::qr_image("one", 6).unwrap();
+        let mut both = image::RgbaImage::new(one.width() * 2, one.height());
+        image::imageops::replace(&mut both, &one, 0, 0);
+        image::imageops::replace(&mut both, &light_on_dark(super::qr_image("two", 6).unwrap()), one.width().into(), 0);
+        assert_eq!(read(&both), ["one", "two"]);
+    }
+
+    /// One library takes one brightness for the whole picture.
+    #[test]
+    fn codes_in_different_light_are_read() {
+        let texts = ["one", "two", "three", "four"];
+        let codes = texts.map(|text| super::qr_image(text, 6).unwrap());
+        let side = codes[0].width() + 10;
+        let mut all = image::RgbaImage::new(side * 4, side);
+        for (n, (code, paper)) in codes.iter().zip([255, 150, 90, 200]).enumerate() {
+            let left = n as u32 * side;
+            for (x, y, p) in all.enumerate_pixels_mut().filter(|(x, _, _)| (left..left + side).contains(x)) {
+                let dark = code.get_pixel_checked(x - left, y).is_some_and(|p| p[0] < 128);
+                *p = if dark { image::Rgba([15, 15, 15, 255]) } else { image::Rgba([paper, paper, paper, 255]) };
+            }
+        }
+        let mut found = read(&all);
+        found.sort();
+        assert_eq!(found, ["four", "one", "three", "two"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (615)
+## Libraries (619)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -21,6 +21,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [adler2](https://github.com/oyvindln/adler2) | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | The authors of adler2 |
 | [aes](https://github.com/RustCrypto/block-ciphers) | 0.9.4 | MIT OR Apache-2.0 | Copyright (c) 2018-2024 The RustCrypto Project Developers; Copyright (c) 2018 Artyom Pavlov |
 | [ahash](https://github.com/tkaitchuck/ahash) | 0.8.17 | MIT OR Apache-2.0 | Copyright (c) 2018 Tom Kaitchuck |
+| [aho-corasick](https://github.com/BurntSushi/aho-corasick) | 1.1.5 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [allocator-api2](https://github.com/zakarumych/allocator-api2) | 0.2.22 | MIT OR Apache-2.0 | The authors of allocator-api2 |
 | [annotate-snippets](https://github.com/rust-lang/annotate-snippets-rs) | 0.11.5 | MIT OR Apache-2.0 | Copyright (c) Individual contributors |
 | [anstyle](https://github.com/rust-cli/anstyle) | 1.0.15 | MIT OR Apache-2.0 | Copyright (c) Individual contributors |
@@ -77,10 +78,12 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [cfg-expr](https://github.com/EmbarkStudios/cfg-expr) | 0.20.11 | MIT OR Apache-2.0 | Copyright (c) 2019 Embark Studios |
 | [cfg-if](https://github.com/rust-lang/cfg-if) | 1.0.5 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
 | [cfg_aliases](https://github.com/katharostech/cfg_aliases) | 0.2.2 | MIT | Copyright (c) 2020 Katharos Technology |
+| [chrono](https://github.com/chronotope/chrono) | 0.4.46 | MIT OR Apache-2.0 | Copyright (c) 2014-2026 Kang Seonghoon and contributors |
 | [cipher](https://github.com/RustCrypto/traits) | 0.5.3 | MIT OR Apache-2.0 | Copyright (c) 2016-2025 RustCrypto Developers |
 | [clang-sys](https://github.com/KyleMayes/clang-sys) | 1.9.1 | Apache-2.0 | The authors of clang-sys |
 | [clipboard-win](https://github.com/DoumanAsh/clipboard-win) | 5.4.3 | BSL-1.0 | The authors of clipboard-win |
 | [cmov](https://github.com/RustCrypto/utils) | 0.5.4 | Apache-2.0 OR MIT | Copyright (c) 2022-2026 The RustCrypto Project Developers |
+| [codepage-437](https://github.com/nabijaczleweli/codepage-437.rs) | 0.1.0 | MIT | Copyright (c) 2018 nabijaczleweli |
 | [codespan-reporting](https://github.com/brendanzab/codespan) | 0.13.1 | Apache-2.0 | The authors of codespan-reporting |
 | [color_quant](https://github.com/image-rs/color_quant.git) | 1.1.0 | MIT | Copyright (c) 2016 PistonDevelopers |
 | [concurrent-queue](https://github.com/smol-rs/concurrent-queue) | 2.5.0 | Apache-2.0 OR MIT | The authors of concurrent-queue |
@@ -102,6 +105,8 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [crossbeam-utils](https://github.com/crossbeam-rs/crossbeam) | 0.8.23 | MIT OR Apache-2.0 | Copyright (c) 2019 The Crossbeam Project Developers |
 | [crunchy](https://github.com/eira-fransham/crunchy) | 0.2.4 | MIT | Copyright (c) 2017-2023 Eira Fransham |
 | [crypto-common](https://github.com/RustCrypto/traits) | 0.2.2 | MIT OR Apache-2.0 | Copyright (c) 2021-2026 RustCrypto Developers |
+| [csv](https://github.com/BurntSushi/rust-csv) | 1.4.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [csv-core](https://github.com/BurntSushi/rust-csv) | 0.1.13 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [ctutils](https://github.com/RustCrypto/utils) | 0.4.9 | Apache-2.0 OR MIT | Copyright (c) 2025-2026 The RustCrypto Project Developers |
 | [data-url](https://github.com/servo/rust-url) | 0.3.2 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |
 | [derive_more](https://github.com/JelteF/derive_more) | 2.1.1 | MIT | Copyright (c) 2016 Jelte Fennema |
@@ -166,9 +171,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [futures-sink](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-task](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-util](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
-| [g2gen](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT OR Apache-2.0 | Copyright 2018 Moritz 'WanzenBug' Wanzenböck; Copyright (c) 2018 Moritz 'WanzenBug' Wanzenböck |
-| [g2p](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT OR Apache-2.0 | Copyright 2018 Moritz 'WanzenBug' Wanzenböck; Copyright (c) 2018 Moritz 'WanzenBug' Wanzenböck |
-| [g2poly](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT OR Apache-2.0 | Copyright 2018 Moritz 'WanzenBug' Wanzenböck; Copyright (c) 2018 Moritz 'WanzenBug' Wanzenböck |
 | [gethostname](https://codeberg.org/swsnr/gethostname.rs) | 1.1.0 | Apache-2.0 | The authors of gethostname |
 | [getrandom](https://github.com/rust-random/getrandom) | 0.2.17 | MIT OR Apache-2.0 | Copyright (c) 2018-2024 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers |
 | [getrandom](https://github.com/rust-random/getrandom) | 0.3.4 | MIT OR Apache-2.0 | Copyright (c) 2018-2025 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers |
@@ -214,6 +216,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [http-body](https://github.com/hyperium/http-body) | 1.1.0 | MIT | Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors |
 | [httparse](https://github.com/seanmonstar/httparse) | 1.10.1 | MIT OR Apache-2.0 | Copyright (c) 2015-2025 Sean McArthur |
 | [hybrid-array](https://github.com/RustCrypto/hybrid-array) | 0.4.15 | MIT OR Apache-2.0 | Copyright (c) 2022-2026 The RustCrypto Project Developers |
+| [iana-time-zone](https://github.com/strawlab/iana-time-zone) | 0.1.65 | MIT OR Apache-2.0 | Copyright (c) 2020 Andrew D. Straw |
 | [icu_collections](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [icu_locale_core](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [icu_locale_fallback](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
@@ -269,7 +272,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.4.14 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.5.0 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | [log](https://github.com/rust-lang/log) | 0.4.35 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| [lru](https://github.com/jeromefroe/lru-rs.git) | 0.18.5 | MIT | Copyright (c) 2016 Jerome Froelich |
 | [lyon_geom](https://github.com/nical/lyon) | 1.0.20 | MIT OR Apache-2.0 | The authors of lyon_geom |
 | [lyon_path](https://github.com/nical/lyon) | 1.0.19 | MIT OR Apache-2.0 | The authors of lyon_path |
 | [lz4_flex](https://github.com/pseitz/lz4_flex) | 0.11.7 | MIT | Copyright (c) 2020 Pascal Seitz |
@@ -366,6 +368,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [qrcode](https://github.com/kennytm/qrcode-rust) | 0.15.0 | MIT OR Apache-2.0 | Copyright (c) 2016 kennytm |
 | [quick-error](http://github.com/tailhook/quick-error) | 2.0.1 | MIT OR Apache-2.0 | Copyright (c) 2015 The quick-error Developers |
 | [quick-xml](https://github.com/tafia/quick-xml) | 0.41.0 | MIT | Copyright (c) 2016 Johann Tuffe |
+| [quircs](https://github.com/dignifiedquire/quircs) | 0.10.3 | MIT | Copyright (C) 2010-2012 Daniel Beer; Copyright (C) 2020 Friedel Ziegelmayer; under the text of the ISC licence |
 | [quote](https://github.com/dtolnay/quote) | 1.0.47 | MIT OR Apache-2.0 | The authors of quote |
 | [rand](https://github.com/rust-random/rand) | 0.9.5 | MIT OR Apache-2.0 | Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust Project Developers |
 | [rand_chacha](https://github.com/rust-random/rand) | 0.9.0 | MIT OR Apache-2.0 | Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust Project Developers |
@@ -390,7 +393,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC | Copyright (c) 2009 The Go Authors; Copyright 2015 The Chromium Authors; Copyright 2015-2025 Brian Smith |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.20.0 | MIT OR Apache-2.0 | Copyright (c) 2018 Yevhenii Reizner |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.3 | MIT OR Apache-2.0 | Copyright (c) 2018 Yevhenii Reizner |
-| [rqrr](https://github.com/WanzenBug/rqrr) | 0.11.0 | (MIT OR Apache-2.0) AND ISC | Copyright (c) 2019 Moritz Wanzenböck; Copyright (C) 2010-2012 Daniel Beer; Copyright 2019 Moritz Wanzenböck |
 | [rten](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
 | [rten-base](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
 | [rten-gemm](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
@@ -416,6 +418,8 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.1.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors; other sources in its [THIRD_PARTY.md](https://github.com/thomkr01/rusty_vp9/blob/main/THIRD_PARTY.md) |
 | [rusty_webm](https://github.com/thomkr01/rusty_vp9) | 0.1.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [rustybuzz](https://github.com/harfbuzz/rustybuzz) | 0.20.1 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner |
+| [rxing](https://github.com/rxing-core/rxing) | 0.9.4 | Apache-2.0 | Copyright 2019-2026 rxing developers |
+| [ryu](https://github.com/dtolnay/ryu) | 1.0.23 | Apache-2.0 OR BSL-1.0 | The authors of ryu |
 | [safe_arch](https://github.com/Lokathor/safe_arch) | 0.7.4 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2020 Daniel "Lokathor" Gee; Copyright (c) 2023 Daniel "Lokathor" Gee |
 | [same-file](https://github.com/BurntSushi/same-file) | 1.0.6 | Unlicense OR MIT | Copyright (c) 2017 Andrew Gallant |
 | [schemars](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
