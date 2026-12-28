@@ -240,6 +240,7 @@ pub fn toggle_toolbar(shared: &Arc<Shared>, _: bool) {
         if was.is_some() {
             st.toolbar_place = was;
         }
+        st.save();
     }
 }
 
