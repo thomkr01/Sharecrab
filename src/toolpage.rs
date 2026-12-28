@@ -467,6 +467,22 @@ mod tests {
     use super::*;
     use image::RgbaImage;
 
+    #[test]
+    fn a_fingerprint_matches_as_it_is_published() {
+        let file = std::env::temp_dir().join(format!("sharecrab-print-{}", crate::naming::random_u64()));
+        std::fs::write(&file, "abc").unwrap();
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let right = |expected: String| {
+            let mut out = Outcome::default();
+            let with = Choices { expected, ..Default::default() };
+            work::hash(&work::Job { tool: Tool::Hash, files: vec![file.clone()], with, look: Default::default() }, &mut out).unwrap();
+            out.error.is_none()
+        };
+        assert!(right(sum.to_uppercase()) && right(format!("sha256:{sum}")) && right(format!("{sum}  abc.txt")));
+        assert!(!right("0".repeat(64)));
+        std::fs::remove_file(&file).unwrap();
+    }
+
     /// Only one works at a time: a second one would take the first one's progress and its Cancel button.
     #[test]
     fn one_after_the_other() {

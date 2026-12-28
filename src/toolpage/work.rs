@@ -267,7 +267,8 @@ pub(super) fn hash(job: &Job, out: &mut Outcome) -> Result<(), String> {
     out.text = h.iter().map(|(k, v)| format!("{k:8} {v}\n")).collect();
     let expected = job.with.expected.trim().to_ascii_lowercase();
     if !expected.is_empty() {
-        match h.iter().find(|x| x.1 == expected) {
+        // (It can have the name of its kind or of the file beside it, as it is published.)
+        match h.iter().find(|x| expected.split(|c: char| !c.is_ascii_hexdigit()).any(|word| word == x.1)) {
             Some((k, _)) => out.text.push_str(&format!("\nMatches ({k}).")),
             None => out.error = Some("It doesn't match the expected fingerprint.".into()),
         }
