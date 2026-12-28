@@ -1337,7 +1337,11 @@ impl Editor {
 
     /// A key that isn't typed text goes to the editor. Returns whether it was for it.
     fn take_key(&mut self, KeyDownEvent { keystroke: k, is_held, .. }: &KeyDownEvent, typing: bool, cx: &mut Context<Self>) -> bool {
-        let closed = k.key == "escape" && close_popup(cx);
+        if k.key == "escape" && close_popup(cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
         // (A drawing that isn't on the clipboard yet was copied last: `paste` has it.)
         let pasted = if !typing && k.key == "v" && k.modifiers.control && COPYING.load(Ordering::SeqCst) == 0 { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let (used, out) = self.key(k, typing, pasted);
@@ -1345,11 +1349,11 @@ impl Editor {
         if let Some(out) = out.filter(|_| !is_held) {
             cx.emit(out);
         }
-        if used || closed {
+        if used {
             cx.stop_propagation();
             cx.notify();
         }
-        used || closed
+        used
     }
 
     /// The pointer on the canvas: a press that moves is a drag, one that doesn't a click.
