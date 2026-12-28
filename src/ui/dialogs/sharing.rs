@@ -61,7 +61,8 @@ impl App {
                 Some(p) => p.sized(QR_SIDE, QR_SIDE),
                 None => weak(if q.text.is_empty() { "Type something to make a QR code." } else { "This is too long for a QR code." }),
             }))
-            .child(row().child(btn("Copy picture").enabled(there).click(copy)).child(btn("Save…").enabled(there).click(save)).child(btn("Copy text").click(copy_text)));
+            .child(row().child(btn("Copy picture").enabled(there).click(copy)).child(btn("Save…").enabled(there).click(save)).child(btn("Copy text").click(copy_text)))
+            .children(more_wait(self.qr_next.len(), "code").map(small));
         let close = App::on(cx, |app, _, cx| {
             if let Some(pic) = app.qr.take().and_then(|q| q.pic) {
                 pic.free(cx);

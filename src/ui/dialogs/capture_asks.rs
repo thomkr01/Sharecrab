@@ -135,7 +135,8 @@ impl App {
             .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (540.0, 260.0), window, cx)))
             .child(small(v.item.file_name()))
             .child(read_only(field("after-upload-link", v.url.clone(), |_, _, _| {})))
-            .child(buttons);
+            .child(buttons)
+            .children(more_wait(self.after_upload.len() - 1, "upload").map(small));
         Some(dialog("after-upload", "Uploaded", 540.0, App::on(cx, |app, _, _| _ = app.after_upload.pop_front()), body).into_any_element())
     }
 
@@ -206,7 +207,8 @@ impl App {
             .children(one.filter(|i| i.kind == Kind::Image).map(|i| picture(Source::File(i), (520.0, 280.0), window, cx)))
             .child(text(format!("{} · {size}", one.map_or_else(|| format!("{} files", v.items.len()), Item::file_name))))
             .child(small(format!("to {}{}", s.service.short(), if v.delete { ", then deleted from this PC" } else { "" })))
-            .child(ask_buttons(&[("Don't upload", false), ("Upload", true)], answer));
+            .child(ask_buttons(&[("Don't upload", false), ("Upload", true)], answer))
+            .children(more_wait(self.before_view.len() - 1, "upload").map(small));
         Some(dialog("before-upload", if one.is_some() { "Upload this?" } else { "Upload these?" }, 520.0, App::on(cx, |app, _, _| app.keep_file()), body).into_any_element())
     }
 
@@ -292,6 +294,7 @@ impl App {
                 .child(dropdown("ocr-link", crate::ocr::SERVICE_LINKS.map(|l| l.0), Some(v.link), pick).width(160.0))
                 .child(btn("Open").click(open)),
         );
+        let body = body.children(more_wait(self.ocr.len() - 1, "text").map(small));
         Some(dialog("ocr", v.title, 520.0, App::on(cx, |app, _, _| _ = app.ocr.pop_front()), body).into_any_element())
     }
 }

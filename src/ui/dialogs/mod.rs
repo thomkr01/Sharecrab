@@ -24,6 +24,15 @@ use capture_asks::*;
 #[cfg(test)]
 use pins::*;
 
+/// A box says how many more there are: they come when it is closed.
+fn more_wait(n: usize, what: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("One more {what} comes after this.")),
+        n => Some(format!("{n} more {what}s come after this.")),
+    }
+}
+
 impl App {
     /// Whether a question or result is open over the page (going back waits for it).
     pub(super) fn dialog_open(&self) -> bool {

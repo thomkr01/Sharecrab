@@ -234,11 +234,7 @@ impl App {
         if shown.times > 1 {
             more.push(format!("It happened {} times.", shown.times));
         }
-        match self.faults.waiting.len() - 1 {
-            0 => {}
-            1 => more.push("One more error comes after this.".into()),
-            n => more.push(format!("{n} more errors come after this.")),
-        }
+        more.extend(more_wait(self.faults.waiting.len() - 1, "error"));
         let said = row()
             .justify_center()
             .mt(px(SPACE_M))
