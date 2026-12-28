@@ -61,6 +61,11 @@ fn supplies_on_battery(folder: &Path) -> bool {
     battery && !supplies.iter().any(|s| read(s, "online") == "1")
 }
 
+/// The screen stays on, and the computer awake, until the answer is dropped. This can take seconds.
+pub fn stay_on(why: &str) -> Option<impl Drop + use<>> {
+    sharecrab_linux::awake::keep(why).inspect_err(|e| super::log(&format!("Error: the screen can go dark: {e:#}"))).ok()
+}
+
 /// What the desktop said last about animations.
 static MOVES: crate::locks::Mutex<Option<bool>> = crate::locks::Mutex::new(None);
 

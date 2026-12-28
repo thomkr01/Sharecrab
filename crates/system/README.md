@@ -37,6 +37,7 @@ Linux.
 | `keys` | `can()`, `listen(keys, heard)` |
 | `locked` | `watch()`, `Watch::is_locked()`, `Watch::locked_since()`, `Watch::last_locked()`, `Watch::last_lock()` |
 | `leave` | `listen(leaver)`, `hold(why)` |
+| `awake` | `keep(why)`: the screen stays on until its answer is dropped |
 | `clipboard` | `copy_text(program, text)`, `copy_picture(program, png)`, `copy_file(program, file)`, `keep()`, `formats()` |
 | `drag` | `can()`, `offer(files)` |
 | `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |

@@ -314,6 +314,7 @@ const RULES: &[Rule] = &[
             ("rescue.rs", 1, "the person's answer to the last message"),
             ("speaker.rs", 1, "a thread that works until nobody asks any more"),
             ("strip.rs", 1, "a thread that works until nobody asks any more"),
+            ("sys/awake.rs", 1, "until the recording or the video lets go, which closes the channel"),
             ("sys/linux/glass/draw.rs", 1, "the graphics card, which was waited for the line before"),
             ("sys/linux/install.rs", 1, "the update's thread: its end is an answer too"),
             ("sys/linux/native.rs", 1, "the hotkeys' own thread, until the next one is pressed"),

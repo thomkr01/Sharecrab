@@ -377,6 +377,10 @@ impl Video {
     pub(super) fn stands_still(&self) -> bool {
         self.paused || self.ended
     }
+    /// Its pictures go on: it isn't waited for either.
+    pub(super) fn plays(&self) -> bool {
+        self.started.is_some() && !self.stands_still()
+    }
     pub(super) fn time(&self) -> f64 {
         self.offset + self.started.map_or(0., |at| at.elapsed().as_secs_f64())
     }

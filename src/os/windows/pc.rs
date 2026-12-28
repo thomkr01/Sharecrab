@@ -74,6 +74,22 @@ pub fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 }
 }
 
+/// The screen stays on, and the computer awake, until the answer is dropped. That has to be on the same thread:
+/// Windows takes it back when the thread ends, too.
+pub fn stay_on(_why: &str) -> Option<impl Drop + use<>> {
+    use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+    struct Kept;
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            // SAFETY: only a number is given.
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        }
+    }
+    // SAFETY: as above. (0: Windows doesn't know one of them.)
+    let done = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) } != 0;
+    done.then_some(Kept)
+}
+
 /// Whether Windows may show animations (Settings, Accessibility, Visual effects).
 pub fn moves() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};

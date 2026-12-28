@@ -22,6 +22,7 @@ use crate::convert::Format;
 use crate::faults::{self, Code};
 use crate::frames::STAYS;
 use crate::icons::{close_popup, menu_open, Fitted, Room};
+use crate::sys::awake::{Awake, UNSEEN};
 use crate::sys::viewplace::{place_now, say_it_closes};
 use crate::timeline::Scrub;
 use crate::videoedit::VideoEdit;
@@ -130,6 +131,8 @@ pub struct Viewer {
     edit: Option<VideoEdit>,
     /// The player's time line is held.
     scrub: Option<Scrub>,
+    /// While a video plays, the screen stays on.
+    awake: Awake,
     /// It was asked to close with an edit that isn't saved: that's a question, or it's being saved.
     closes: bool,
     /// Esc or Cancel was pressed on an edit that isn't saved: the same question is asked, and the
@@ -177,7 +180,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, message: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL, muted: false };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, awake: Awake::new("A video plays", Some(UNSEEN)), closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, message: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL, muted: false };
         viewer.load(window, cx);
         viewer
     }

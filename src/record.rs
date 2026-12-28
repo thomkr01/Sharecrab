@@ -9,6 +9,7 @@ use crate::hardware::{self, Hardware, Here};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::replay::films::{sentence, Clips, Savers};
+use crate::sys::awake::Awake;
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use crate::unfinished::{self, About, Gif};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub struct Recording {
     /// For the next start, should this one not come to the end of the recording.
     /// Goes when nothing is left to do for the next start.
     note: Option<unfinished::Note>,
+    /// The screen doesn't go dark in the middle of it.
+    awake: Awake,
 }
 
 /// The drive with the temporary files takes no more of a GIF. (Only that file goes there, and it's removed at the end:
@@ -101,6 +104,7 @@ impl Recording {
     pub fn toggle_pause(&self) -> bool {
         let on = !self.paused();
         self.native.clock.set_paused(on);
+        self.awake.keep(!on);
         on
     }
 }
@@ -232,7 +236,10 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
     }
+    let awake = Awake::new("A screen recording runs", None);
+    awake.keep(true);
     Ok(Recording {
+        awake,
         full: watch_room(&target, gif.then_some(kept.stored)),
         exact,
         native,
@@ -286,6 +293,7 @@ fn gone(file: &Path) -> std::io::Result<()> {
 pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
     rec.note.iter_mut().for_each(unfinished::Note::thrown);
+    rec.awake.keep(false);
     crate::working::spawn_as(Code::Record, move || {
         let _over = over;
         // (Named here, or it would go before this thread begins.)
@@ -403,6 +411,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
     let over = Over(shared.clone());
     // (Before the card about it comes up, which would be in the last picture.)
     rec.native.film_no_more();
+    rec.awake.keep(false);
     crate::working::spawn_as(Code::Record, move || {
         // (Named here, or it would go before this thread begins.)
         let note = rec.note;
@@ -569,6 +578,7 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
         game: false,
         window: String::new(),
         note,
+        awake: Awake::new("a test", None),
     };
     abort(shared, rec).join().unwrap();
     assert!(target.exists() && !begun.exists());
@@ -595,6 +605,7 @@ fn broken(target: &Path, sounds: Vec<PathBuf>, note: Option<unfinished::Note>) -
         game: false,
         window: String::new(),
         note,
+        awake: Awake::new("a test", None),
     }
 }
 

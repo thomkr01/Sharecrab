@@ -4,6 +4,7 @@
 pub mod alone;
 pub mod around;
 pub mod autostart;
+pub mod awake;
 pub mod backdrop;
 pub mod behind;
 pub mod blur;

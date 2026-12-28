@@ -199,6 +199,8 @@ impl Viewer {
             video.follow(scrub, window);
         }
         self.refit(window, cx);
+        // (A GIF can go round for ever.)
+        self.awake.keep(matches!(&self.media, Media::Video(video) if video.plays() && !is_gif(&video.path)));
         let Media::Video(video) = &mut self.media else {
             self.alarm = None;
             return;
