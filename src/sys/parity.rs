@@ -46,7 +46,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("mp4file.rs", 3, "Windows only makes recordings and replay of very large screens with it, and has its own writer for the rest"),
     ("mp4meta.rs", 12, "Windows reads MP4 files that are written in parts itself, and refuses a file that another program has open"),
     ("mp4read.rs", 4, "Windows only looks through recordings with it, and has its own reader for the rest"),
-    ("ocr.rs", 2, "Windows' text reader, or Sharecrab's own"),
+    ("ocr.rs", 4, "Windows' text reader, which takes no long picture, or Sharecrab's own"),
     ("playback.rs", 5, "pictures that stay on the graphics card"),
     ("rec_native.rs", 46, "the screens, encoders and sound of Windows; Linux has its own in the system's folder"),
     ("record.rs", 8, "light of HDR screens, what is known about a window and a game, and a file that another program has open"),
