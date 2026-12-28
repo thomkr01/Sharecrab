@@ -10,14 +10,17 @@ impl App {
         while let Some(e) = self.rx.next() {
             match e {
                 Event::Captured(item, picture) => {
+                    const SAVED: &str = "Screenshot saved";
                     let s = self.shared.settings();
                     // A picture: its toast in the corner (instead of the notification).
                     let toasted = s.toast_preview && item.kind == Kind::Image;
                     if toasted {
-                        let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
+                        let (path, shared, tells) = (PathBuf::from(&item.path), self.shared.clone(), s.show_notification);
                         faults::spawn(Code::Background, move || {
                             if let Some(img) = picture.or_else(|| Some(crate::picturefiles::small(&path, u32::MAX).ok()?.0)) {
                                 crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
+                            } else if tells {
+                                crate::native::announce(SAVED, &path.to_string_lossy());
                             }
                         });
                     }
@@ -25,7 +28,7 @@ impl App {
                     let in_a_game = item.source == crate::history::REPLAY && crate::gamecap::fullscreen_foreground().is_some();
                     if s.show_notification && item.kind != Kind::File && !toasted && !in_a_game {
                         let title = match item.kind {
-                            Kind::Image => "Screenshot saved",
+                            Kind::Image => SAVED,
                             Kind::Video => "Recording saved",
                             Kind::Gif => "GIF saved",
                             Kind::File => "File added",
