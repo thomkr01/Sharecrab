@@ -169,9 +169,14 @@ pub fn show_tray_menu(_: &Arc<Shared>, _: bool) {
     native::show_tray_menu();
 }
 
+/// A window that comes up now would take a game out of fullscreen, and the person doesn't want that.
+fn over_a_game(shared: &Shared, from_ui: bool) -> bool {
+    !from_ui && shared.settings().never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some()
+}
+
 pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
     // Over a fullscreen game nothing pops up: it waits in Sharecrab's window.
-    let game = shared.settings().never_leave_fullscreen && !from_ui && crate::gamecap::fullscreen_foreground().is_some();
+    let game = over_a_game(shared, from_ui);
     if !game {
         native::show_main();
     }
@@ -190,7 +195,10 @@ pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
     });
 }
 
-pub fn pin_clipboard(shared: &Arc<Shared>, _: bool) {
+pub fn pin_clipboard(shared: &Arc<Shared>, from_ui: bool) {
+    if over_a_game(shared, from_ui) {
+        return not_in_game("Pin the copied picture");
+    }
     let shared = shared.clone();
     tasks::after_saves(move || match tasks::from_clipboard(|mut c| c.get_image().ok()) {
         Some(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
@@ -224,7 +232,7 @@ pub fn toggle_highlighter(shared: &Arc<Shared>, _: bool) {
 }
 
 pub fn toggle_ruler(shared: &Arc<Shared>, from_ui: bool) {
-    if !from_ui && !native::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
+    if !native::ruler_open() && over_a_game(shared, from_ui) {
         not_in_game("Ruler bar");
     } else {
         native::toggle_ruler();
