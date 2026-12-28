@@ -412,7 +412,7 @@ fn main() -> Ended {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
         while !told() {
             if std::time::Instant::now() > until {
-                let says = format!("The {} that runs doesn't answer. Close it in its tray menu, or end it, and try again.", APP_NAME);
+                let says = rescue::no_answer();
                 sys::last_word(&says);
                 return Err(says);
             }

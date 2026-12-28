@@ -62,6 +62,11 @@ pub fn wait_for_the_old(args: &[String], quiet: bool, command: bool) -> Result<(
     Ok(())
 }
 
+/// Said when another copy has the name and gives no sign.
+pub fn no_answer() -> String {
+    format!("The {} that runs doesn't answer. Close it in its tray menu, or end it, and try again.", crate::APP_NAME)
+}
+
 /// Wait until no program holds this name.
 fn free_within(name: &str, longest: Duration) -> bool {
     let since = Instant::now();

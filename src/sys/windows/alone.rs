@@ -57,11 +57,11 @@ pub fn signal_existing_instance(wake: bool) -> Result<bool, String> {
                 if !h.is_null() {
                     AllowSetForegroundWindow(ASFW_ANY);
                     PostMessageW(h, WM_SHOW_MAIN, 0, 0);
-                    break;
+                    return Ok(true);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            return Ok(true);
+            return if wake { Err(crate::rescue::no_answer()) } else { Ok(true) };
         }
         // Keep the mutex for the life of the process.
         let _ = m;
