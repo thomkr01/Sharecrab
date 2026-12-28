@@ -577,8 +577,8 @@ impl Stitch {
     }
 
     /// The page rests, and only something in it changes by itself, like an animated picture: most of what moved with the
-    /// page before is where it was, and nearly all that changed is close together, as lines of a page aren't. (Rows
-    /// that are like the one before them look the same after a move too.)
+    /// page before is where it was, and what changed is little, like falling snow, or nearly all of it is close together,
+    /// as lines of a page aren't. (Rows that are like the one before them look the same after a move too.)
     fn rests(&self, now: &[Row]) -> bool {
         let (mut stayed, mut changed, mut rows) = (0, 0, Vec::new());
         for (i, moved) in self.moved.iter().enumerate() {
@@ -591,7 +591,7 @@ impl Stitch {
         }
         let few = rows.len() / 8;
         let near = rows.is_empty() || (0..=few).any(|from| (rows[from + rows.len() - 1 - few] - rows[from]) * 2 < now.len());
-        self.period.is_none() && stayed > changed && near
+        self.period.is_none() && stayed > changed && (near || stayed > 8 * changed)
     }
 
     /// The newest picture couldn't be joined, and `look_around` hasn't been asked yet.
@@ -862,6 +862,12 @@ mod tests {
         };
         for n in 0..4 {
             assert_eq!((s.add(stripes(n)), s.height()), (Some(0), 880));
+        }
+        // Snow that falls all over it isn't either.
+        for n in 0..4 {
+            let mut now = shot(680, 7);
+            (0..60).for_each(|i| (0..9).for_each(|d| now.put_pixel(hash([i, 1, 2]) as u32 % 590 + d % 3, (hash([i, 2, 2]) as u32 + n * 7) % 690 + d / 3, image::Rgba([120, 160, 255, 255]))));
+            assert_eq!((s.add(now), s.height()), (Some(0), 880));
         }
         // A jump past the view is lost, and nothing of it is joined.
         for (at, n) in [(1500, 8), (1500, 9), (1560, 10)] {
