@@ -234,8 +234,9 @@ fn start(block: &[u8]) -> Option<(u64, usize, i64, u8)> {
 }
 
 /// Copies what plays from `start` to `end` seconds (`end` <= `start`: to the end). It begins at the key
-/// picture at or before `start`. How long it is, in seconds.
-pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String> {
+/// picture at or before `start`. How long it is, in seconds, and whether nothing
+/// is missing: a file can be cut off or damaged before its end.
+pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<(f64, bool), String> {
     let open = || Blocks::open(from).ok_or("This video can't be read.");
     let mut blocks = open()?;
     let step = blocks.scale as f64 / 1e9;
@@ -272,8 +273,8 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
     let mut blocks = open()?;
     let made = File::create(to).map_err(|e| format!("Couldn't create the file: {e}"))?;
     let part = Part { out: BufWriter::new(made), at: 0, cluster: Vec::new(), time: 0, cues: Vec::new(), ends: End::new(&blocks) };
-    let steps = part.write(&mut blocks, from, (begin, until)).map_err(|e| format!("Couldn't copy the video: {e}"))?;
-    Ok(steps as f64 * step)
+    let (steps, all) = part.write(&mut blocks, from, (begin, until)).map_err(|e| format!("Couldn't copy the video: {e}"))?;
+    Ok((steps as f64 * step, all))
 }
 
 /// The new file.
@@ -289,7 +290,8 @@ struct Part {
 }
 
 impl Part {
-    fn write(mut self, blocks: &mut Blocks, from: &Path, (key, until): (i64, i64)) -> io::Result<i64> {
+    /// Its length, and whether nothing is missing: a file can be cut off or damaged before the end.
+    fn write(mut self, blocks: &mut Blocks, from: &Path, (key, until): (i64, i64)) -> io::Result<(i64, bool)> {
         let header = first(from, &[], |id, _| id == HEADER, 4096).ok_or(io::ErrorKind::InvalidData)?;
         self.out.write_all(&el(HEADER, &header))?;
         let segment = self.out.stream_position()?;
@@ -302,7 +304,13 @@ impl Part {
         let far = (5_000_000_000 / blocks.scale) as i64;
         // Pictures after the end that some before it may still need.
         let mut later = Vec::new();
-        while let Some(b) = blocks.next() {
+        // (Nothing after the first picture past the end is missed.)
+        let (mut all, mut past) = (true, false);
+        loop {
+            let Some(b) = blocks.next() else {
+                all = past || blocks.at >= blocks.size;
+                break;
+            };
             let picture = b.track == blocks.picture;
             if picture && b.time.saturating_sub(until) > far {
                 break;
@@ -313,7 +321,11 @@ impl Part {
             }
             let (time, is_key) = (b.time - key, picture && b.key);
             let after = b.time >= until;
-            let Some((data, place)) = blocks.whole(b) else { break };
+            past |= after;
+            let Some((data, place)) = blocks.whole(b) else {
+                all = past;
+                break;
+            };
             if after {
                 later.push((time, data, place));
                 continue;
@@ -337,7 +349,7 @@ impl Part {
         self.out.write_all(&(self.at | 1 << 56).to_be_bytes())?;
         self.out.write_all(&self::top(blocks, cues, length as f64))?;
         self.out.flush()?;
-        Ok(length)
+        Ok((length, all))
     }
 
     fn add(&mut self, d: &[u8]) -> io::Result<()> {
@@ -423,7 +435,7 @@ mod tests {
             let whole = [el(HEADER, &el(0x4282, b"webm")), size(el(SEGMENT, &[info, tracks.clone(), clusters].concat()))].concat();
             std::fs::write(&file, &whole).unwrap();
             assert_eq!((crate::vidtools::part_ext(&file), length(&file)), ("webm", Some(5.)));
-            assert_eq!(copy(&file, &to, 1.5, 3.5), Ok(3.2));
+            assert_eq!(copy(&file, &to, 1.5, 3.5), Ok((3.2, true)));
             let (from, made) = (all(&file), all(&to));
             // The picture at 3.8 s stays, as that at 3.2 and 3.4 s need it.
             let wanted: Vec<_> = from.iter().filter(|b| b.1 >= 1000 && (b.1 < 3500 || b.1 == 3800)).map(|b| (b.0, b.1 - 1000, b.2, b.3.clone())).collect();
@@ -444,7 +456,8 @@ mod tests {
             copy(&file, &to, 60., 0.).unwrap_err();
             // Cut off in a block, it goes as far as there are whole ones.
             std::fs::write(&file, &whole[..whole.len() - 3]).unwrap();
-            assert_eq!(copy(&file, &to, 3., 0.), Ok(2.));
+            assert_eq!(copy(&file, &to, 3., 0.), Ok((2., false)));
+            assert!(copy(&file, &to, 1., 3.).unwrap().1, "the part is whole");
         }
         // Sound that comes late takes no picture after the end along, and one that goes on longer than the
         // pictures counts. Times that aren't exact as a float start at their picture, and a damaged one ends it.
@@ -454,9 +467,9 @@ mod tests {
         let two = [num(0xE7, i64::MAX as u64), simple(block(2, 0, 0))].concat();
         std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info.clone(), tracks.clone(), el(CLUSTER, &one), el(CLUSTER, &two)].concat())].concat()).unwrap();
         assert_eq!(length(&file), Some(20.));
-        assert_eq!(copy(&file, &to, 3.3, 3.4), Ok(0.05));
+        assert_eq!(copy(&file, &to, 3.3, 3.4), Ok((0.05, true)));
         assert_eq!(all(&to).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(2, 0), (1, 50)]);
-        assert_eq!(copy(&file, &to, 15., 0.), Ok(16.7));
+        assert_eq!(copy(&file, &to, 15., 0.), Ok((16.7, false)));
         assert_eq!(copy(&file, &to, 0., 1.), Err("There is no picture in that part.".into()));
         // The sound before a first picture that comes later than the start is kept.
         copy(&file, &to, 0., 1.6).unwrap();

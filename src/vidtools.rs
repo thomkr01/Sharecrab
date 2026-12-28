@@ -36,7 +36,10 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
     if part_ext(from) != "mp4" {
         let all = crate::matroska::length(from).unwrap_or(0.).max(0.001);
         has_room(from, to, (if end > start { end.min(all) } else { all } - start) / all, None)?;
-        return crate::matroska::copy(from, to, start, end).map(said);
+        return crate::matroska::copy(from, to, start, end).map(|(length, all)| {
+            let rest = if all { "" } else { " The file breaks off or is damaged there: what comes after isn't in the new one." };
+            said(length) + rest
+        });
     }
     let _s = mf::Session::start()?;
     let end = if end > start { (end * S) as i64 } else { i64::MAX };
