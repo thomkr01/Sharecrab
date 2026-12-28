@@ -788,7 +788,8 @@ impl Stitch {
                 }
             }
         }
-        all >= ENOUGH && same * 20 >= all * 19
+        // (An animated picture in the page is another one each time.)
+        all >= ENOUGH && same * 4 >= all * 3
     }
 
     /// Puts the page where `one` was joined before, if what isn't the page there looks like it.
@@ -898,6 +899,25 @@ mod tests {
         for n in 1..5 {
             assert_eq!((s.add(shot(20, n)), s.height()), (Some(0), 320), "{n}");
         }
+    }
+
+    /// A button over the page is in the long picture once, also while a picture in the page moves.
+    #[test]
+    fn a_button_beside_an_animated_picture_is_there_once() {
+        let page = text_page(3000);
+        let shot = |at: u32| {
+            RgbaImage::from_fn(800, 700, |x, y| match (x, y) {
+                (700..750, 630..680) => image::Rgba([20, 90, 220, 255]),
+                (300..600, _) if (600..800).contains(&(at + y)) => image::Rgba([hash([(x / 6) as i32 + at as i32, ((at + y) / 6) as i32, 3]) as u8, 90, 90, 255]),
+                _ => *page.get_pixel(x % 600, at + y),
+            })
+        };
+        let mut s = Stitch::new(shot(0));
+        for n in 1..=8 {
+            assert_eq!(s.add(shot(n * 100)), Some(100), "step {n}");
+        }
+        let long = s.finish();
+        assert_eq!((0..long.height()).filter(|y| long.get_pixel(725, *y).0 == [20, 90, 220, 255]).count(), 50);
     }
 
     /// In a list of equal rows most looks as if it stayed, though the page moved by whole rows.
