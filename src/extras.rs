@@ -32,7 +32,10 @@ fn shutter() -> Vec<i16> {
 
 /// A QR code picture for some text (black on white, with a quiet border).
 pub fn qr_image(text: impl AsRef<[u8]>, module_px: u32) -> Result<RgbaImage, String> {
-    let code = qrcode::QrCode::new(text).map_err(|e| e.to_string())?;
+    qrcode::QrCode::new(text).map(|code| drawn(&code, module_px)).map_err(|e| e.to_string())
+}
+
+fn drawn(code: &qrcode::QrCode, module_px: u32) -> RgbaImage {
     let width = code.width() as u32;
     let colors = code.to_colors();
     let quiet = 4u32;
@@ -48,7 +51,7 @@ pub fn qr_image(text: impl AsRef<[u8]>, module_px: u32) -> Result<RgbaImage, Str
             }
         }
     }
-    Ok(img)
+    img
 }
 
 /// Every QR code found in a picture. Another program looks for them (`--read-qr`): a library can stop on a
@@ -146,7 +149,12 @@ fn around(points: impl Iterator<Item = (f32, f32)>) -> [f32; 4] {
 fn firm_codes(gray: &image::GrayImage) -> Vec<Found> {
     let mut finder = quircs::Quirc::default();
     let codes = finder.identify(gray.width() as usize, gray.height() as usize, gray).filter_map(Result::ok);
-    codes.filter_map(|code| Some((letters(code.decode().ok()?.payload), around(code.corners.iter().map(|p| (p.x as f32, p.y as f32)))))).collect()
+    // (Japanese letters can be in it as two bytes each. So are bytes of UTF-8 that look like some.)
+    let text = |code: quircs::Data| match code.data_type {
+        Some(quircs::DataType::Kanji) if std::str::from_utf8(&code.payload).is_err() => rxing::common::CharacterSet::Shift_JIS.decode(&code.payload).ok(),
+        _ => Some(letters(code.payload)),
+    };
+    codes.filter_map(|code| Some((text(code.decode().ok()?)?, around(code.corners.iter().map(|p| (p.x as f32, p.y as f32)))))).collect()
 }
 
 /// The same, also soft ones, those with dots of uneven size, and many at once in different light.
@@ -447,6 +455,13 @@ mod tests {
             }
         }
         assert_eq!(changed("日本語のテキスト".as_bytes(), |img| img), ["日本語のテキスト"]);
+        // As Japanese programs write it: two bytes for a letter, in a mode of its own.
+        let mut bits = qrcode::bits::Bits::new(qrcode::Version::Normal(3));
+        bits.push_kanji_data(b"\x93\xfa\x96{\x8c\xea").unwrap();
+        bits.push_terminator(qrcode::EcLevel::M).unwrap();
+        let code = qrcode::QrCode::with_bits(bits, qrcode::EcLevel::M).unwrap();
+        let gray = super::greys(&super::drawn(&code, 6));
+        assert_eq!([super::firm_codes(&gray), super::soft_codes(&gray)].map(|codes| codes[0].0.clone()), ["日本語"; 2]);
     }
 
     #[test]
