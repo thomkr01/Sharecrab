@@ -615,7 +615,7 @@ impl App {
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..taken.info };
         let path = tasks::new_path(&s, &info, taken.window, ext);
         let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
-        let says = wrong.map(|t| format!("{} {}", t.says(&s), tasks::is_in(&path)));
+        let says = wrong.map(|t| format!("{} {}", t.says(&s), tasks::is_in("capture", &path)));
         let item = Item {
             id: history::new_id(),
             kind: Kind::Image,

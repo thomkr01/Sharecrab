@@ -434,7 +434,12 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             let s = shared.settings();
             let p = new_path(&s, &NameInfo::default(), false, "txt");
             match keep(p, text.as_bytes(), &other_folders(), false) {
-                Ok((p, _)) => start_upload(shared.clone(), added(p)),
+                Ok((p, trouble)) => {
+                    if let Some(e) = trouble {
+                        shared.send(Event::NotSaved(NotSaved::new(&e, &s, &is_in("text", &p), Held::Nothing)));
+                    }
+                    start_upload(shared.clone(), added(p));
+                }
                 Err(e) => faults::report(e.code(), e.says(&s)),
             }
         }
@@ -785,9 +790,9 @@ pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> R
     Err(e)
 }
 
-/// Where a capture is when another folder took it.
-pub fn is_in(path: &Path) -> String {
-    format!("The capture is in {} instead.", path.parent().unwrap_or(path).display())
+/// Where a capture or a text is when another folder took it.
+pub fn is_in(what: &str, path: &Path) -> String {
+    format!("The {what} is in {} instead.", path.parent().unwrap_or(path).display())
 }
 
 /// Where captures go when their own folder can't take them.
@@ -1063,7 +1068,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     let path = match keep(path, &bytes, &other_folders(), st.save && st.save_dialog) {
         Ok((path, None)) => path,
         Ok((path, Some(e))) => {
-            shared.send(Event::NotSaved(NotSaved::new(&e, &s, &is_in(&path), Held::Nothing)));
+            shared.send(Event::NotSaved(NotSaved::new(&e, &s, &is_in("capture", &path), Held::Nothing)));
             path
         }
         Err(e) => {
@@ -1783,5 +1788,24 @@ mod tests {
         // Small pictures stay as they are.
         s.image_format = ImageFormat::Png;
         assert_eq!(encode(&noise(8, 8), &s).unwrap().1, "png");
+    }
+
+    #[test]
+    fn a_text_in_another_folder_is_told() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-text-{:x}", naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("drive is full"), "").unwrap();
+        let (shared, rx) = shared(Settings { screenshots_folder: dir.display().to_string(), service: crate::settings::Service::Custom, ..Default::default() });
+        upload_content_here(&shared, ClipContent::Text("words".into()));
+        let mut told = false;
+        for e in rx.try_iter() {
+            match e {
+                Event::NotSaved(_) => told = true,
+                Event::Added(i) => std::fs::remove_file(i.path).unwrap(),
+                _ => {}
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(told);
     }
 }
