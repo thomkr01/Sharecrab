@@ -41,8 +41,10 @@ impl About {
         // (A screenshot can have its name, and it's beside that one then.)
         let video = Path::new(&self.path);
         let (dir, base) = (video.parent().unwrap_or(Path::new("")), video.file_stem().unwrap_or_default().to_string_lossy());
-        let beside = |n: usize| crate::naming::named(dir, &base, &if n == 0 { String::new() } else { format!(" ({n})") }, "webp");
-        self.exact && !(0..100).map(beside).any(|p| moves(&p))
+        let named = |n: usize, ext: &str| crate::naming::named(dir, &base, &if n == 0 { String::new() } else { format!(" ({n})") }, ext);
+        // (Beside another recording with its number it is the copy of that one.)
+        let others = |n: usize| n > 0 && [crate::movie::RECORDED, "gif"].iter().any(|ext| named(n, ext).exists());
+        self.exact && !(0..100).any(|n| moves(&named(n, "webp")) && !others(n))
     }
 }
 
@@ -855,6 +857,11 @@ fn a_missing_exact_copy_is_known() {
     // (The screenshot can be gone since.)
     std::fs::remove_file(path.with_extension("webp")).unwrap();
     assert!(!about.lacks_copy());
+    // (Beside another recording with that number it is the copy of that one.)
+    let other = path.with_file_name(format!("{base} (1).{}", crate::movie::RECORDED));
+    std::fs::write(&other, b"another recording").unwrap();
+    assert!(about.lacks_copy());
+    std::fs::remove_file(other).unwrap();
     std::fs::remove_file(second).unwrap();
     // The note of a version that didn't write it says nothing about it.
     let mut old = serde_json::to_value(&about).unwrap();
