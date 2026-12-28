@@ -349,7 +349,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account, open: impl FnOnce(&str))
             continue;
         }
         if let Some(c) = get("code") {
-            let _ = w.write_all(page(&format!("Sharecrab is signed in to {}.", svc.short())).as_bytes());
+            let _ = w.write_all(page("Sharecrab has the answer. Its own window says whether you are signed in.").as_bytes());
             break c;
         }
         let why = get("error_description").or(get("error")).unwrap_or_else(|| "no code".into());
