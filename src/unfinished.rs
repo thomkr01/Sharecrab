@@ -27,7 +27,8 @@ pub struct About {
     /// How often a start has tried to finish it.
     #[serde(default)]
     pub tried: u32,
-    /// The temporary file with the pictures of a video's exact copy, which nobody can use after it broke off.
+    /// The temporary file with the pictures of an exact copy, which nobody can use after it broke off. (Not of one that
+    /// is as large as its GIF: that has the same pictures.)
     #[serde(default)]
     pub copys: Option<String>,
     /// How many starts had no room for it.

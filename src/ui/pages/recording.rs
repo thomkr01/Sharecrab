@@ -190,9 +190,11 @@ pub(super) fn sound_cards(s: &Settings, here: &Here, cx: &mut Context<App>) -> D
 
 pub(super) fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let fps = num("gif-fps", s.gif_fps as f64, 1.0..=crate::pace::MOST_RATE.into(), App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").boxed();
+    let widths = wrap().children([(1280, "1280"), (960, "960"), (0, "Original")].map(|(width, label)| pick(cx, label, s.gif_width == width, move |s| s.gif_width = width)));
     let reset = App::put(cx, |s, ()| s.reset_recording());
     div()
         .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))
+        .child(card("\u{E740}", "Width", "GIFs are at most this wide. A smaller area keeps its size.", widths))
         .child(toggle(cx, "gif-dither", "\u{E71E}", "Dithering", "Mixes the colours between a GIF's 256 with a fine pattern.", !s.plain_gifs(), |s, v| s.gif_dither = if v { Settings::default().gif_dither } else { "none".into() }))
         .child(card("\u{E72C}", "Reset recording options", "The kind of video, frame rates, quality and GIF settings back to how they started.", btn("Reset").click(move |w, cx| reset((), w, cx))))
 }

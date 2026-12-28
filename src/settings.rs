@@ -394,6 +394,8 @@ pub struct Settings {
     pub gif_fps: u32,
     /// How colours between a GIF's 256 are mixed: "none", or any other word for mixed.
     pub gif_dither: String,
+    /// GIFs are recorded no wider than this; 0: as wide as the area.
+    pub gif_width: u32,
     /// The kind of video: `H264` or `H265`.
     #[serde(deserialize_with = "read_codec")]
     pub video_codec: String,
@@ -674,6 +676,7 @@ impl Default for Settings {
             record_fps: 30,
             gif_fps: 15,
             gif_dither: "sierra2_4a".into(),
+            gif_width: 1280,
             video_codec: H264.into(),
             record_cursor: true,
             // Used when automatic is off.
@@ -985,7 +988,7 @@ impl Settings {
     }
 
     pub fn gif_style(&self) -> crate::gifrec::Style {
-        crate::gifrec::Style { dither: !self.plain_gifs() }
+        crate::gifrec::Style { dither: !self.plain_gifs(), width: self.gif_width }
     }
 
     /// GIFs get only their own 255 colours, without a pattern that mixes them.

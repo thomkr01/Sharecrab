@@ -21,7 +21,8 @@ On Windows, use `Sharecrab.exe --capture region`, for example in a script or on 
 ## Recording
 
 Set the pictures per second to 24, 30 or 60 in **Settings › Screen recording › Frame rate**. GIFs have a frame rate of
-their own on the same page. There you also turn on the sound, the microphone, the webcam and the ring around the mouse
+their own on the same page. GIFs are at most 1280 pixels wide. Select 960 or **Original** in **Width** to change this.
+There you also turn on the sound, the microphone, the webcam and the ring around the mouse
 pointer.
 
 When you stop a recording, a notification shows **Click to open when ready**. Click it, and the recording opens when the

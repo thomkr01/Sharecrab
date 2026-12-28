@@ -95,6 +95,8 @@ pub struct Extras {
     pub h265: bool,
     /// The temporary file with the pictures of a GIF or an exact copy.
     pub kept: gifrec::Kept,
+    /// That of a GIF's exact copy when the GIF is smaller than what is recorded.
+    pub copys: gifrec::Kept,
 }
 
 /// Whether a recording like this can be H.265: tried with real pictures on the graphics card it will
@@ -170,6 +172,7 @@ impl Default for Extras {
             window: None,
             h265: false,
             kept: gifrec::Kept::new(),
+            copys: gifrec::Kept::new(),
         }
     }
 }
@@ -353,13 +356,13 @@ pub fn start_with(
     let round = 0.0;
     #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, stop3, discard2, style, exact_out, exact2, setup, kept) = (clock.clone(), stop.clone(), discard.clone(), extras.gif, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
+    let (clock2, stop3, discard2, style, exact_out, exact2, setup, kept, copys) = (clock.clone(), stop.clone(), discard.clone(), extras.gif, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone(), extras.copys.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             crate::faults::part_of(crate::faults::Code::Record);
             if gif {
-                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, style, round, discard2, exact_out, exact2, kept)
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, style, round, discard2, exact_out, exact2, kept, copys)
             } else {
                 encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, stop3, || exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2, kept)))
             }
@@ -2017,10 +2020,20 @@ fn encode_gif(
     exact: Option<PathBuf>,
     slot: ExactSlot,
     kept: gifrec::Kept,
+    copys: gifrec::Kept,
 ) -> Result<Written, String> {
     // (Only a whole one comes to its place.)
     let made = kept.gif.clone().unwrap_or_else(|| crate::savefile::half_name(out));
-    let mut rec = match GifRecorder::for_recording(w, h, kept, round, Some((made.clone(), style))) {
+    let size = style.size(w, h);
+    let smaller = size != (w, h);
+    let begin = || {
+        let round = round * size.0 as f32 / w as f32;
+        let rec = GifRecorder::for_recording(size.0, size.1, kept, round, Some((made.clone(), style)))?;
+        // (The exact copy has the pictures as they were.)
+        let whole = exact.as_ref().filter(|_| smaller).map(|_| gifrec::exact_fits(w as usize, h as usize).and_then(|()| GifRecorder::for_exact_in(w, h, copys)));
+        Ok::<_, String>((rec, whole, exact::CopyRoom::default()))
+    };
+    let (mut rec, mut whole, mut room) = match begin() {
         Ok(r) => r,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
@@ -2028,15 +2041,24 @@ fn encode_gif(
         }
     };
     let _ = ready.send(Ok("built-in GIF encoder".into()));
+    let mut shrink = crate::shrink::Shrink::new(true);
     let (mut end, mut cut) = (0, None);
     for f in frames {
         end = f.time;
         if f.px.is_empty() {
             break;
         }
-        if let Err(e) = rec.push(&f.px, f.time) {
+        let small = smaller.then(|| shrink.make(&f.px, (w, h), size).ok_or("a picture can't be made smaller")).transpose();
+        let pushed = small.map_err(String::from).and_then(|small| rec.push(small.as_deref().unwrap_or(&f.px), f.time));
+        if let Err(e) = pushed {
             cut = Some(e);
             break;
+        }
+        if let Some(Ok(copy)) = &mut whole {
+            // (Without room for it only the copy ends.)
+            if let Err(why) = room.is_there(copy).and_then(|()| copy.push(&f.px, f.time)) {
+                whole = Some(Err(why));
+            }
         }
         let _ = free.send(f.px);
     }
@@ -2047,13 +2069,18 @@ fn encode_gif(
     rec.for_later = true;
     let placed = rec.finish(&made, end, style).map_err(|e| cut.clone().unwrap_or(e)).and_then(|n| crate::savefile::put_new(&made, out).map(|()| n));
     rec.for_later = placed.is_err() && rec.stored() > 0;
+    if let Some(Ok(copy)) = &mut whole {
+        // (The next start sees by its file that this copy is missing.)
+        copy.for_later = rec.for_later;
+    }
     let n = placed?;
     rec.done();
     let cut = rec.cut.take().or(cut);
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
             crate::faults::part_of(crate::faults::Code::RecordCopy);
-            put_exact(&mut rec, &to, end, &discard).map(|to| (to, 0))
+            let mut whole = whole.transpose()?;
+            put_exact(whole.as_mut().unwrap_or(&mut rec), &to, end, &discard).map(|to| (to, 0))
         }).ok();
     }
     Ok((n, cut, None))
@@ -2150,9 +2177,36 @@ mod sound_tests {
             (0..pictures).for_each(|i| tx.send(Frame { px: vec![90; 20 * 10 * 4], time: i }).unwrap());
             tx.send(Frame { px: Vec::new(), time: 1_000_000 }).unwrap();
             let (free, ready) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-            let r = encode_gif(&dir.join(to), 20, 10, frames, free.0, ready.0, Default::default(), 0.0, Arc::default(), None, Default::default(), kept);
+            let r = encode_gif(&dir.join(to), 20, 10, frames, free.0, ready.0, Default::default(), 0.0, Arc::default(), None, Default::default(), kept, gifrec::Kept::new());
             assert_eq!((r.is_ok(), path.exists()), (to == "free.gif", stays), "{to}");
             let _ = std::fs::remove_file(path);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A GIF is no wider than was chosen, and never larger than the area. Its exact copy is as large as the area.
+    #[test]
+    fn a_gif_is_shrunk_and_its_copy_is_not() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("sharecrab-width-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (gif, copy) = (dir.join("film.gif"), dir.join("film.webp"));
+        for (width, size) in [(40, (40, 30)), (0, (80, 60)), (1280, (80, 60))] {
+            let (tx, frames) = std::sync::mpsc::channel();
+            (0..3).for_each(|i| tx.send(Frame { px: vec![90 + i as u8 * 40; 80 * 60 * 4], time: i * 1_000_000 }).unwrap());
+            tx.send(Frame { px: Vec::new(), time: 3_000_000 }).unwrap();
+            let (free, ready, slot) = (std::sync::mpsc::channel(), std::sync::mpsc::channel(), ExactSlot::default());
+            let style = gifrec::Style { width, ..Default::default() };
+            let kept = [gifrec::Kept::new(), gifrec::Kept::new()];
+            let files = kept.clone().map(|kept| kept.path);
+            let [kept, copys] = kept;
+            let made = encode_gif(&gif, 80, 60, frames, free.0, ready.0, style, 0.0, Arc::default(), Some(copy.clone()), slot.clone(), kept, copys);
+            assert_eq!(made.unwrap().0, 3);
+            let copied = slot.lock().unwrap().take().unwrap();
+            copied.join().unwrap().unwrap();
+            assert_eq!([&gif, &copy].map(|file| image::image_dimensions(file).unwrap()), [size, (80, 60)]);
+            [&gif, &copy].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
+            assert!(files.iter().all(|file| !file.exists()) && std::fs::read_dir(&dir).unwrap().count() == 0, "a file is left");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

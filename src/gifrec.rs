@@ -759,7 +759,7 @@ fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32
 pub(crate) mod tests {
     use super::*;
 
-    pub const MIXED: Style = Style { dither: true };
+    pub const MIXED: Style = Style { dither: true, width: 0 };
 
     fn record(frames: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
         let out = std::env::temp_dir().join(format!("sharecrab-gt-{}.gif", crate::naming::random_u64()));

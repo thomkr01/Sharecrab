@@ -18,6 +18,19 @@ use std::sync::Arc;
 pub struct Style {
     /// Mix colours with a fixed pattern where there are more than 255.
     pub dither: bool,
+    /// Larger pictures are shrunk to this width before they are kept. 0: none are.
+    pub width: u32,
+}
+
+impl Style {
+    /// How large the GIF of such pictures is. None becomes larger.
+    pub fn size(&self, w: u32, h: u32) -> (u32, u32) {
+        if self.width == 0 || self.width >= w {
+            return (w, h);
+        }
+        let high = (u64::from(h) * u64::from(self.width) + u64::from(w) / 2) / u64::from(w);
+        (self.width, (high as u32).max(1))
+    }
 }
 
 /// The most time that a GIF can give one picture, in hundredths of a second.

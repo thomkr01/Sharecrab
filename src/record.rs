@@ -27,6 +27,8 @@ pub struct Recording {
     sounds: Vec<PathBuf>,
     gif: bool,
     size: (u32, u32),
+    /// The size of what is recorded, which the exact copy keeps.
+    whole: (u32, u32),
     /// Its exact copy, when one is made.
     exact: Option<PathBuf>,
     /// Stops by itself after this many seconds (0 = not).
@@ -151,7 +153,8 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
     let h = (region.h / 2 * 2).max(2);
-    let (style, size) = (s.gif_style(), (w as u32, h as u32));
+    let (style, whole) = (s.gif_style(), (w as u32, h as u32));
+    let size = if gif { style.size(whole.0, whole.1) } else { whole };
     let info = NameInfo { width: size.0, height: size.1, ..info };
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
     let ext = if gif { "gif" } else { crate::movie::RECORDED };
@@ -191,7 +194,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // video is gone can have left its sounds.)
     let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let (exact, sounds) = (copied.then(|| copy_of(&target)), sounds_of(&target));
-    let mut kept = Kept::new();
+    let (mut kept, copys) = (Kept::new(), Kept::new());
     let half = gif.then(|| crate::savefile::half_name(&target));
     kept.gif = half.clone();
     let begun = if gif { kept.path.clone() } else { target.clone() };
@@ -202,7 +205,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         window: window_name.clone(),
         exact: copied,
         gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: style.dither, half: half.map(|half| half.to_string_lossy().into_owned()) }),
-        copys: (copied && !gif).then(|| kept.path.to_string_lossy().into_owned()),
+        copys: (copied && (!gif || size != whole)).then(|| if gif { &copys } else { &kept }.path.to_string_lossy().into_owned()),
         ..Default::default()
     });
     let start = |h265: bool| {
@@ -217,6 +220,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             window,
             h265,
             kept: kept.clone(),
+            copys: copys.clone(),
         };
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
@@ -252,6 +256,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         sounds,
         gif,
         size,
+        whole,
         limit: s.record_length_secs as u64,
         #[cfg(windows)]
         game,
@@ -442,7 +447,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                     if missed > 0 {
                         shared.send(Event::Failed(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::plaintext::s_of(missed as usize))));
                     }
-                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", rec.size, rec.window.clone());
+                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", rec.whole, rec.window.clone());
                     let file = (path, Some(item.id));
                     shared.send(Event::Captured(item, None));
                     Some(file)
@@ -575,6 +580,7 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
         sounds: Vec::new(),
         gif: true,
         size: (64, 64),
+        whole: (64, 64),
         exact: None,
         limit: 0,
         full: Default::default(),
@@ -602,6 +608,7 @@ fn broken(target: &Path, sounds: Vec<PathBuf>, note: Option<unfinished::Note>) -
         sounds,
         gif: false,
         size: (64, 64),
+        whole: (64, 64),
         exact: None,
         limit: 0,
         full: Default::default(),
