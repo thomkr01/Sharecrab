@@ -558,6 +558,21 @@ fn a_said_line_waits_once_for_the_next_start() {
     });
 }
 
+#[test]
+fn an_answered_update_question_stays_away() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::an_answered_update_question_stays_away").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        crate::actions::set_busy(&app.shared, true);
+        app.show_update_window(cx);
+        app.update_hidden = true;
+        crate::actions::set_busy(&app.shared, false);
+        app.handle_events(cx);
+        assert!(app.update_hidden && !app.update_later);
+    });
+}
+
 /// Each part of Settings is a place of its own.
 #[test]
 fn back_returns_to_the_part_of_settings() {

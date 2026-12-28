@@ -77,7 +77,11 @@ impl App {
     /// The second half, looked at again after each capture and every minute.
     pub(super) fn come_up_now(&mut self, cx: &mut Context<Self>) {
         if self.update_later && !crate::native::busy() {
-            self.show_update_window(cx);
+            self.update_later = false;
+            // (The open window has asked meanwhile: not once more when it was answered, or is offered no longer.)
+            if !self.update_hidden && self.offered().is_some() {
+                self.show_update_window(cx);
+            }
         }
         // (Not into a capture either, which tells when it is over.)
         if self.front_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
