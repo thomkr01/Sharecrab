@@ -316,6 +316,12 @@ pub fn after_the_end(from: &Path, to: &Path) -> String {
     with_ffmpeg(from, to, &o, &Default::default()).unwrap_err()
 }
 
+/// A line of ffmpeg that tells of a file that couldn't be read, and not of the one that it makes.
+fn reading_broke(line: &str) -> bool {
+    let of_the_new = line.starts_with("[out#") || ["Error writing", "Error closing", "write_frame", "mux"].iter().any(|w| line.contains(w));
+    line.contains("Input/output error") && !of_the_new || line.contains("Error during demuxing") && !line.contains("Invalid data")
+}
+
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
     let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
@@ -351,9 +357,8 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         }
         cmd.arg(to);
         let (made, said) = run(hidden(&mut cmd), (all * part * S) as i64, look)?;
-        // (It takes a drive that went away as the end of the video, and says so only here.)
-        let broke = |l: &&str| l.contains("Input/output error") || l.contains("Error during demuxing") && !l.contains("Invalid data");
-        if let Some(line) = said.lines().find(broke) {
+        // (It takes a drive that went away as the end of the video, and says so only here. Not one that it writes to.)
+        if let Some(line) = said.lines().find(|l| reading_broke(l)) {
             return Err(format!("Couldn't read the file: {line}"));
         }
         if made && to.is_file() {
@@ -451,6 +456,14 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_about_the_new_file_is_no_reading() {
+        assert!(!reading_broke("[out#0/mp4 @ 0x1] Error closing file: Input/output error"));
+        assert!(!reading_broke("Error writing trailer: Input/output error"));
+        assert!(reading_broke("[in#0/matroska @ 0x1] Error during demuxing: Input/output error"));
+        assert!(reading_broke("/media/a.mkv: Input/output error"));
+    }
 
     /// (A script stands in for ffmpeg, which takes a drive that goes away as the end of the video.)
     #[test]
