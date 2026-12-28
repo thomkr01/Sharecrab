@@ -1337,7 +1337,6 @@ mod tests {
         [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 
-    #[cfg(target_os = "linux")]
     #[cfg(unix)]
     #[test]
     fn a_file_that_stays_has_no_copy() {
@@ -1356,6 +1355,7 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn half_a_copy_is_not_kept() {
         let to = std::env::temp_dir().join(format!("sharecrab-half-{}.png", crate::naming::random_u64()));
@@ -1365,7 +1365,6 @@ mod tests {
         std::fs::remove_file(to).unwrap();
     }
 
-    /// A damaged settings file is said, a missing one isn't.
     #[test]
     fn deleted_pictures_stay_deleted() {
         let d = std::env::temp_dir().join(format!("sharecrab-bin-{:x}", crate::naming::random_u64()));
@@ -1378,6 +1377,7 @@ mod tests {
         assert_eq!(found.len(), 1);
     }
 
+    /// A damaged settings file is said, a missing one isn't.
     #[test]
     fn a_damaged_file_in_the_folder() {
         let d = std::env::temp_dir().join(format!("sharecrab-imp-{}", crate::naming::random_u64()));
