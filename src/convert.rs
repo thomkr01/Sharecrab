@@ -52,8 +52,13 @@ pub fn found_ffmpeg(setting: &str, then: impl FnOnce() + Send + 'static) -> Opti
     type Found = (String, Option<PathBuf>, std::time::Instant);
     static FOUND: crate::locks::Mutex<Option<Found>> = crate::locks::Mutex::new(None);
     static LOOKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // (Asked for another setting while it looked.)
+    static WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let found = FOUND.lock().ok()?.clone().filter(|f| f.0 == setting);
-    if found.as_ref().is_none_or(|f| f.2.elapsed().as_secs() >= 3) && !LOOKS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    let looks = found.as_ref().is_none_or(|f| f.2.elapsed().as_secs() >= 3) && LOOKS.swap(true, std::sync::atomic::Ordering::SeqCst);
+    if looks && found.is_none() {
+        WAITED.store(true, std::sync::atomic::Ordering::SeqCst);
+    } else if !looks && found.as_ref().is_none_or(|f| f.2.elapsed().as_secs() >= 3) {
         let (setting, before) = (setting.to_string(), found.as_ref().map(|f| f.1.clone()));
         crate::faults::spawn(crate::faults::Code::Convert, move || {
             let now = find_ffmpeg(&setting);
@@ -62,7 +67,7 @@ pub fn found_ffmpeg(setting: &str, then: impl FnOnce() + Send + 'static) -> Opti
                 *found = Some((setting, now, std::time::Instant::now()));
             }
             LOOKS.store(false, std::sync::atomic::Ordering::SeqCst);
-            if is_new {
+            if WAITED.swap(false, std::sync::atomic::Ordering::SeqCst) || is_new {
                 then();
             }
         });
