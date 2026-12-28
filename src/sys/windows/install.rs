@@ -169,7 +169,7 @@ fn close_running(exe: &Path) -> Result<(), String> {
     viewer()?;
     // (On its way out it hides its window. One that shows then asks what to do with a capture, which would be lost.)
     let asks = || crate::updates::held(crate::updates::FINISHING) && open_window(exe).is_some();
-    let answer_first = || Err("Sharecrab asks you something in its window. Answer that first, then try again.".to_string());
+    let answer_first = || Err("Sharecrab asks you something in its window, or still imports files. Finish that first, then try again.".to_string());
     // (Its question can be open already. Versions before this one end without waiting for the answer.)
     if asks() || crate::native::waits(&running) == Some(true) {
         return answer_first();
