@@ -347,7 +347,7 @@ impl App {
             Ok("after-upload") => {
                 let it = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
                 if let Some(item) = it {
-                    app.after_upload.push_back(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
+                    app.after_upload.push_back(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into(), by_itself: false });
                 }
             }
             Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make().into(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())), held: None } }),

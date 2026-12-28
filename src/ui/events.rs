@@ -1,5 +1,6 @@
 //! What the rest of Sharecrab tells the window.
 
+use super::waiting::wait_behind;
 use super::*;
 use crate::action::Place;
 
@@ -136,16 +137,16 @@ impl App {
                         self.end(cx);
                     }
                 }
-                Event::Analysis(r) => match r {
-                    Ok(text) => self.show_text("What the picture shows", text, false, cx),
+                Event::Analysis(r, by_itself) => match r {
+                    Ok(text) => self.show_text("What the picture shows", text, false, by_itself, cx),
                     Err(e) => faults::report(Code::Analyse, e),
                 },
-                Event::OcrText(r) => {
+                Event::OcrText(r, by_itself) => {
                     match r {
                         Ok((text, _)) if text.trim().is_empty() => self.fail("No text was found in that area.".into()),
                         Ok((text, copied)) => {
                             let copied = copied || self.in_a_game() && tasks::copy_text(&text);
-                            self.show_text("Text from your screenshot", text, copied, cx);
+                            self.show_text("Text from your screenshot", text, copied, by_itself, cx);
                         }
                         Err(e) => faults::report(Code::ReadText, e),
                     }
@@ -171,21 +172,21 @@ impl App {
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
                 }
                 Event::Pin(img) => self.add_pin(*img, cx),
-                Event::ShowQr(text) => {
+                Event::ShowQr(text, by_itself) => {
                     if self.qr.is_some() {
-                        self.qr_next.push_back(text);
+                        wait_behind(&mut self.qr_next, false, (text, by_itself), |next| next.1);
                     } else {
                         self.show_qr(QrView::new(text, false), cx);
                     }
                     self.come_up(cx);
                 }
-                Event::QrFound(codes) => {
+                Event::QrFound(codes, by_itself) => {
                     if codes.is_empty() {
                         self.fail("No QR code was found in that area.".into());
                     } else {
                         let text = codes.join("\n");
                         let copied = tasks::copy_text(&text);
-                        self.show_text("QR code", text, copied, cx);
+                        self.show_text("QR code", text, copied, by_itself, cx);
                     }
                 }
                 Event::ColorPicked(hex, copied) => {
@@ -304,14 +305,19 @@ impl App {
                         self.show_update_window(cx);
                     }
                 }
-                Event::AfterUpload(b) => {
+                Event::AfterUpload(b, by_itself) => {
                     let (item, url) = *b;
-                    self.after_upload.push_back(AfterUploadView { item, url });
+                    wait_behind(&mut self.after_upload, true, AfterUploadView { item, url, by_itself }, |v| v.by_itself);
                     self.come_up(cx);
                 }
                 Event::BeforeUpload(b) => {
                     let (item, delete) = *b;
-                    self.before_view.push_back(BeforeView { items: vec![item], delete });
+                    let by_itself = item.source == tasks::AUTO;
+                    // (The open question stays as it is: somebody can be about to answer it.)
+                    match self.before_view.iter_mut().skip(1).find(|v| by_itself && v.by_itself && v.delete == delete) {
+                        Some(waits) => waits.items.push(item),
+                        None => self.before_view.push_back(BeforeView { items: vec![item], delete, by_itself }),
+                    }
                     self.come_up(cx);
                 }
                 Event::ClipboardPreview(show, content) => match content {
@@ -427,7 +433,7 @@ impl App {
     }
 
     /// A file from outside, now in the history.
-    fn outside_file(&mut self, p: &Path) -> Item {
+    pub(super) fn outside_file(&mut self, p: &Path) -> Item {
         let item = Item {
             id: history::new_id(),
             kind: Kind::of(p),

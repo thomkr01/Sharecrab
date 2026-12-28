@@ -411,7 +411,7 @@ fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Se
                 if take == Take::Pin {
                     shared.send(Event::Pin(Box::new(picture)));
                 } else {
-                    tasks::start_analysis(shared.clone(), picture);
+                    tasks::start_analysis(shared.clone(), picture, false);
                 }
             }
         }
@@ -456,13 +456,13 @@ fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Se
         Take::Qr => {
             if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
                 let shared = shared.clone();
-                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&picture))));
+                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&picture), false)));
             }
         }
         Take::Text => {
             // Pick an area of the frozen screen, then read its text (nothing is saved).
             if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
-                tasks::start_ocr(shared.clone(), picture);
+                tasks::start_ocr(shared.clone(), picture, false);
             }
         }
         Take::Scrolling => native::capture_scrolling(shared, front),
@@ -514,18 +514,18 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
             shared.send(Event::Status("Fullscreen game: took the whole game screen without leaving the game.".into()));
         }
         Take::Analysis => match game_screen() {
-            Some(img) => tasks::start_analysis(shared.clone(), img),
+            Some(img) => tasks::start_analysis(shared.clone(), img, false),
             None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::Qr => match game_screen() {
             Some(img) => {
                 let shared = shared.clone();
-                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
+                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img), false)));
             }
             None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::Text => match game_screen() {
-            Some(img) => tasks::start_ocr(shared.clone(), img),
+            Some(img) => tasks::start_ocr(shared.clone(), img, false),
             None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::FixedRegion if settings.custom_region.is_some() => {

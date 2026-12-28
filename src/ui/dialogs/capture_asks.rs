@@ -197,7 +197,8 @@ impl App {
                 app.keep_file();
             } else if let Some(mut v) = app.before_view.pop_front() {
                 match v.items.len() {
-                    1 => tasks::start_upload_with(app.shared.clone(), v.items.remove(0), v.delete),
+                    1 => tasks::start_upload_with(app.shared.clone(), v.items.remove(0), v.delete, false),
+                    _ if v.delete => v.items.into_iter().for_each(|item| tasks::start_upload_with(app.shared.clone(), item, true, true)),
                     _ => tasks::start_uploads(app.shared.clone(), v.items),
                 }
             }

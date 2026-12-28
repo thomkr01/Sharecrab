@@ -5,7 +5,7 @@ use crate::outgoing::{self, Outgoing, Turn};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn start_upload(shared: Arc<Shared>, item: Item) {
-    start_upload_with(shared, item, false);
+    start_upload_with(shared, item, false, false);
 }
 
 /// One upload, once it's its turn. None: it broke off, and that was told, or it was stopped while it waited.
@@ -53,7 +53,7 @@ fn say_other_place(shared: &Shared, note: String) {
 }
 
 /// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
-pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
+pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool, by_itself: super::ByItself) {
     let used = InUse::start(Path::new(&item.path));
     let way = Way::new();
     let turn = Turn::queue(&way);
@@ -65,7 +65,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
             Some(Ok(crate::upload::Sent { link, key, note })) => {
                 let url = shortened(&s, link);
                 if s.show_qr {
-                    shared.send(Event::ShowQr(url.clone()));
+                    shared.send(Event::ShowQr(url.clone(), by_itself));
                 }
                 let copied = s.copy_url.then(|| copy_text(&url));
                 if s.open_url {
@@ -75,7 +75,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                     faults::attempt(Code::Share, || share_link(&s, &url));
                 }
                 if s.after_upload_window {
-                    shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
+                    shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone())), by_itself));
                 }
                 shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key, copied, quiet: false });
                 if let Some(note) = note {

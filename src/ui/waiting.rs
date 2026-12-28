@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// One more box, for when those before it are closed. One of auto capture takes the place of the last one that waits:
+/// else hours of it would fill the window. `opened`: the first one is open, and stays.
+pub(super) fn wait_behind<T>(boxes: &mut std::collections::VecDeque<T>, opened: bool, new: T, by_itself: impl Fn(&T) -> tasks::ByItself) {
+    if by_itself(&new) {
+        let mut first = opened;
+        boxes.retain(|b| std::mem::take(&mut first) || !by_itself(b));
+    }
+    boxes.push_back(new);
+}
+
 impl App {
     /// A capture is only in this window, because no folder takes it.
     pub(super) fn holds(&self) -> bool {
@@ -82,13 +92,13 @@ impl App {
 
     /// A text that was found or read. (In front of a game the window would throw it out of fullscreen: a message says
     /// it, and the text waits in the window.)
-    pub(super) fn show_text(&mut self, title: &'static str, text: String, copied: bool, cx: &Cx) {
+    pub(super) fn show_text(&mut self, title: &'static str, text: String, copied: bool, by_itself: tasks::ByItself, cx: &Cx) {
         let in_a_game = self.in_a_game();
         if in_a_game {
             crate::native::message(if copied { "Text copied" } else { title }, &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()));
         }
         // (Behind one that is still open: words can be typed in it.)
-        self.ocr.push_back(OcrView { title, text, copied, link: 0 });
+        wait_behind(&mut self.ocr, true, OcrView { title, text, copied, link: 0, by_itself }, |v| v.by_itself);
         if !in_a_game {
             self.bring_to_front(cx);
         }

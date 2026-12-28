@@ -256,7 +256,7 @@ pub struct App {
     pins: Vec<AnyWindowHandle>,
     qr: Option<QrView>,
     /// Links whose code is shown after that.
-    qr_next: VecDeque<String>,
+    qr_next: VecDeque<(String, tasks::ByItself)>,
     text_upload: Option<String>,
     /// The "Upload from a link" box, while open.
     link_upload: Option<String>,

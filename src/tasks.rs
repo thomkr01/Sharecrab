@@ -48,9 +48,9 @@ pub enum Event {
     FileGone,
     HotkeyProblems(Vec<String>),
     /// Text read from a picture (or why it couldn't be read), and whether it was copied.
-    OcrText(Result<(String, bool), String>),
+    OcrText(Result<(String, bool), String>, ByItself),
     /// What the AI service said about a picture.
-    Analysis(Result<String, String>),
+    Analysis(Result<String, String>, ByItself),
     /// A ShareX setup was brought over.
     ShareXImported(Box<crate::sharex_import::Outcome>),
     /// A capture to finish in the editor first (after-capture step "Open in editor").
@@ -84,13 +84,13 @@ pub enum Event {
     /// An upload began or waits for its turn: what it is, and how far.
     Uploading(String, Arc<Way>),
     /// The after-upload window: the file and its link.
-    AfterUpload(Box<(Item, String)>),
+    AfterUpload(Box<(Item, String)>, ByItself),
     /// Ask before uploading this file (and whether to delete it after).
     BeforeUpload(Box<(Item, bool)>),
     /// Show a link (or any text) as a QR code.
-    ShowQr(String),
+    ShowQr(String, ByItself),
     /// QR codes read from the screen.
-    QrFound(Vec<String>),
+    QrFound(Vec<String>, ByItself),
     /// A colour picked from the screen (#RRGGBB), and whether it was copied.
     ColorPicked(String, bool),
     /// A capture or recording that its folder couldn't take.
@@ -108,17 +108,20 @@ pub enum Event {
     ClosePins,
 }
 
-/// Read text from a picture on a background thread and report it to the window.
+/// It comes from auto capture, which goes on while nobody looks: of its results only the newest one waits.
+pub type ByItself = bool;
+
 /// Ask the AI service about a picture; the answer comes as an event.
-pub fn start_analysis(shared: Arc<Shared>, img: RgbaImage) {
+pub fn start_analysis(shared: Arc<Shared>, img: RgbaImage, by_itself: ByItself) {
     faults::spawn(Code::Analyse, move || {
         shared.send(Event::Status("Asking about the picture\u{2026}".into()));
         let s = shared.settings();
-        shared.send(Event::Analysis(crate::analyze::ask(&s, &img)));
+        shared.send(Event::Analysis(crate::analyze::ask(&s, &img), by_itself));
     });
 }
 
-pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
+/// Read text from a picture on a background thread and report it to the window.
+pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage, by_itself: ByItself) {
     faults::spawn(Code::ReadText, move || {
         let s = shared.settings();
         shared.send(Event::Status("Reading the text…".into()));
@@ -128,7 +131,7 @@ pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
                 let copied = s.ocr_auto_copy && !text.trim().is_empty() && copy_text(&text);
                 (text, copied)
             });
-            shared.send(Event::OcrText(result));
+            shared.send(Event::OcrText(result, by_itself));
         });
     });
 }
@@ -1004,17 +1007,17 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     let img = image_steps(img, &st, &s);
     let info = NameInfo { width: img.width(), height: img.height(), ..info };
     if st.analyze {
-        start_analysis(shared.clone(), img.clone());
+        start_analysis(shared.clone(), img.clone(), source == AUTO);
     }
     let codes = if st.qr { faults::run(Code::ReadText, || crate::extras::qr_read(&img)).unwrap_or_default() } else { Vec::new() };
     // (The window copies what they say, so the picture is copied before.)
     let tell_codes = || {
         if !codes.is_empty() {
-            shared.send(Event::QrFound(codes.clone()));
+            shared.send(Event::QrFound(codes.clone(), source == AUTO));
         }
     };
     if st.ocr {
-        start_ocr(shared.clone(), img.clone());
+        start_ocr(shared.clone(), img.clone(), source == AUTO);
     }
     let needs_file = st.save || st.upload || st.print || st.actions || st.copy_file || st.copy_file_path || st.copy_folder_path || st.show_in_folder;
     if !needs_file {
@@ -1190,7 +1193,8 @@ pub fn upload_step(shared: &Arc<Shared>, st: &Steps, item: Item) {
     if st.before_upload {
         shared.send(Event::BeforeUpload(Box::new((item, st.delete_after))));
     } else {
-        start_upload_with(shared.clone(), item, st.delete_after);
+        let by_itself = item.source == AUTO;
+        start_upload_with(shared.clone(), item, st.delete_after, by_itself);
     }
 }
 

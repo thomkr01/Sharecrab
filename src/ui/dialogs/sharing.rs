@@ -67,7 +67,7 @@ impl App {
             if let Some(pic) = app.qr.take().and_then(|q| q.pic) {
                 pic.free(cx);
             }
-            if let Some(next) = app.qr_next.pop_front() {
+            if let Some((next, _)) = app.qr_next.pop_front() {
                 app.show_qr(QrView::new(next, false), cx);
             }
         });
@@ -126,7 +126,7 @@ impl App {
     pub(in crate::ui) fn ocr_file(&mut self, p: &Path, cx: &mut Context<Self>) {
         let p = p.to_path_buf();
         in_background(cx, move || Some(crate::imgtools::open(&p)), |app, img, _| match img {
-            Ok(img) => tasks::start_ocr(app.shared.clone(), img),
+            Ok(img) => tasks::start_ocr(app.shared.clone(), img, false),
             Err(e) => app.toast(format!("Couldn't open the picture: {e}"), true),
         });
     }

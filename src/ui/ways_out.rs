@@ -255,8 +255,33 @@ fn a_later_text_waits_behind_the_first() {
         return;
     }
     in_a_window(|app, cx| {
-        app.show_text("Text from your screenshot", "one".into(), false, cx);
-        app.show_text("What the picture shows", "two".into(), false, cx);
+        app.show_text("Text from your screenshot", "one".into(), false, false, cx);
+        app.show_text("What the picture shows", "two".into(), false, false, cx);
         assert_eq!(app.ocr.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    });
+}
+
+/// Auto capture goes on for hours: only the newest of its results waits behind the open one.
+#[test]
+fn a_series_fills_no_window() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_series_fills_no_window").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        for n in 0..4 {
+            let mut item = app.outside_file(std::path::Path::new(&format!("/nowhere/{n}.png")));
+            item.source = tasks::AUTO.into();
+            app.shared.send(Event::BeforeUpload(Box::new((item.clone(), false))));
+            app.shared.send(Event::AfterUpload(Box::new((item, format!("https://a/{n}"))), true));
+            app.shared.send(Event::ShowQr(format!("{n}"), true));
+            app.shared.send(Event::OcrText(Ok((format!("{n}"), false)), true));
+        }
+        app.shared.send(Event::OcrText(Ok(("asked for".into(), false)), false));
+        app.shared.send(Event::OcrText(Ok(("newest".into(), false)), true));
+        app.handle_events(cx);
+        assert_eq!(app.after_upload.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://a/0", "https://a/3"]);
+        assert_eq!(app.before_view.iter().map(|v| v.items.len()).collect::<Vec<_>>(), [1, 3], "all others in one question");
+        assert_eq!(app.qr_next, [("3".to_string(), true)]);
+        assert_eq!(app.ocr.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["0", "asked for", "newest"]);
     });
 }

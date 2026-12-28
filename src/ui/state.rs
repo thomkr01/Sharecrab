@@ -97,6 +97,7 @@ pub(super) enum Gone {
 pub(super) struct AfterUploadView {
     pub(super) item: Item,
     pub(super) url: String,
+    pub(super) by_itself: tasks::ByItself,
 }
 
 /// Old pictures on their way to the new screenshots folder.
@@ -171,6 +172,8 @@ impl movefiles::Held for Holding<'_> {
 pub(super) struct BeforeView {
     pub(super) items: Vec<Item>,
     pub(super) delete: bool,
+    /// Pictures of auto capture: later ones are put to the same question.
+    pub(super) by_itself: tasks::ByItself,
 }
 
 /// The clipboard upload's preview.
@@ -207,6 +210,7 @@ pub(super) struct OcrView {
     pub(super) text: String,
     pub(super) copied: bool,
     pub(super) link: usize,
+    pub(super) by_itself: tasks::ByItself,
 }
 
 #[test]

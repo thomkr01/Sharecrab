@@ -239,7 +239,7 @@ impl App {
         match files.as_slice() {
             [] => {}
             [one] => tasks::start_upload(self.shared.clone(), one.clone()),
-            _ => self.before_view.push_back(BeforeView { items: files, delete: false }),
+            _ => self.before_view.push_back(BeforeView { items: files, delete: false, by_itself: false }),
         }
     }
 
