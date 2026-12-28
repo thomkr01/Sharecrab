@@ -1058,6 +1058,9 @@ impl Duplicator {
         let opened = if crate::os::card::turned(output) { None } else { unsafe { open_screen(output, &self.device) } };
         if let Some((_, r)) = now {
             self.moved(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
+        } else if let (Some(was), false) = (self.screen, crate::os::card::is_gone(&self.device)) {
+            // (Windows no longer has it: nothing of the area is shown, whatever screen is at its place now.)
+            self.moved(Rect { w: 0, h: 0, ..was });
         }
         let Some((new, hdr)) = opened else { return false };
         if let Source::Screen(dup, _) = &mut self.from {
@@ -1781,7 +1784,8 @@ fn capture_loop(
             if !back {
                 let new = match extras.window.filter(|_| window) {
                     Some(w) => Duplicator::of_window(w, area, false),
-                    None => Duplicator::open(area, None, false),
+                    // (By its place only when the card is gone: another screen can be there now.)
+                    None => dupe.as_ref().filter(|d| crate::os::card::is_gone(&d.device)).and_then(|_| Duplicator::open(area, None, false)),
                 };
                 (back, dupe) = (new.is_some(), new.map(ready).or(dupe));
             }
