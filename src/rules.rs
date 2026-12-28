@@ -19,7 +19,7 @@ const LONGER: &[(&str, usize)] = &[
     ("icons.rs", 3410),
     ("mf/windows.rs", 2115),
     ("oddvideos.rs", 1100),
-    ("rec_native.rs", 1735),
+    ("rec_native.rs", 1745),
     ("settings.rs", 900),
     ("sharex_import.rs", 1150),
     ("stats.rs", 1100),
@@ -40,7 +40,7 @@ const TYPED_PLACES: usize = 17;
 const TYPED_COLOURS: usize = 63;
 
 /// Fixed waits in tests (`sleep`).
-const WAITS_IN_TESTS: usize = 101;
+const WAITS_IN_TESTS: usize = 102;
 
 /// `now` against the number in this file. `slack`: how far below it can be, as several changes meet.
 fn only_down(what: &str, now: usize, most: usize, slack: usize) -> Option<String> {

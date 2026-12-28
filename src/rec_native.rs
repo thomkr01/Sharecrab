@@ -534,7 +534,13 @@ enum Source {
 struct WindowPictures {
     window: PickedWindow,
     film: Film,
+    /// It was out of sight, and no picture came since.
+    away: bool,
 }
+
+/// How long a window that comes back has for its second picture, besides what is wanted between two (`pace`).
+#[cfg(windows)]
+const COMES_BACK: Duration = Duration::from_millis(100);
 
 #[cfg(windows)]
 impl Drop for WindowPictures {
@@ -636,7 +642,7 @@ impl Duplicator {
     /// Returns once the first picture is there. None: Windows gives none (a minimised window).
     fn of_window(window: PickedWindow, area: Rect, video: bool) -> Option<Duplicator> {
         let (device, ctx) = crate::os::card::device(None, video)?;
-        let pictures = WindowPictures { window, film: Film::of_window(&device, window.hwnd as _).ok()? };
+        let pictures = WindowPictures { window, film: Film::of_window(&device, window.hwnd as _).ok()?, away: false };
         let mut d = Self::with(Source::Window(pictures), device, ctx, (area.x, area.y), Rect { x: 0, y: 0, ..area }, None)?;
         d.blank();
         let until = Instant::now() + Duration::from_secs(1);
@@ -694,9 +700,16 @@ impl Duplicator {
     /// `poll` for a window. It can move and change its size meanwhile; the recording keeps its own.
     fn poll_window(&mut self, cursor: bool) -> bool {
         let wait = Duration::from_millis(self.wait() as u64);
+        let second = COMES_BACK + Duration::from_millis(self.apart.into());
         let Source::Window(w) = &mut self.from else { return false };
         let offset = w.window.offset;
-        let newest = w.film.newest(wait);
+        let mut newest = w.film.newest(wait);
+        // The first picture of a window that comes back can be empty: Windows gives it before the window has drawn itself.
+        if !w.window.shown() {
+            w.away = true;
+        } else if newest.is_some() && std::mem::take(&mut w.away) {
+            newest = w.film.newest(second).or(newest);
+        }
         // (After the wait: the pointer is drawn from here.)
         if let Some(at) = crate::capture::window_rect_raw(w.window.hwnd as _) {
             self.origin = (at.x + offset.0, at.y + offset.1);
@@ -3093,6 +3106,56 @@ pub mod tests {
         unsafe { DestroyWindow(w) };
         drop(d);
         assert!(Duplicator::open(Rect { x: 0, y: 0, w: 200, h: 100 }, Some(picked), false).is_none(), "the screen is recorded in place of a closed window");
+    }
+
+    /// A window that was out of sight comes back: no picture between is empty.
+    #[test]
+    fn a_window_that_comes_back_is_not_black() {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let _turn = one_at_a_time();
+        if let Some(why) = screen_busy(None) {
+            return not_compared(why);
+        }
+        let name: Vec<u16> = "SharecrabComesBack\0".encode_utf16().collect();
+        let null = std::ptr::null_mut();
+        let frame = Rect { x: 0, y: 0, w: 200, h: 100 };
+        let w = unsafe {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hbrBackground: CreateSolidBrush(0x2040A0), lpszClassName: name.as_ptr(), ..std::mem::zeroed() });
+            CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, name.as_ptr(), std::ptr::null(), WS_POPUP, frame.x, frame.y, frame.w, frame.h, null, null, null, std::ptr::null())
+        };
+        assert!(!w.is_null());
+        let show = |how| unsafe {
+            ShowWindow(w, how);
+            UpdateWindow(w);
+        };
+        show(SW_SHOWNOACTIVATE);
+        let Some(mut d) = Duplicator::of_window(crate::capture::picked_window(w, frame).unwrap(), frame, false) else {
+            unsafe { DestroyWindow(w) };
+            return not_compared("no pictures of a window here");
+        };
+        let mut px = vec![0u8; 200 * 100 * 4];
+        let mut pictures = |d: &mut Duplicator, long: u64| {
+            let (from, mut empty) = (Instant::now(), 0);
+            while from.elapsed() < Duration::from_millis(long) {
+                empty += u32::from(d.poll(false).unwrap() && d.read(&mut px) && px[(50 * 200 + 100) * 4..][..3] == [0; 3]);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            empty
+        };
+        let mut empty = 0;
+        for i in 0..8 {
+            // (As at 60 pictures a second, and at 5.)
+            d.pace(if i < 4 { 8 } else { 100 });
+            pictures(&mut d, 200);
+            show(SW_HIDE);
+            pictures(&mut d, 300);
+            show(SW_SHOWNOACTIVATE);
+            empty += pictures(&mut d, 400);
+        }
+        drop(d);
+        unsafe { DestroyWindow(w) };
+        assert_eq!(empty, 0);
     }
 
     /// Only the window is recorded. Run on purpose with --ignored and SHARECRAB_TEST_CLASS=<a visible
