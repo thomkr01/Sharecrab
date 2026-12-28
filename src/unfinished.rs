@@ -41,6 +41,9 @@ pub struct Gif {
     /// The temporary file with its pictures.
     pub kept: String,
     pub dither: bool,
+    /// (An older note doesn't say it.)
+    #[serde(default)]
+    pub near: bool,
     /// What was written of it meanwhile, beside its place.
     #[serde(default)]
     pub half: Option<String>,
@@ -347,7 +350,7 @@ fn gif(about: &mut About, left: &Gif) -> Result<Option<SystemTime>, String> {
     let mut pictures = 0;
     if !gifrec::is_done(kept) {
         let made = savefile::half_name(&to);
-        pictures = gifrec::finish_left(kept, &made, gifrec::Style { dither: left.dither, ..Default::default() })?;
+        pictures = gifrec::finish_left(kept, &made, gifrec::Style { dither: left.dither, near: left.near, ..Default::default() })?;
         if pictures > 0 {
             savefile::on_the_drive(&made).map_err(|e| e.to_string())?;
             let _only = crate::os::files::Placing::start(&to);
@@ -573,7 +576,7 @@ mod tests {
         let kept = dir.join("pictures.tmp");
         std::fs::write(&kept, b"pictures").unwrap();
         std::fs::write(dir.join("drive is full"), b"").unwrap();
-        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
         let runs = note_in(&folder(), &About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
         let note = runs.path.clone();
         std::mem::ManuallyDrop::new(runs).file = None;
@@ -596,7 +599,7 @@ mod tests {
         let kept = dir.join("pictures.tmp");
         // (Room for the pictures, and for the GIF, but not for both.)
         File::create(&kept).unwrap().set_len(savefile::room(&dir).unwrap() / 4 * 3).unwrap();
-        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
         let room = has_room(&About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() });
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(room.is_err());
@@ -608,7 +611,7 @@ mod tests {
         let dir = own_folder("month");
         let kept = dir.join("pictures.tmp");
         std::fs::write(&kept, b"pictures").unwrap();
-        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
         let about = About { path: dir.join("2026-12/film.gif").to_string_lossy().into_owned(), gif, ..Default::default() };
         let runs = note_in(&dir.join("notes"), &about).unwrap();
         let note = runs.path.clone();
@@ -705,7 +708,7 @@ mod tests {
             }
             std::mem::forget(rec);
             let before = std::fs::read(&film).ok();
-            let gif = Some(Gif { kept: kept.path.to_string_lossy().into_owned(), dither: true, half: None });
+            let gif = Some(Gif { kept: kept.path.to_string_lossy().into_owned(), dither: true, near: false, half: None });
             let mut about = About { path: film.to_string_lossy().into_owned(), gif, ..Default::default() };
             assert!(finish(&mut about).unwrap().is_some());
             assert!(!kept.path.exists() && Path::new(&about.path) == dir.join(goes));
@@ -723,7 +726,7 @@ mod tests {
     fn a_gif_without_a_place_is_for_the_next_start() {
         let dir = own_folder("place");
         let kept = dir.join("pictures.tmp");
-        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+        let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
         let about = About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() };
         for (there, stays) in [(Some(&b"gif1"[..]), true), (Some(b"done"), false), (None, false)] {
             let _ = std::fs::remove_file(&kept);
@@ -768,7 +771,7 @@ mod tests {
         let notes = dir.join("notes");
         let note = |kept: &Path| {
             std::fs::write(kept, b"gif1").unwrap();
-            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
             let note = note_in(&notes, &About { path: dir.join("film.gif").to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
             note.path.clone()
         };
@@ -787,7 +790,7 @@ mod tests {
         let kept = dir.join("pictures.tmp");
         std::fs::write(&kept, b"pictures").unwrap();
         let about = |path: &str, tried| {
-            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
             About { path: dir.join(path).to_string_lossy().into_owned(), gif, tried, ..Default::default() }
         };
         let nowhere = if cfg!(windows) {
@@ -867,7 +870,7 @@ mod tests {
             std::fs::write(&film, b"a GIF").unwrap();
             std::fs::write(&kept, if done { "done, and pictures" } else { "pictures" }).unwrap();
             std::fs::write(dir.join("drive is full"), b"").unwrap();
-            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
+            let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, near: false, half: None });
             let runs = note_in(&folder(), &About { path: film.to_string_lossy().into_owned(), gif, ..Default::default() }).unwrap();
             let note = runs.path.clone();
             std::mem::ManuallyDrop::new(runs).file = None;

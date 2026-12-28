@@ -22,6 +22,7 @@ On Windows, use `Sharecrab.exe --capture region`, for example in a script or on 
 
 Set the pictures per second to 24, 30 or 60 in **Settings › Screen recording › Frame rate**. GIFs have a frame rate of
 their own on the same page. GIFs are at most 1280 pixels wide. Select 960 or **Original** in **Width** to change this.
+**Smaller GIF files** makes the files about a third to a half smaller, but colours can be slightly different.
 There you also turn on the sound, the microphone, the webcam and the ring around the mouse
 pointer.
 

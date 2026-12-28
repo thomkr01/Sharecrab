@@ -204,7 +204,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         size,
         window: window_name.clone(),
         exact: copied,
-        gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: style.dither, half: half.map(|half| half.to_string_lossy().into_owned()) }),
+        gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: style.dither, near: style.near, half: half.map(|half| half.to_string_lossy().into_owned()) }),
         copys: (copied && (!gif || size != whole)).then(|| if gif { &copys } else { &kept }.path.to_string_lossy().into_owned()),
         ..Default::default()
     });
@@ -567,7 +567,7 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
     let kept = Kept::new();
     let begun = kept.path.clone();
     let notes = dir.join("notes");
-    let gif = Some(Gif { kept: begun.to_string_lossy().into_owned(), dither: true, half: None });
+    let gif = Some(Gif { kept: begun.to_string_lossy().into_owned(), dither: true, near: false, half: None });
     let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), gif, ..Default::default() }).ok();
     assert!(note.is_some());
     let extras = crate::rec_native::Extras { kept, ..Default::default() };

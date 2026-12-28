@@ -3,7 +3,7 @@
 //! recording is stopped. What can't keep up is taken from the temporary file afterwards.
 
 use super::colours::{self, Mapper, Palettes};
-use super::{both_changes, placed, Kept, Meta, Room, Scene, COLOURS, NOTHING};
+use super::{both_changes, near, placed, Kept, Meta, Room, Scene, COLOURS, NOTHING};
 use crate::area::Rect;
 use crate::cores;
 use std::collections::VecDeque;
@@ -18,6 +18,8 @@ use std::sync::Arc;
 pub struct Style {
     /// Mix colours with a fixed pattern where there are more than 255.
     pub dither: bool,
+    /// A smaller file, whose colours can be a little off.
+    pub near: bool,
     /// Larger pictures are shrunk to this width before they are kept. 0: none are.
     pub width: u32,
 }
@@ -165,7 +167,8 @@ pub(super) struct Film {
     /// A picture that is left out: what changed in it waits for the next one, and whether the one before goes.
     waiting: Option<(Rect, Vec<u8>, bool)>,
     held: Option<Held>,
-    /// The colours that count where a picture has none of its own.
+    /// The colours that count where a picture has none of its own, and which these are.
+    main: Vec<u8>,
     which: usize,
     mappers: Vec<Mapper>,
     /// What each thread found out about the colours of palette `known_of`.
@@ -215,6 +218,7 @@ impl Film {
             at: None,
             waiting: None,
             held: None,
+            main,
             which,
             mappers: Vec::new(),
             known: Vec::new(),
@@ -389,9 +393,15 @@ impl Film {
 
     fn write_batch(&mut self) -> Result<(), String> {
         let frames = std::mem::take(&mut self.batch);
+        let (near, main) = (self.style.near, &self.main);
         let pack = |mut frame: gif::Frame<'static>, pixels: Vec<u8>| {
             frame.buffer = pixels.into();
-            frame.make_lzw_pre_encoded();
+            if near {
+                let colours = frame.palette.as_deref().unwrap_or(main);
+                frame.buffer = near::packed(&frame.buffer, colours, frame.transparent).into();
+            } else {
+                frame.make_lzw_pre_encoded();
+            }
             frame
         };
         let ready: Result<Vec<gif::Frame>, _> = std::thread::scope(|s| {

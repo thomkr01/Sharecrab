@@ -20,6 +20,7 @@ use std::sync::Arc;
 mod apng;
 mod colours;
 mod left;
+mod near;
 mod room;
 mod writing;
 use colours::Palettes;
@@ -759,7 +760,7 @@ fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32
 pub(crate) mod tests {
     use super::*;
 
-    pub const MIXED: Style = Style { dither: true, width: 0 };
+    pub const MIXED: Style = Style { dither: true, near: false, width: 0 };
 
     fn record(frames: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
         let out = std::env::temp_dir().join(format!("sharecrab-gt-{}.gif", crate::naming::random_u64()));
@@ -879,23 +880,26 @@ pub(crate) mod tests {
         let (out, other, late) = (folder.join("a.gif"), folder.join("b.gif"), folder.join("late.gif"));
         // (The colours change after a second, so there are several sets.)
         let picture = |t: u32| (0..160 * 120).flat_map(|i| [noise(i, t, 1) / 4, if t < 40 { 200 } else { 9 }, (i / 160 + t) as u8, 0]).collect::<Vec<u8>>();
-        let recorded = |to: &Path| {
-            let mut g = GifRecorder::for_recording(160, 120, Kept::new(), 0.0, Some((to.into(), MIXED))).unwrap();
-            (0..90).for_each(|t| g.push(&picture(t), i64::from(t) * 660_000).unwrap());
-            g
-        };
-        let meanwhile = |to: &Path| recorded(to).finish(to, 60_000_000, MIXED).unwrap();
-        assert_eq!(meanwhile(&out), 90);
-        recorded(&folder.join("c.gif")).finish(&other, 60_000_000, MIXED).unwrap();
-        // (There is no such folder.)
-        recorded(&folder.join("none/c.gif")).finish(&late, 60_000_000, MIXED).unwrap();
-        let gifs = [&out, &other, &late].map(|gif| std::fs::read(gif).unwrap());
-        assert!(gifs[0] == gifs[1] && gifs[0] == gifs[2], "{:?}", gifs.map(|g| g.len()));
-        assert_eq!(play(&gifs[0]).len(), 90);
-        [&out, &other, &late].into_iter().for_each(|gif| std::fs::remove_file(gif).unwrap());
-        drop(recorded(&out));
-        // (Neither has the one whose GIF got another name in the end.)
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "a file is left");
+        for near in [false, true] {
+            let style = Style { near, ..MIXED };
+            let recorded = |to: &Path| {
+                let mut g = GifRecorder::for_recording(160, 120, Kept::new(), 0.0, Some((to.into(), style))).unwrap();
+                (0..90).for_each(|t| g.push(&picture(t), i64::from(t) * 660_000).unwrap());
+                g
+            };
+            let meanwhile = |to: &Path| recorded(to).finish(to, 60_000_000, style).unwrap();
+            assert_eq!(meanwhile(&out), 90);
+            recorded(&folder.join("c.gif")).finish(&other, 60_000_000, style).unwrap();
+            // (There is no such folder.)
+            recorded(&folder.join("none/c.gif")).finish(&late, 60_000_000, style).unwrap();
+            let gifs = [&out, &other, &late].map(|gif| std::fs::read(gif).unwrap());
+            assert!(gifs[0] == gifs[1] && gifs[0] == gifs[2], "{:?}", gifs.map(|g| g.len()));
+            assert_eq!(play(&gifs[0]).len(), 90);
+            [&out, &other, &late].into_iter().for_each(|gif| std::fs::remove_file(gif).unwrap());
+            drop(recorded(&out));
+            // (Neither has the one whose GIF got another name in the end.)
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "a file is left");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

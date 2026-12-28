@@ -16,6 +16,7 @@ impl Settings {
         self.gif_fps = d.gif_fps;
         self.gif_dither = d.gif_dither;
         self.gif_width = d.gif_width;
+        self.gif_smaller = d.gif_smaller;
     }
 
     /// The settings in a backup, to take the place of `here`: what an older backup doesn't know stays as it is on
@@ -293,7 +294,7 @@ mod tests {
         ("what a capture or recording looks like, or where it is taken", &[
             "image_format", "jpeg_quality", "auto_jpeg", "auto_jpeg_kb", "auto_jpeg_quality", "fast_png", "shrink_png", "show_cursor", "capture_delay_secs", "auto_capture_secs", "auto_capture_last_region",
             "last_region", "custom_region", "window_transparent", "scroll_yourself", "beautify_image", "beautify_pad", "beautify_radius", "beautify_colours", "add_effects", "effect", "effect_strength",
-            "record_fps", "gif_fps", "gif_dither", "gif_width", "video_codec", "native_bitrate_kbps", "auto_bitrate", "video_quality", "hdr_mode", "exact_copy", "record_cursor", "record_highlight", "record_bar",
+            "record_fps", "gif_fps", "gif_dither", "gif_width", "gif_smaller", "video_codec", "native_bitrate_kbps", "auto_bitrate", "video_quality", "hdr_mode", "exact_copy", "record_cursor", "record_highlight", "record_bar",
             "record_delay_secs", "record_length_secs", "replay_seconds", "audio_wav_files", "mic_volume", "desktop_volume",
         ]),
         ("only counts when the webcam is on", &["webcam_device", "webcam_corner", "webcam_round", "webcam_width", "webcam_margin", "webcam_mirror"]),
