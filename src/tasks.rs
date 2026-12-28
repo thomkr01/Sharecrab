@@ -583,6 +583,19 @@ impl Steps {
         }
     }
 
+    fn needs_file(&self) -> bool {
+        self.save || self.upload || self.print || self.actions || self.copy_file || self.copy_file_path || self.copy_folder_path || self.show_in_folder
+    }
+
+    /// For a capture that no window may come up for: in a game, or one of a series. One that only a window would
+    /// have kept is saved.
+    pub fn unseen(self, s: &Settings) -> Steps {
+        let shown = self.annotate || self.pin || self.show_in_folder || s.after_capture_window || s.quick_task_menu;
+        let mut steps = Steps { annotate: false, pin: false, save_dialog: false, show_in_folder: false, ..self };
+        steps.save |= shown && !steps.copy_image && !steps.needs_file();
+        steps
+    }
+
     /// Each step with its words, for ticking.
     pub fn rows(&mut self) -> [(&'static str, &mut bool); 20] {
         [
@@ -1013,12 +1026,12 @@ pub fn show_in_folder(p: &Path) {
 /// The source of the pictures that auto capture takes.
 pub const AUTO: &str = "Auto capture";
 
-/// Run the after-capture tasks for one picture.
-pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str) {
-    let mut steps = Steps::from(&shared.settings());
-    // No question at each picture of a series.
-    steps.save_dialog &= source != AUTO;
-    after_capture_with(shared, img, info, window_capture, source, steps);
+/// Run the after-capture tasks for a picture of auto capture.
+pub fn after_auto_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo) {
+    let s = shared.settings();
+    let steps = Steps::from(&s);
+    let folder = steps.show_in_folder;
+    after_capture_with(shared, img, info, false, AUTO, Steps { show_in_folder: folder, ..steps.unseen(&s) });
 }
 
 /// Run these after-capture steps on a capture (the editor, pinning, the quick task menu and the
@@ -1040,8 +1053,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     if st.ocr {
         start_ocr(shared.clone(), img.clone(), source == AUTO);
     }
-    let needs_file = st.save || st.upload || st.print || st.actions || st.copy_file || st.copy_file_path || st.copy_folder_path || st.show_in_folder;
-    if !needs_file {
+    if !st.needs_file() {
         if st.copy_image && faults::attempt(Code::CopyPicture, || copy_image(&img)).is_some() {
             const COPIED: &str = "Copied to clipboard";
             shared.send(Event::Status(COPIED.into()));
@@ -1620,6 +1632,21 @@ mod tests {
         let (prog, args) = a.command(Path::new(r"C:\My Pictures\shot 1.png"));
         assert!(prog.ends_with("notepad.exe") && !prog.contains('%'), "{prog}");
         assert_eq!(args, vec!["/a".to_string(), r"C:\My Pictures\shot 1.png".into(), "--b".into()]);
+    }
+
+    /// In a game and with auto capture, no editor and no pin comes up.
+    #[test]
+    fn a_picture_that_no_window_may_show_is_saved() {
+        let s = Settings::default();
+        let saved = Steps { save: true, ..Default::default() };
+        for only in [Steps { annotate: true, ..Default::default() }, Steps { pin: true, ..Default::default() }, Steps { show_in_folder: true, ..Default::default() }, Steps { save_dialog: true, ..saved.clone() }] {
+            assert_eq!(only.unseen(&s), saved);
+        }
+        let copied = Steps { copy_image: true, ..Default::default() };
+        assert_eq!(Steps { annotate: true, ..copied.clone() }.unseen(&s), copied);
+        assert_eq!(Steps::default().unseen(&s), Steps::default(), "nothing was asked for");
+        let asks = Settings { after_capture_window: true, ..Default::default() };
+        assert_eq!(Steps::default().unseen(&asks), saved);
     }
 
     /// Captures are saved one after the other, in the order they were taken, also when the first is

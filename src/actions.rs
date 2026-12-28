@@ -710,7 +710,7 @@ fn finish_as(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> +
         }
     }
     if in_game {
-        (steps.pin, steps.annotate) = (false, draws == Draws::InEditor);
+        steps = tasks::Steps { annotate: draws == Draws::InEditor, ..steps.unseen(&s) };
     }
     let review = s.after_capture_window && asks && draws != Draws::InEditor;
     // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
@@ -788,7 +788,7 @@ pub fn auto_capture_tick(shared: Arc<Shared>) {
     match img {
         Some(img) => {
             let info = NameInfo { at: Some(crate::naming::taken_now()), ..native::program_in_front() };
-            tasks::save_in_order(move || tasks::after_capture(&shared, img, info, false, tasks::AUTO))
+            tasks::save_in_order(move || tasks::after_auto_capture(&shared, img, info))
         }
         None if told => {}
         None => no_picture_of(&shared, r),
