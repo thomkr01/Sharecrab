@@ -100,6 +100,7 @@ impl App {
                 crate::sys::follow_motion(cx);
                 app.fault_into_page(cx);
                 app.look_for_files(cx);
+                app.tool_page.look_again();
                 app.tidy_thumbs(cx);
                 app.thumbs.try_photos_again();
             }

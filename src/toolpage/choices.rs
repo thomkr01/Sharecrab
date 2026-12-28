@@ -4,6 +4,7 @@
 use super::picker::picker;
 use super::{ToolPage, App};
 use crate::convert::Format;
+use crate::faults::Code;
 use crate::hardware::{Hardware, Here};
 use crate::icons::{geo::*, *};
 use crate::imgtools::Effect;
@@ -227,16 +228,26 @@ pub(super) fn model(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div
         .child(field("model", s.bg_model.clone(), App::put(cx, |s, v| s.bg_model = v)).hint("an .onnx file").width(300.0))
         .child(btn("Choose\u{2026}").click(choose))
         .children(crate::sys::shows(GPU).then(|| check("gpu", s.bg_gpu, GPU, App::put(cx, |s, v| s.bg_gpu = v))));
-    let download = App::on(cx, |_, _, cx| {
-        crate::ui::in_background(cx, || Some(crate::bgremove::download_small()), |app, got, cx| match got {
-            Ok(p) => app.edit(cx, |s| s.bg_model = p.display().to_string()),
-            Err(e) => app.tool_page.went_wrong(format!("Couldn't download the model: {e}")),
+    let downloading = page.downloading;
+    let now = s.bg_model.clone();
+    let download = App::on(cx, move |app, _, cx| {
+        app.tool_page.downloading = true;
+        let before = now.clone();
+        crate::ui::in_background_as(cx, Code::Background, crate::bgremove::download_small, move |app, got, cx| {
+            app.tool_page.downloading = false;
+            match got {
+                // (One that was chosen meanwhile stays.)
+                Some(Ok(p)) => app.edit(cx, |s| if s.bg_model == before { s.bg_model = p.display().to_string() }),
+                Some(Err(e)) => app.toast(format!("Couldn't download the model: {e}"), true),
+                None => {}
+            }
         })
     });
+    let download = btn(if downloading { "Downloading\u{2026}" } else { "Download it" }).small().enabled(!downloading).click(download);
     let says = small("Like ShareX, it runs a model you choose. A small free one (U\u{00B2}-Netp, 4.6 MB):").text_color(pal().text);
     let here = Here { card: crate::bgremove::card(), ..Default::default() };
     let instead = crate::sys::shows(GPU).then(|| Hardware::CardForBackgrounds.note(&s.wants(), &here)).flatten();
-    col().child(model).children(instead.map(|says| small(says).text_color(pal().text))).child(wrap().child(says).child(btn("Download it").small().click(download)))
+    col().child(model).children(instead.map(|says| small(says).text_color(pal().text))).child(wrap().child(says).child(download))
 }
 
 /// The video converter's cards: format and quality, size and part, sound or pictures a second.

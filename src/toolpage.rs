@@ -48,6 +48,8 @@ pub struct ToolPage {
     /// Size and measures of the files shown, and the kind of file a part of a video is saved as, read once.
     known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>, &'static str)>,
     with: Choices,
+    /// The small model for backgrounds is being downloaded.
+    downloading: bool,
     here: here::Kept,
     done: Arc<Mutex<Outcome>>,
 }
@@ -60,6 +62,7 @@ impl Default for ToolPage {
             picking: None,
             known: Default::default(),
             with: Choices::default(),
+            downloading: false,
             here: here::Kept::default(),
             done: Arc::default(),
         }
@@ -242,11 +245,9 @@ impl ToolPage {
         }
     }
 
-    /// Something went wrong beside a run.
-    fn went_wrong(&self, says: String) {
-        if let Ok(mut d) = self.done.lock() {
-            d.error = Some(says);
-        }
+    /// Files can have changed since they were shown.
+    pub fn look_again(&mut self) {
+        self.known.clear();
     }
 
     /// Files let go on the page. Returns what to say when the tool can't work on some: those are left out.
