@@ -380,8 +380,19 @@ impl Picture {
     }
 }
 
+/// The picture as it is seen: a camera can store it turned, and says so.
 fn decoded(path: &Path) -> Result<image::DynamicImage, String> {
-    image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())
+    use image::ImageDecoder;
+    let read = || {
+        let mut from = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+        let turn = from.orientation();
+        // (`from_decoder` doesn't look at the size, and a small file can say that it has gigabytes.)
+        image::Limits::default().reserve(from.total_bytes())?;
+        let mut img = image::DynamicImage::from_decoder(from)?;
+        turn.into_iter().for_each(|turn| img.apply_orientation(turn));
+        Ok(img)
+    };
+    read().map_err(|e: image::ImageError| e.to_string())
 }
 
 /// A line of text in the picture: its middle, the way it runs, and half its length and height.
@@ -928,5 +939,20 @@ mod tests {
         let mut lines = [line(200.0, 28.0), line(100.0, 30.0), line(50.0, 60.0), line(20.0, 62.0)];
         by_row(&mut lines);
         assert_eq!(lines.map(|l| l.middle[0]), [100.0, 200.0, 20.0, 50.0]);
+    }
+
+    #[test]
+    fn a_photo_that_is_stored_upside_down_is_read() {
+        let mut pm = tiny_skia::Pixmap::new(400, 80).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::letters::draw_text(&mut pm, crate::icons::geo::pos2(20.0, 15.0), "Invoice 2048", crate::icons::geo::Color32::BLACK, 40.0, false);
+        let img = crate::imgtools::turned(&image::RgbaImage::from_raw(400, 80, pm.take()).unwrap(), 2);
+        let jpeg = crate::encode::jpeg_bytes(&img, 95).unwrap();
+        let turn = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x03\0\0\0\0\0\0";
+        let file = std::env::temp_dir().join(format!("sharecrab-turned-{:x}.jpg", crate::naming::random_u64()));
+        std::fs::write(&file, [&jpeg[..2], turn, &jpeg[2..]].concat()).unwrap();
+        let text = Reader::new(1).unwrap().read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(text.contains("Invoice"), "{text}");
     }
 }
