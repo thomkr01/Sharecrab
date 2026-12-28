@@ -156,7 +156,10 @@ pub fn open_window(shared: &Arc<Shared>, _: bool) {
     open_main(shared);
 }
 
-pub fn open_folder(shared: &Arc<Shared>, _: bool) {
+pub fn open_folder(shared: &Arc<Shared>, from_ui: bool) {
+    if over_a_game(shared, from_ui) {
+        return not_in_game(Action::OpenScreenshotsFolder.label());
+    }
     let dir = shared.settings().screenshots_root();
     let _ = std::fs::create_dir_all(&dir);
     tasks::open_path(&dir);
@@ -244,7 +247,10 @@ pub fn toggle_ruler(shared: &Arc<Shared>, from_ui: bool) {
     }
 }
 
-pub fn toggle_toolbar(shared: &Arc<Shared>, _: bool) {
+pub fn toggle_toolbar(shared: &Arc<Shared>, from_ui: bool) {
+    if !native::toolbar_open() && over_a_game(shared, from_ui) {
+        return not_in_game("Toolbar");
+    }
     let s = shared.settings();
     let (open, was) = (native::toolbar_open(), native::toolbar_place());
     native::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
