@@ -56,6 +56,12 @@ pub(crate) fn prepare(img: &RgbaImage, scale: f32, max_side: u32) -> RgbaImage {
     crate::shrink::resize(img, nw, nh, image::imageops::FilterType::CatmullRom)
 }
 
+/// How high a part can be. (Where the width sets the scale (`prepare`), a cut gains nothing before it's as high.)
+#[cfg(any(windows, test))]
+fn most_rows(width: u32, scale: f32, max_side: u32) -> u32 {
+    ((max_side as f32 / scale.clamp(1.0, 4.0)) as u32).max(width)
+}
+
 /// The rows of a picture in parts of at most `most`, for a reader that takes no higher one. It's cut where a row has
 /// one colour only, between two lines of text. Beside a scroll bar or a border it's the row with the fewest changes.
 #[cfg(any(windows, test))]
@@ -103,7 +109,7 @@ pub fn read_text(img: &RgbaImage, language: &str, scale: f32, single_line: bool)
     let img = grounded(img);
     // (A long one made small enough as a whole would have letters that nobody can read.)
     let mut read = Vec::new();
-    for part in parts(&img, (max_side as f32 / scale.clamp(1.0, 4.0)) as u32) {
+    for part in parts(&img, most_rows(img.width(), scale, max_side)) {
         if part.len() == img.height() as usize {
             read.extend(rows_of(&engine, prepare(&img, scale, max_side)).map_err(err)?);
         } else {
@@ -165,6 +171,12 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>, single_line: bool) -> String
 
 #[cfg(test)]
 mod tests {
+    /// Where the width sets the scale, a cut gains nothing before a part is as high as it is wide.
+    #[test]
+    fn a_very_large_picture_is_cut_only_when_it_helps() {
+        assert_eq!((super::most_rows(500, 2.0, 10_000), super::most_rows(8_000, 2.0, 10_000)), (5_000, 8_000));
+    }
+
     #[test]
     fn links_are_encoded() {
         assert_eq!(super::service_url("https://x/?q={0}", "a b&c"), "https://x/?q=a%20b%26c");
