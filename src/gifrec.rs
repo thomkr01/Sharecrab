@@ -514,7 +514,8 @@ impl GifRecorder {
             }
             Ok(())
         };
-        let shown = self.exact_pictures(end);
+        // (The file has 24 bits for the time.)
+        let shown = self.exact_pictures(end, 0xFF_FFFF);
         for (of, part, _, lasts) in &shown {
             if stop.load(Ordering::SeqCst) {
                 return Err("called off".into());
@@ -524,17 +525,7 @@ impl GifRecorder {
             // Frames start on even places.
             let (x, y) = (part.x & !1, part.y & !1);
             let r = Rect { x, y, w: part.x + part.w - x, h: part.y + part.h - y };
-            // (The file has 24 bits for the time: a longer one goes on with one point that stays as it is.)
-            const LONG: i64 = 0xFF_FFFF;
-            let (mut left, mut part) = (*lasts, r);
-            loop {
-                let now = if left > LONG { (left - crate::pace::LEAST_MS).min(LONG) } else { left };
-                batch.push((part, now as usize, rgb_of(&picture, self.w, part)));
-                (left, part) = (left - now, Rect { x: 0, y: 0, w: 1, h: 1 });
-                if left <= 0 {
-                    break;
-                }
-            }
+            batch.push((r, *lasts as usize, rgb_of(&picture, self.w, r)));
             if batch.len() >= cores {
                 flush(&mut batch)?;
             }
@@ -772,15 +763,22 @@ impl GifRecorder {
     }
 
     /// The pictures of an exact copy: the recorded ones that each is made of (it looks like the last of them), the part
-    /// that changed, and when it begins and how long it stays, in ms.
-    fn exact_pictures(&self, end: i64) -> Vec<(RangeInclusive<usize>, Rect, i64, i64)> {
+    /// that changed, and when it begins and how long it stays, in ms. One that stays for more than `longest` goes on with
+    /// one point that stays as it is, and is made of none.
+    fn exact_pictures(&self, end: i64, longest: i64) -> Vec<(RangeInclusive<usize>, Rect, i64, i64)> {
         let (mut from, mut at) = (0, 0);
         let mut shown = Vec::with_capacity(self.frames.len());
         for (i, lasts) in self.lasting(end, 10_000, crate::pace::LEAST_MS).into_iter().enumerate() {
             let Some(lasts) = lasts else { continue };
             let changed = self.frames[from..=i].iter().map(|m| m.rect).reduce(both).unwrap_or(self.whole());
-            shown.push((from..=i, changed, at, lasts));
-            (from, at) = (i + 1, at + lasts);
+            let (mut of, mut part, mut left) = (from..=i, changed, lasts);
+            while left > 0 {
+                let now = if left > longest { (left - crate::pace::LEAST_MS).min(longest) } else { left };
+                shown.push((of, part, at, now));
+                (of, part) = (i + 1..=i, Rect { x: 0, y: 0, w: 1, h: 1 });
+                (at, left) = (at + now, left - now);
+            }
+            from = i + 1;
         }
         shown
     }
@@ -1128,7 +1126,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// An animated PNG keeps a picture that stands for longer than a minute as long as it was.
     #[test]
     fn a_night_without_a_change_is_as_long_in_each_file() {
         use image::AnimationDecoder;
@@ -1150,6 +1147,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// An animated PNG keeps a picture that stands for longer than a minute as long as it was.
     #[test]
     fn a_long_picture_stays_in_a_png() {
         let out = std::env::temp_dir().join(format!("sharecrab-long-{}.png", crate::naming::random_u64()));
@@ -1300,5 +1298,21 @@ pub(crate) mod tests {
             assert!(psnr > 25.0, "only {psnr:.1} dB");
         }
         assert_eq!(shown.iter().map(|f| f.1).sum::<u32>(), 160);
+    }
+
+    #[test]
+    fn a_day_without_a_change_is_as_long_in_a_png() {
+        use image::AnimationDecoder;
+        const S: i64 = 10_000_000;
+        let out = std::env::temp_dir().join(format!("sharecrab-day-{:x}.png", crate::naming::random_u64()));
+        let mut g = GifRecorder::for_exact(8, 8).unwrap();
+        g.push(&[9; 256], 0).unwrap();
+        g.push(&[200; 256], 19 * 3600 * S).unwrap();
+        g.finish_apng(&out, (19 * 3600 + 1) * S).unwrap();
+        let file = std::io::BufReader::new(std::fs::File::open(&out).unwrap());
+        let shown = image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames();
+        let long: u128 = shown.map(|f| std::time::Duration::from(f.unwrap().delay()).as_millis()).sum();
+        std::fs::remove_file(&out).unwrap();
+        assert_eq!(long, 68_401_000);
     }
 }

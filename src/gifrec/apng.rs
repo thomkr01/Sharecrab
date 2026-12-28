@@ -30,7 +30,8 @@ impl GifRecorder {
         // (The threads need nothing else of the recorder.)
         let (frames, look, w, h) = (&self.frames, &self.look, self.w, self.h);
         let mut picture = vec![0u8; w * h * 3];
-        let shown = self.exact_pictures(end);
+        // (The file has 16 bits for the time, which is in seconds at most.)
+        let shown = self.exact_pictures(end, 65_535_000);
         let mut unpacked = |i: usize| {
             look.goes_on()?;
             let (of, part, ..) = &shown[i];
