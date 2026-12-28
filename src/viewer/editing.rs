@@ -148,7 +148,7 @@ impl Viewer {
         edit.look.saved(0, 1);
         edit.note.clear();
         let from = self.path.clone();
-        let sound = !video.muted;
+        let sound = !edit.silent;
         // (Closed meanwhile: it's still finished.)
         let work = crate::working::Work::start();
         let job = faults::background(cx.background_executor(), Code::Convert, move || {
@@ -272,7 +272,7 @@ impl Viewer {
             Act::PlayPause => self.edit_play(),
             Act::Mute => {
                 video.mute();
-                self.muted = video.muted;
+                (self.muted, edit.silent) = (video.muted, video.muted);
             }
             Act::Split => edit.split(),
             Act::Delete => {

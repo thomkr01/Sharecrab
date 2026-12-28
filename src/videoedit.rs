@@ -109,6 +109,8 @@ pub struct VideoEdit {
     /// The crop button is on: a drag on the picture marks what's kept.
     pub cropping: bool,
     pub anchor: (f32, f32),
+    /// The sound was turned off here, so what's saved has none.
+    pub silent: bool,
     pub saving: bool,
     /// How far that is.
     pub look: crate::movie::Look,
@@ -137,6 +139,7 @@ impl VideoEdit {
             levels,
             cropping: false,
             anchor: (0., 0.),
+            silent: false,
             saving: false,
             look: Default::default(),
             note: String::new(),
@@ -163,6 +166,15 @@ impl VideoEdit {
     /// The pictures it made, to be taken off the graphics card when the editor closes.
     pub fn close(&mut self) -> Vec<Arc<RenderImage>> {
         self.strip.all()
+    }
+
+    /// What a player that is `muted` means for what's saved: it can be so since another video.
+    pub fn sound_note(&self, muted: bool) -> &'static str {
+        match muted && !self.list.rows().is_empty() {
+            true if self.silent => "    The sound is off: the video is saved without it.",
+            true => "    The sound is off only while you watch: the video is saved with it.",
+            false => "",
+        }
     }
 
     /// The playhead's place in what's saved, and how long that is.
@@ -621,6 +633,17 @@ mod tests {
         // A step is one picture.
         e.head = 5.;
         assert!((e.step_by(1.) - 5.05).abs() < 1e-9 && (e.step_by(-2.) - 4.95).abs() < 1e-9);
+    }
+
+    /// Only a sound turned off in the editor is left out of what's saved.
+    #[test]
+    fn a_sound_that_was_off_before_is_saved() {
+        let mut e = VideoEdit::new("a.mp4".into(), 10., 1, 16. / 9., 1. / 30.);
+        assert!(!e.silent && e.sound_note(false).is_empty() && e.sound_note(true).contains("saved with it"));
+        e.silent = true;
+        assert!(e.sound_note(true).contains("saved without it"));
+        let none = VideoEdit::new("a.mp4".into(), 10., 0, 16. / 9., 1. / 30.);
+        assert_eq!(none.sound_note(true), "");
     }
 
     /// Redo of a deleted piece takes the playhead out of it, as deleting it does.

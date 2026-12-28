@@ -417,6 +417,8 @@ impl Viewer {
             self.alarm.get_or_insert_with(|| Alarm::new(cx)).ring(std::time::Instant::now() + LOOK_AGAIN);
         }
         let says = edit.look.says().filter(|_| edit.saving).unwrap_or_else(|| edit.status());
+        let muted = !edit.saving && matches!(&self.media, Media::Video(video) if video.muted);
+        let says = says + edit.sound_note(muted);
         let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
             let by = e.delta.pixel_delta(px(20.));
             let lines = if f32::from(by.y) != 0. { f32::from(by.y) } else { f32::from(by.x) } / 20.;
