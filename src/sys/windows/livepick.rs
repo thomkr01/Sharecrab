@@ -394,8 +394,6 @@ unsafe fn draw() {
             fill(st, outer, accent());
             fill(st, RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h }, [0, 0, 0, CLEAR]);
             drawn.push(outer);
-            let text = format!(" X: {} Y: {} W: {} H: {} ", s.x + st.origin.x, s.y + st.origin.y, s.w, s.h);
-            drawn.push(label(st, &text, |size| st.look.label_at(s, size)));
         }
         if st.start.is_none() {
             // Crosshair through the pointer.
@@ -415,6 +413,11 @@ unsafe fn draw() {
             help = label(st, SHORT_HINT, at);
         }
         drawn.push(help);
+        // (Over the help: the area can be under it.)
+        if let Some(s) = selection(st) {
+            let text = format!(" X: {} Y: {} W: {} H: {} ", s.x + st.origin.x, s.y + st.origin.y, s.w, s.h);
+            drawn.push(label(st, &text, |size| st.look.label_at(s, size)));
+        }
         st.drawn = drawn;
     });
 }

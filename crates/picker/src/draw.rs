@@ -415,15 +415,16 @@ impl Brush {
         if let Some((x, y)) = scene.cross {
             self.cross(x, y, window);
         }
+        if let Some(draws) = scene.help {
+            let help = if draws { &self.help.drawing } else { &self.help.taking };
+            self.help(help, window, cx);
+        }
+        // (Over the help: the area can be under it.)
         if let Some(size) = &scene.size {
             self.label(size.x, size.y, &size.text, window, cx);
         }
         if let Some(lens) = &scene.lens {
             self.lens(lens, window, cx);
-        }
-        if let Some(draws) = scene.help {
-            let help = if draws { &self.help.drawing } else { &self.help.taking };
-            self.help(help, window, cx);
         }
     }
 
