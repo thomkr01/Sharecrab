@@ -184,6 +184,14 @@ pub fn in_a_window(test: impl FnOnce(&mut App, &mut Context<App>) + 'static) {
     beside_a_window(move |app, _, cx| app.update(cx, test));
 }
 
+/// What is done beside the window has an answer.
+fn until_said(app: &mut App, cx: &mut Context<App>) {
+    crate::replay::tests::until("an answer", || {
+        app.handle_events(cx);
+        !app.toasts.is_empty()
+    });
+}
+
 /// Runs this with the main window beside it, which no screen shows.
 pub(super) fn beside_a_window(test: impl FnOnce(&gpui::Entity<App>, gpui::AnyWindowHandle, &mut Cx) + 'static) {
     type Went = Option<std::thread::Result<()>>;
@@ -257,9 +265,10 @@ fn a_file_that_is_gone_is_said() {
     if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_file_that_is_gone_is_said").is_none() {
         return;
     }
-    in_a_window(|app, _| {
+    in_a_window(|app, cx| {
         app.toasts.clear();
         app.upload_paths(&["/nowhere/a.png".into(), "/nowhere/b.png".into()]);
+        until_said(app, cx);
         assert_eq!(app.toasts.len(), 1);
     });
 }
@@ -285,7 +294,7 @@ fn a_series_fills_no_window() {
     }
     in_a_window(|app, cx| {
         for n in 0..4 {
-            let mut item = app.outside_file(std::path::Path::new(&format!("/nowhere/{n}.png")));
+            let mut item = tasks::from_outside(Path::new(&format!("/nowhere/{n}.png")), "Upload");
             item.source = tasks::AUTO.into();
             app.shared.send(Event::BeforeUpload(Box::new((item.clone(), false))));
             app.shared.send(Event::AfterUpload(Box::new((item, format!("https://a/{n}"))), true));
@@ -436,6 +445,28 @@ fn an_edit_that_is_being_saved_takes_more() {
         assert_eq!(app.settled(cx), Some(true));
     });
 }
+
+/// A name that isn't text makes no row for a file that doesn't exist.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_no_text_is_said() {
+    use std::os::unix::ffi::OsStrExt;
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_name_that_is_no_text_is_said").is_none() {
+        return;
+    }
+    let file = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"sharecrab-\xe9.txt"));
+    std::fs::write(&file, "x").unwrap();
+    let shut = file.clone();
+    in_a_window(move |app, cx| {
+        app.toasts.clear();
+        let before = app.items.len();
+        app.upload_paths(&[shut]);
+        until_said(app, cx);
+        assert_eq!((app.items.len(), app.toasts.len()), (before, 1));
+    });
+    let _ = std::fs::remove_file(&file);
+}
+
 #[test]
 fn the_picture_copied_last_stays() {
     if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::the_picture_copied_last_stays").is_none() {

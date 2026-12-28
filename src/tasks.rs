@@ -418,41 +418,56 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     spawn_as(Code::Upload, move || upload_content_here(&shared, c));
 }
 
+/// Files as they are, and folders packed. (Beside the window: their drive can be slow.)
+pub fn upload_files(shared: &Arc<Shared>, all: Vec<PathBuf>, source: &'static str) {
+    let shared = shared.clone();
+    spawn_as(Code::Upload, move || upload_files_here(&shared, all, source));
+}
+
+fn upload_files_here(shared: &Arc<Shared>, all: Vec<PathBuf>, source: &str) {
+    let (there, not): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| p.exists());
+    if let Some(first) = not.first() {
+        shared.send(Event::Failed(gone(first, not.len())));
+    }
+    let (folders, files): (Vec<_>, Vec<_>) = there.into_iter().partition(|p| p.is_dir());
+    // (The history keeps a path as text: another name would be looked for.)
+    let (files, odd): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| p.to_str().is_some());
+    if let Some(first) = odd.first() {
+        shared.send(Event::Failed(format!("Not uploaded, as its name has letters that aren't valid text: {}. Rename it first.", and_more(first, odd.len()))));
+    }
+    let items = files.iter().map(|p| from_outside(p, source)).collect::<Vec<_>>();
+    items.iter().for_each(|i| shared.send(Event::Added(i.clone())));
+    upload_packed(shared, folders, items);
+}
+
+/// A file from outside, for the history.
+pub fn from_outside(p: &Path, source: &str) -> Item {
+    Item {
+        id: history::new_id(),
+        kind: Kind::of(p),
+        path: p.to_string_lossy().into_owned(),
+        time: naming::now().text(),
+        unix: naming::unix_time(),
+        url: String::new(),
+        uploads: Vec::new(),
+        source: source.into(),
+        width: 0,
+        height: 0,
+        bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+        window: String::new(),
+        more: Default::default(),
+    }
+}
+
 /// The same on this thread.
 pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
-    let added = |p: PathBuf| {
-        let item = Item {
-            id: history::new_id(),
-            kind: Kind::of(&p),
-            path: p.to_string_lossy().into_owned(),
-            time: naming::now().text(),
-            unix: naming::unix_time(),
-            url: String::new(),
-            uploads: Vec::new(),
-            source: "Clipboard".into(),
-            width: 0,
-            height: 0,
-            bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
-            window: String::new(),
-            more: Default::default(),
-        };
-        shared.send(Event::Added(item.clone()));
-        item
-    };
     match c {
         ClipContent::Picture(rgba) => {
             // This one is uploaded even if uploading is off.
             let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
             after_capture_with(shared, rgba, NameInfo::default(), false, "Clipboard", steps);
         }
-        ClipContent::Files(list) => {
-            let (there, not): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.exists());
-            if let Some(first) = not.first() {
-                shared.send(Event::Failed(gone(first, not.len())));
-            }
-            let (folders, files): (Vec<_>, Vec<_>) = there.into_iter().partition(|p| p.is_dir());
-            upload_packed(shared, folders, files.into_iter().map(added).collect());
-        }
+        ClipContent::Files(list) => upload_files_here(shared, list, "Clipboard"),
         ClipContent::Text(text) => {
             let s = shared.settings();
             let p = new_path(&s, &NameInfo::default(), false, "txt");
@@ -461,7 +476,9 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
                     if let Some(e) = trouble {
                         shared.send(Event::NotSaved(NotSaved::new(&e, &s, &is_in("text", &p), Held::Nothing)));
                     }
-                    start_upload(shared.clone(), added(p));
+                    let item = from_outside(&p, "Clipboard");
+                    shared.send(Event::Added(item.clone()));
+                    start_upload(shared.clone(), item);
                 }
                 Err(e) => faults::report(e.code(), e.says(&s)),
             }
@@ -471,8 +488,11 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
 
 /// What is said of files that were to be uploaded and aren't there any more.
 pub fn gone(first: &Path, all: usize) -> String {
-    let more = if all > 1 { format!(" and {} more", all - 1) } else { String::new() };
-    format!("Not uploaded, as it isn't there any more: {}{more}", first.display())
+    format!("Not uploaded, as it isn't there any more: {}", and_more(first, all))
+}
+
+fn and_more(first: &Path, all: usize) -> String {
+    if all > 1 { format!("{} and {} more", first.display(), all - 1) } else { first.display().to_string() }
 }
 
 /// The small copy saved beside a capture: `thumbnail_width` wide, the

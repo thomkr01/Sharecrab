@@ -257,7 +257,7 @@ const RULES: &[Rule] = &[
             ("ui/capture_review.rs", 1, "only tried when it is asked for, before there is a window"),
             ("ui/dialogs/sharing.rs", 1, "a QR code: some points made larger"),
             ("ui/editing.rs", 1, "pictures of the pages for tests"),
-            ("ui/events.rs", 4, "a file that was saved just now, or that the person hands in"),
+            ("ui/events.rs", 1, "a file that was saved just now"),
             ("ui/home/gallery.rs", 1, "the file that is clicked"),
             ("ui/home/menu.rs", 1, "the log file, when it is asked for"),
             ("ui/home/undo.rs", 1, "in `change_text`, which has a thread of its own"),

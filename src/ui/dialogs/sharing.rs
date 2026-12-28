@@ -114,12 +114,6 @@ impl App {
         }
     }
 
-    /// Pack each folder, then upload the packages together with `items`.
-    pub(in crate::ui) fn upload_folders(&mut self, dirs: Vec<PathBuf>, items: Vec<Item>) {
-        let shared = self.shared.clone();
-        crate::working::spawn_as(Code::Pack, move || tasks::upload_packed(&shared, dirs, items));
-    }
-
     pub(in crate::ui) fn ocr_file(&mut self, p: &Path, cx: &mut Context<Self>) {
         let p = p.to_path_buf();
         in_background(cx, move || Some(crate::imgtools::open(&p)), |app, img, _| match img {

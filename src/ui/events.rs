@@ -425,39 +425,7 @@ impl App {
 
     /// Upload these together: files, and each folder as one packed file.
     pub(super) fn upload_paths(&mut self, all: &[PathBuf]) {
-        let (folders, files): (Vec<PathBuf>, Vec<_>) = all.iter().cloned().partition(|p| p.is_dir());
-        let (files, gone): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| p.is_file());
-        if let Some(says) = gone.first().map(|first| tasks::gone(first, gone.len())) {
-            self.fail(says);
-        }
-        let items = files.iter().map(|p| self.outside_file(p)).collect();
-        if folders.is_empty() {
-            tasks::start_uploads(self.shared.clone(), items);
-        } else {
-            self.upload_folders(folders, items);
-        }
-    }
-
-    /// A file from outside, now in the history.
-    pub(super) fn outside_file(&mut self, p: &Path) -> Item {
-        let item = Item {
-            id: history::new_id(),
-            kind: Kind::of(p),
-            path: p.to_string_lossy().into_owned(),
-            time: crate::naming::now().text(),
-            unix: crate::naming::unix_time(),
-            url: String::new(),
-            uploads: Vec::new(),
-            source: "Upload".into(),
-            width: 0,
-            height: 0,
-            bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
-            window: String::new(),
-            more: Default::default(),
-        };
-        history::append(&item);
-        self.items.insert(0, item.clone());
-        item
+        tasks::upload_files(&self.shared, all.to_vec(), "Upload");
     }
 
     // ------------------------------------------------------------- right side
