@@ -177,7 +177,7 @@ fn delete_kept(s: &mut Settings, name: &str) {
 impl App {
     /// Another glass becomes the own one.
     fn replace_own(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
-        if !keep_own(&mut self.shared.settings().clone()) {
+        if !keep_own(&mut self.shared.settings()) {
             return self.toast(format!("Your own glass isn't saved, and the list holds {MOST_KEPT} glasses. Delete one first."), true);
         }
         self.edit(cx, |s| {
@@ -294,7 +294,8 @@ impl App {
     fn own_glass(&mut self, s: &Settings, g: &Glass, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = pal();
         let file = own_file(s);
-        let name = file_name(&file);
+        // (As it is stored: the box can be empty or end with a space while it is typed.)
+        let name = file["name"].as_str().unwrap_or_default().to_string();
         let rename = App::put(cx, |s, v: String| {
             let mut f = own_file(s);
             f["name"] = v.chars().filter(|c| !c.is_control()).take(40).collect::<String>().into();
