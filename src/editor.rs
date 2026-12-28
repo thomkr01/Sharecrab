@@ -487,7 +487,12 @@ impl Editor {
     /// Text copied in another program, as a text in the picture: centred on `at`, else where the
     /// pointer was over the picture, else its middle. Lines are joined into one.
     fn paste_text(&mut self, t: &str, at: Option<Pos2>) {
-        let line: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect();
+        const MOST: usize = 500;
+        let mut line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((end, _)) = line.char_indices().nth(MOST) {
+            line.truncate(end);
+            faults::say(format!("Only the first {MOST} characters were pasted."));
+        }
         if line.is_empty() {
             return;
         }
