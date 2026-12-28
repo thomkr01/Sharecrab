@@ -59,6 +59,36 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
     own
 }
 
+/// Replace %NAME% with ShareX's own names of folders and environment values (unknown names stay as they are).
+pub fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('%') {
+        out += &rest[..a];
+        let after = &rest[a + 1..];
+        match after.find('%') {
+            Some(b) => {
+                let name = &after[..b];
+                let folder = crate::os::files::named_folder(name).and_then(|f| f.into_os_string().into_string().ok());
+                match folder.or_else(|| std::env::var(name).or_else(|_| std::env::var(name.to_ascii_uppercase())).ok()) {
+                    Some(v) if !name.is_empty() => out += &v,
+                    _ => {
+                        out.push('%');
+                        out += name;
+                        out.push('%');
+                    }
+                }
+                rest = &after[b + 1..];
+            }
+            None => {
+                out += &rest[a..];
+                rest = "";
+            }
+        }
+    }
+    out + rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

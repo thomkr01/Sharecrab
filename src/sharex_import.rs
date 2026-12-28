@@ -3,6 +3,7 @@
 //! History.db) from this PC's ShareX folder, a ShareX folder copied from another PC, or a
 //! ShareX backup file (.sxb, a zip of those files). Nothing in the ShareX folder is changed.
 
+use crate::folders::expand_env;
 use crate::history::{Item, Kind, SHAREX_PATH};
 use crate::settings::{codec_of, Action, Hotkey, ImageFormat, Service, Settings};
 use crate::backup::MOST_IN_A_PART;
@@ -521,36 +522,6 @@ fn named_in(dir: &Path, program: &Path) -> Option<PathBuf> {
     let line = cfg.lines().next()?.trim_start_matches('\u{feff}').trim();
     let folder = program.join(Some(expand_env(line)).filter(|l| !l.is_empty())?);
     folder.join("ApplicationConfig.json").is_file().then_some(folder)
-}
-
-/// Replace %NAME% with ShareX's own names of folders and environment values (unknown names stay as they are).
-fn expand_env(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(a) = rest.find('%') {
-        out += &rest[..a];
-        let after = &rest[a + 1..];
-        match after.find('%') {
-            Some(b) => {
-                let name = &after[..b];
-                let folder = crate::os::files::named_folder(name).and_then(|f| f.into_os_string().into_string().ok());
-                match folder.or_else(|| std::env::var(name).ok()) {
-                    Some(v) if !name.is_empty() => out += &v,
-                    _ => {
-                        out.push('%');
-                        out += name;
-                        out.push('%');
-                    }
-                }
-                rest = &after[b + 1..];
-            }
-            None => {
-                out += &rest[a..];
-                rest = "";
-            }
-        }
-    }
-    out + rest
 }
 
 pub fn read_folder(dir: &Path) -> Result<Found, String> {

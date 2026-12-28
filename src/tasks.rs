@@ -1660,8 +1660,8 @@ mod tests {
         let g = image_steps(img.clone(), &Steps { effects: true, ..Default::default() }, &s);
         assert!(g.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "grey");
         assert_eq!(image_steps(img.clone(), &Steps::default(), &s), img, "untouched without them");
-        // Actions: %input becomes the file, quotes keep spaces together, %windir% is expanded.
-        let a = crate::settings::ExternalAction { name: "x".into(), program: if cfg!(windows) { r"%windir%\notepad.exe" } else { "%home%/notepad.exe" }.into(), args: r#"/a "%input" --b"#.into(), enabled: true, hidden: false };
+        // Actions: %input becomes the file, quotes keep spaces together, %WinDir% is expanded (Windows takes it in any case).
+        let a = crate::settings::ExternalAction { name: "x".into(), program: if cfg!(windows) { r"%WinDir%\notepad.exe" } else { "%home%/notepad.exe" }.into(), args: r#"/a "%input" --b"#.into(), enabled: true, hidden: false };
         let (prog, args) = a.command(Path::new(r"C:\My Pictures\shot 1.png"));
         assert!(prog.ends_with("notepad.exe") && !prog.contains('%'), "{prog}");
         assert_eq!(args, vec!["/a".to_string(), r"C:\My Pictures\shot 1.png".into(), "--b".into()]);
