@@ -35,6 +35,11 @@ impl Rec {
     pub fn space(&self) -> u64 {
         if self.again { 0 } else { self.bytes }
     }
+
+    /// Its place in `SIZES`. None: its size isn't known.
+    pub fn size(&self) -> Option<usize> {
+        (self.bytes > 0).then(|| size_of(self.bytes))
+    }
 }
 
 pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
@@ -111,7 +116,7 @@ pub fn pick(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>, a
 }
 
 /// Which of the sizes in `SIZES` a file belongs to.
-pub fn size_of(bytes: u64) -> usize {
+fn size_of(bytes: u64) -> usize {
     SIZES.iter().position(|e| bytes < e.0 * 1024).unwrap_or(SIZES.len() - 1)
 }
 
@@ -156,7 +161,7 @@ impl Filter {
             && one(&self.sources, &r.source)
             && one(&self.hosts, &r.host)
             && has(self.kinds, r.kind)
-            && has(self.sizes, size_of(r.bytes))
+            && (self.sizes == 0 || r.size().is_some_and(|size| has(self.sizes, size)))
     }
 
     /// Add the thing to the filter, or take it out again.
@@ -251,7 +256,7 @@ impl Filter {
                 let (f, set, all) = mine();
                 menu("Size", self.sizes.count_ones() as usize, move |_, _| {
                     let sizes = SIZES.iter().enumerate().map(|(i, s)| {
-                        let n = all.iter().filter(|r| !r.copy && size_of(r.bytes) == i).count();
+                        let n = all.iter().filter(|r| !r.copy && r.size() == Some(i)).count();
                         line(&set, f.sizes & (1 << i) != 0, format!("{}  ({n})", s.2), Pick::Size(i))
                     });
                     col().gap(px(3.0)).children(sizes).into_any_element()
@@ -509,5 +514,12 @@ mod tests {
         f.click_day(15);
         assert_eq!(f.range, Some((15, 15)));
         assert_eq!(hours_text(0x3F | 1 << 23), "00:00\u{2013}06:00, 23:00\u{2013}24:00");
+    }
+
+    #[test]
+    fn no_size_is_not_a_small_one() {
+        let mut f = Filter::default();
+        f.pick(Pick::Size(0));
+        assert!(f.keeps(&rec("paint", None, 0, 10)) && !f.keeps(&rec("paint", None, 0, 0)));
     }
 }

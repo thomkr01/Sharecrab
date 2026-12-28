@@ -7,7 +7,7 @@ use crate::style::*;
 use crate::history::{Item, Kind};
 use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
-use crate::stats_filter::{does, host_name, menu, pick, size_of, Change, Filter, Pick, Rec, KINDS, SIZES};
+use crate::stats_filter::{does, host_name, menu, pick, Change, Filter, Pick, Rec, KINDS, SIZES};
 use crate::plaintext::human_size;
 use crate::ui::{App, Items, Palette, CARD_ROUND};
 use gpui::{
@@ -1172,8 +1172,8 @@ impl Look<'_> {
             Chart::Where => lying(names(&|r| host_name(&r.host), bar_names), &|n| Some(Pick::Host(if n == host_name("") { String::new() } else { n }))),
             Chart::Sizes => {
                 let mut counts = [0f64; 8];
-                for r in self.recs.iter().filter(|r| r.bytes > 0 && !r.copy) {
-                    counts[size_of(r.bytes)] += 1.0;
+                for size in self.recs.iter().filter(|r| !r.copy).filter_map(|r| r.size()) {
+                    counts[size] += 1.0;
                 }
                 upright("captures up to this size", (0..8).map(|i| (SIZES[i].1.to_string(), SIZES[i].2.to_string(), counts[i], (0, 0))).collect(), false, &Pick::Size)
             }
