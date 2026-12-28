@@ -61,30 +61,22 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
 
 /// Replace %NAME% with ShareX's own names of folders and environment values (unknown names stay as they are).
 pub fn expand_env(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(a) = rest.find('%') {
-        out += &rest[..a];
-        let after = &rest[a + 1..];
-        match after.find('%') {
-            Some(b) => {
-                let name = &after[..b];
-                let folder = crate::os::files::named_folder(name).and_then(|f| f.into_os_string().into_string().ok());
-                match folder.or_else(|| std::env::var(name).or_else(|_| std::env::var(name.to_ascii_uppercase())).ok()) {
-                    Some(v) if !name.is_empty() => out += &v,
-                    _ => {
-                        out.push('%');
-                        out += name;
-                        out.push('%');
-                    }
-                }
-                rest = &after[b + 1..];
-            }
-            None => {
-                out += &rest[a..];
-                rest = "";
-            }
-        }
+    let value = |name: &str| {
+        let folder = crate::os::files::named_folder(name).and_then(|f| f.into_os_string().into_string().ok());
+        folder.or_else(|| std::env::var(name).or_else(|_| std::env::var(name.to_ascii_uppercase())).ok())
+    };
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some((before, after)) = rest.split_once('%') {
+        out += before;
+        let known = after.split_once('%').filter(|(name, _)| !name.is_empty()).and_then(|(name, then)| Some((value(name)?, then)));
+        // (A % that begins no name is a letter like any other.)
+        rest = if let Some((value, then)) = known {
+            out += &value;
+            then
+        } else {
+            out.push('%');
+            after
+        };
     }
     out + rest
 }
@@ -92,6 +84,13 @@ pub fn expand_env(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_percent_sign_that_begins_no_name_stays() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(expand_env("50% off/%PATH%"), format!("50% off/{path}"));
+        assert_eq!(expand_env("%no such name%/x %% 100%"), "%no such name%/x %% 100%");
+    }
 
     /// Documents on another drive: Sharecrab's folder is there, with what it had kept before.
     #[test]
