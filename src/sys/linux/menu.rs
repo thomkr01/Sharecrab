@@ -113,26 +113,21 @@ fn size_of(lines: &[Line], cx: &App) -> Size<Pixels> {
     gpui::size(px(wide + around), px(lines.iter().map(Line::height).sum::<f32>() + around))
 }
 
-/// Shows these lines and waits for the person. The number of the chosen one, or None. `at`: where the
-/// menu goes instead of to the pointer, in the desktop's units.
-pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, Soon(told, chosen): Soon, cx: &mut AsyncApp) -> Option<usize> {
-    chosen_in(lines, at, told, chosen, cx).await
-}
-
 /// The same at the pointer for one of Sharecrab's own windows: when that closes, its menu goes too.
 pub async fn choose_for<T: 'static>(owner: &WeakEntity<T>, lines: Vec<Line>, cx: &mut AsyncApp) -> Option<usize> {
-    let (told, chosen) = async_channel::bounded(1);
-    let gone = told.clone();
+    let menu = soon();
+    let gone = menu.0.clone();
     let _until_then = owner.update(cx, |_, cx| {
         cx.on_release(move |_, _| {
             let _ = gone.try_send(None);
         })
     });
-    chosen_in(lines, None, told, chosen, cx).await
+    choose(lines, None, menu, cx).await
 }
 
-async fn chosen_in(lines: Vec<Line>, at: Option<(i32, i32)>, told: Told, chosen: async_channel::Receiver<Option<usize>>, cx: &mut AsyncApp) -> Option<usize> {
-    *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
+/// Shows these lines and waits for the person. The number of the chosen one, or None. `at`: where the
+/// menu goes instead of to the pointer, in the desktop's units.
+pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, Soon(told, chosen): Soon, cx: &mut AsyncApp) -> Option<usize> {
     let mut windows = Vec::new();
     let opened = if over::on_x11() { at_pointer(lines, at, told, &mut windows, cx).await } else { over_each_screen(lines, told, &mut windows, cx).await };
     let chosen = match opened {
