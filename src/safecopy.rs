@@ -88,6 +88,10 @@ pub fn keep(file: &Path, bytes: &[u8], keep: Option<usize>, write: fn(&Path, &[u
             week.len() == 12 && week.iter().zip(b"-0000-00-W00").all(|(c, like)| if *like == b'0' { c.is_ascii_digit() } else { c == like })
         };
         let mut dated: Vec<_> = dated(file).unwrap_or_default().into_iter().filter(own).collect();
+        // (Later ones are from a time when the clock was wrong, or it is now: they count when their week has come.)
+        if let Some(now) = dated.iter().position(|copy| *copy == weekly) {
+            dated.truncate(now + 1);
+        }
         while dated.len() > n.max(1) {
             let _ = std::fs::remove_file(dated.remove(0));
         }
@@ -186,5 +190,17 @@ mod tests {
         assert_eq!(super::iso_week(2026, 1, 1), 1);
         assert_eq!(super::iso_week(2021, 1, 3), 53);
         assert_eq!(super::iso_week(2024, 12, 30), 1);
+    }
+
+    #[test]
+    fn a_copy_of_the_future_goes_first() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-future-{:x}", crate::naming::random_u64()));
+        let backup = dir.join("Backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("history-2099-01-W01.jsonl"), "x").unwrap();
+        super::keep(&dir.join("history.jsonl"), b"now", Some(1), crate::savefile::write_whole).unwrap();
+        let there = backup.join(super::weekly_name("history", "jsonl")).exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(there);
     }
 }
