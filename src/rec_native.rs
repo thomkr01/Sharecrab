@@ -1635,7 +1635,9 @@ fn capture_loop(
         if held(&clock, &stop, last_time >= 0) {
             last_taken = None;
             if let Some(d) = dupe.as_mut() {
-                d.rest(cursor);
+                if !d.rest(cursor) {
+                    d.reopen();
+                }
             }
             continue;
         }
