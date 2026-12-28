@@ -63,9 +63,7 @@ impl Viewer {
         if !video.stands_still() {
             return video.play_pause();
         }
-        let (at, length) = edit.times();
-        let from = edit.list.goes_on(edit.head).filter(|_| at < length - 0.05).or_else(|| edit.list.kept().first().map(|p| p.from));
-        if let Some(from) = from {
+        if let Some(from) = edit.plays_from(video.ended) {
             edit.head = from;
             video.seek(from, true);
         }

@@ -182,6 +182,14 @@ impl VideoEdit {
         (self.list.result_of(self.head), self.list.length())
     }
 
+    /// Where Play goes on: at the playhead, or at the beginning when that is at the end. `ended`: the player ran out
+    /// there (the last picture can stand for long).
+    pub fn plays_from(&self, ended: bool) -> Option<f64> {
+        let (at, length) = self.times();
+        let over = ended || at >= length - self.step.max(0.05) - 1e-6;
+        self.list.goes_on(self.head).filter(|_| !over).or_else(|| self.list.kept().first().map(|p| p.from))
+    }
+
     /// What follows a change of the list.
     fn changed(&mut self) {
         self.note.clear();
@@ -571,6 +579,18 @@ pub const SHORTEST: f64 = SHORT * 3.;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// However long the last picture stands.
+    #[test]
+    fn play_at_the_end_starts_over() {
+        let mut e = VideoEdit::new("none.mp4".into(), 5., 0, 16. / 9., 1. / 15.);
+        e.head = 4.5;
+        assert_eq!((e.plays_from(false), e.plays_from(true)), (Some(4.5), Some(0.)));
+        // The player stops one picture before a trimmed end.
+        e.list.trim_end(4.);
+        e.head = 4. - e.step;
+        assert_eq!(e.plays_from(false), Some(0.));
+    }
 
     #[test]
     fn kept_cuts_that_do_not_fit_are_told() {
