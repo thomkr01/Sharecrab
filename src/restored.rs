@@ -27,18 +27,28 @@ impl Settings {
         let (old, new, here_now) = (held(Settings::parse("{}")?)?, held(Settings::default())?, held(here.clone())?);
         if let (Some(file), serde_json::Value::Object(here)) = (file.as_object_mut(), here_now) {
             for (name, value) in here {
-                // (Where an older file means something else than a new one, `load` brings it up to date.)
+                // (Where an older file means something else than a new one, `bring_up_to_date` sees to it.)
                 if !file.contains_key(&name) && old.get(&name) == new.get(&name) {
                     file.insert(name, value);
                 }
             }
         }
         let mut s = Settings::parse(&file.to_string())?;
-        let off = s.keep_from(here);
+        // Its gradients are from before they were off for everybody.
+        if !std::mem::replace(&mut s.gradients_off_applied, true) {
+            s.gradients = here.gradients;
+        }
+        // (Now, as the next start would take back what is chosen until then. The keys here are free for it: they are
+        // this program's.)
         s.install_only_what_is_downloaded(text);
+        // (Not opened when it is on another computer.)
+        let folder = s.folder_as_in(here);
         // Replay's hotkey from here doesn't take the keys of another one.
         let used: Vec<_> = s.hotkeys.iter().filter(|h| h.action != Action::SaveReplay).map(Hotkey::combo).collect();
         s.hotkeys.iter_mut().filter(|h| h.action == Action::SaveReplay && used.contains(&h.combo())).for_each(|h| h.key = 0);
+        s.bring_up_to_date(text, |new| here.hotkeys.iter().any(|h| h.combo() == new.combo()));
+        let mut off = s.keep_from(here);
+        off.extend(folder);
         Ok((s, off))
     }
 
@@ -58,11 +68,19 @@ impl Settings {
         if self.editor_format.is_empty() {
             self.editor_format = here.editor_format.clone();
         }
-        // Its gradients are from before they were off for everybody.
-        if !std::mem::replace(&mut self.gradients_off_applied, true) {
-            self.gradients = here.gradients;
-        }
         self.only_as_in(here)
+    }
+
+    /// A folder for captures on another computer is left out: each capture would go there. Gives the line about it.
+    fn folder_as_in(&mut self, here: &Settings) -> Option<String> {
+        let folder = self.screenshots_folder.trim_start().replace('/', r"\");
+        // (Or one of another system: "D:\Shots" would be a folder beside the program on Linux.)
+        let elsewhere = !folder.is_empty() && !std::path::Path::new(self.screenshots_folder.trim()).is_absolute();
+        let left_out = self.screenshots_folder != here.screenshots_folder && (elsewhere || [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net)));
+        left_out.then(|| {
+            let theirs = std::mem::replace(&mut self.screenshots_folder, here.screenshots_folder.clone());
+            format!("The screenshots folder ({theirs}): choose it in Settings › Files and folders.")
+        })
     }
 
     /// Settings from a file can be somebody else's. What starts, sends, records or deletes something by itself
@@ -112,14 +130,7 @@ impl Settings {
                 off.push(what.into());
             }
         }
-        // (A folder on another computer: each capture would go there.)
-        let folder = self.screenshots_folder.trim_start().replace('/', r"\");
-        // (Or one of another system: "D:\Shots" would be a folder beside the program on Linux.)
-        let elsewhere = !folder.is_empty() && !std::path::Path::new(self.screenshots_folder.trim()).is_absolute();
-        if self.screenshots_folder != here.screenshots_folder && (elsewhere || [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net))) {
-            let theirs = std::mem::replace(&mut self.screenshots_folder, here.screenshots_folder.clone());
-            off.push(format!("The screenshots folder ({theirs}): choose it in Settings › Files and folders."));
-        }
+        off.extend(self.folder_as_in(here));
         // (The AI key here is for the service here.)
         if self.ai_endpoint != here.ai_endpoint {
             let theirs = std::mem::replace(&mut self.ai_endpoint, here.ai_endpoint.clone());
@@ -170,14 +181,19 @@ mod tests {
         let read = |file: &serde_json::Value| Settings::restored(&file.to_string(), &here).unwrap().0;
         let s = read(&file);
         assert_eq!((s.jpeg_quality, s.replay, &s.saved_themes, &s.saved_glasses), (61, true, &here.saved_themes, &here.saved_glasses));
-        assert_eq!(s.hotkeys, [keys]);
+        assert_eq!(s.hotkeys, [keys, crate::settings::text_hotkey()]);
         // It's brought up to date as an older file is.
-        assert!(!s.text_hotkey_added && !s.lossless_default_applied);
+        assert!(s.text_hotkey_added && s.lossless_default_applied);
         file["hotkeys"] = serde_json::json!([own]);
         file["saved_themes"] = serde_json::json!([]);
         let s = read(&file);
         assert!(s.saved_themes.is_empty());
-        assert_eq!(s.hotkeys.iter().map(|h| (h.action, h.key != 0)).collect::<Vec<_>>().into_iter().filter(|h| h.1).collect::<Vec<_>>(), [(Action::Region, true)]);
+        assert_eq!(s.hotkeys.iter().map(|h| (h.action, h.key != 0)).collect::<Vec<_>>().into_iter().filter(|h| h.1).collect::<Vec<_>>(), [(Action::Region, true), (Action::Ocr, true)]);
+        // Also when replay's hotkey is above it here.
+        let first = Settings { hotkeys: vec![here.hotkeys.iter().find(|h| h.action == Action::SaveReplay).unwrap().clone()], ..here.clone() };
+        file["hotkeys"] = serde_json::json!([Hotkey { action: Action::Fullscreen, ctrl: !own.ctrl, ..own.clone() }, own]);
+        let s = Settings::restored(&file.to_string(), &first).unwrap().0;
+        assert!(s.hotkeys.contains(&own), "{:?}", s.hotkeys);
     }
 
     /// Whoever made the backup doesn't choose which programs run here, or where captures and keys go.
@@ -382,6 +398,25 @@ mod tests {
         let mut s = Settings { upload_image: true, share_url: true, ..here.clone() };
         assert_eq!((s.keep_from(&here).len(), s.upload_image, s.share_url), (2, false, false));
         assert!(shares(ShareService::Email) && shares(ShareService::Pushbullet) && !shares(ShareService::Custom));
+    }
+
+    /// What was chosen after an old backup came back stays at the next start.
+    #[test]
+    fn an_old_backup_is_up_to_date_at_once() {
+        let old = r#"{"ocr_language": "en", "name_pattern": "%ra{10}", "exact_copy": true, "hotkeys": []}"#;
+        let here = Settings { hotkeys: default_hotkeys(), ..Default::default() };
+        let mut s = Settings::restored(old, &here).unwrap().0;
+        assert_eq!((s.ocr_language.as_str(), s.exact_copy, &s.name_pattern), ("", false, &here.name_pattern));
+        assert!(s.hotkeys.iter().any(|h| h.action == Action::Ocr));
+        (s.ocr_language, s.exact_copy) = ("en".into(), true);
+        s.hotkeys.clear();
+        let text = serde_json::to_string(&s.for_file()).unwrap();
+        let mut next = Settings::parse(&text).unwrap();
+        assert!(!next.bring_up_to_date(&text, |_| true));
+        assert!(next.ocr_language == "en" && next.exact_copy && next.hotkeys.is_empty());
+        // The old address of one's own uploads isn't used for what goes by itself.
+        let theirs = r#"{"upload_image": true, "uploader": {"request_url": "https://theirs.example"}}"#;
+        assert!(!Settings::restored(theirs, &Settings { upload_image: true, ..here }).unwrap().0.upload_image);
     }
 
     /// A backup from a copy that wasn't installed doesn't switch these on again.

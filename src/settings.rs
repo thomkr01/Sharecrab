@@ -777,7 +777,7 @@ pub fn default_hotkeys() -> Vec<Hotkey> {
     all
 }
 
-fn text_hotkey() -> Hotkey {
+pub fn text_hotkey() -> Hotkey {
     Hotkey::new(Action::Ocr, true, true, false, VK_SNAPSHOT)
 }
 
@@ -1015,7 +1015,7 @@ impl Settings {
         let Some((mut s, text)) = Self::read_aloud(&Self::path()) else {
             return Settings::default();
         };
-        if s.bring_up_to_date(&text) {
+        if s.bring_up_to_date(&text, key_free) {
             s.save();
         }
         s

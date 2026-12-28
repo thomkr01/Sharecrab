@@ -1,11 +1,12 @@
 //! What settings of an earlier version get when this one reads them.
 
-use super::{key_free, leads_to_own_screenshots, text_hotkey, Hotkey, Service, Settings};
+use super::{leads_to_own_screenshots, text_hotkey, Hotkey, Service, Settings};
 use std::path::Path;
 
 impl Settings {
     /// Settings as they were in a file with this `text`. True when any changed.
-    pub(super) fn bring_up_to_date(&mut self, text: &str) -> bool {
+    /// `free`: whether these keys can be had.
+    pub fn bring_up_to_date(&mut self, text: &str, free: impl Fn(&Hotkey) -> bool) -> bool {
         // Settings saved before services existed: keep a custom uploader that was set up.
         if !text.contains("\"service\"") && !self.uploader.request_url.is_empty() {
             self.service = Service::Custom;
@@ -48,7 +49,7 @@ impl Settings {
         changed |= self.turn_gradients_off();
         changed |= self.read_own_language();
         changed |= self.name_the_program();
-        changed |= self.add_text_hotkey(key_free);
+        changed |= self.add_text_hotkey(free);
         changed
     }
 
@@ -88,7 +89,7 @@ impl Settings {
 
     /// Settings saved before the hotkey for reading text get it once, unless its keys are in use,
     /// here or in another program (`free` asks Windows).
-    fn add_text_hotkey(&mut self, free: fn(&Hotkey) -> bool) -> bool {
+    fn add_text_hotkey(&mut self, free: impl Fn(&Hotkey) -> bool) -> bool {
         if std::mem::replace(&mut self.text_hotkey_added, true) {
             return false;
         }
@@ -161,11 +162,10 @@ mod tests {
         // An older backup leaves the choice made here; a newer one brings its own.
         for on in [false, true] {
             let here = Settings { gradients: on, ..Default::default() };
-            let mut old = read(r#"{"gradients": true}"#);
-            old.keep_from(&here);
+            let mut old = Settings::restored(r#"{"gradients": true}"#, &here).unwrap().0;
             assert!(old.gradients == on && !old.turn_gradients_off());
             let mut newer = Settings { gradients: !on, ..Default::default() };
-            newer.keep_from(&here);
+            newer = Settings::restored(&serde_json::to_string(&newer).unwrap(), &here).unwrap().0;
             assert_eq!(newer.gradients, !on);
         }
     }
