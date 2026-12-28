@@ -82,6 +82,7 @@ fn start(target: &OsStr, remember: Option<PathBuf>) {
     std::thread::spawn(move || unsafe {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         let folder = Path::new(&target).is_dir();
+        let before = remember.as_ref().map(|path| shows(path)).unwrap_or_default();
         // Whatever is set up for folders can't be started: Windows' own.
         let ok = execute(&target, None) || folder && execute(OsStr::new("explorer.exe"), Some(&target));
         CoUninitialize();
@@ -92,7 +93,7 @@ fn start(target: &OsStr, remember: Option<PathBuf>) {
             come_forward(kind(&target), folder.then(|| PathBuf::from(&target)));
         }
         if let Some(path) = remember {
-            let shown = shown_in(&path);
+            let shown = shown_in(&path, &before);
             if let Ok(mut o) = OPENED.lock() {
                 match shown {
                     Some((w, title)) => o.insert(path, Place::Shown(w, title)),
@@ -103,17 +104,22 @@ fn start(target: &OsStr, remember: Option<PathBuf>) {
     });
 }
 
-/// The file manager's window that shows a folder just opened, once its title has settled.
-unsafe fn shown_in(path: &Path) -> Option<(isize, String)> {
-    let exe = program("Folder")?;
-    let name = path.file_name()?.to_string_lossy().to_lowercase();
+/// The file manager's windows whose title names this folder, with their titles.
+unsafe fn shows(path: &Path) -> Vec<(isize, String)> {
+    let (Some(exe), Some(name)) = (program("Folder"), path.file_name()) else { return Vec::new() };
+    let all = windows_of(&exe, Some(&name.to_string_lossy().to_lowercase()));
+    all.into_iter().filter_map(|w| Some((w as isize, title_of(w)?))).collect()
+}
+
+/// The file manager's window that shows a folder just opened, once its title has settled. (Not one that had its title
+/// `before`: that can be another folder, with this one's name in its own.)
+unsafe fn shown_in(path: &Path, before: &[(isize, String)]) -> Option<(isize, String)> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(3000) {
-        if let Some(w) = window_of(&exe, Some(&name)) {
-            let before = title_of(w);
+        if let Some((w, title)) = shows(path).into_iter().find(|w| !before.contains(w)) {
             std::thread::sleep(Duration::from_millis(300));
-            if let Some(now) = title_of(w).filter(|t| Some(t) == before.as_ref()) {
-                return Some((w as isize, now));
+            if title_of(w as HWND).as_ref() == Some(&title) {
+                return Some((w, title));
             }
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -379,10 +385,15 @@ unsafe fn raise(w: HWND) {
 
 /// The front-most window of a program; one whose title names the folder when that's known.
 unsafe fn window_of(exe: &Path, name: Option<&str>) -> Option<HWND> {
+    windows_of(exe, name).into_iter().next()
+}
+
+/// All of them, the front-most first.
+unsafe fn windows_of(exe: &Path, name: Option<&str>) -> Vec<HWND> {
     struct Find<'a> {
         exe: &'a Path,
         name: Option<&'a str>,
-        found: Option<HWND>,
+        found: Vec<HWND>,
     }
     unsafe extern "system" fn each(w: HWND, lp: LPARAM) -> i32 {
         let f = &mut *(lp as *mut Find);
@@ -393,10 +404,10 @@ unsafe fn window_of(exe: &Path, name: Option<&str>) -> Option<HWND> {
         if title == "program manager" || f.name.is_some_and(|x| !title.contains(x)) || !image_of(w).is_some_and(|p| same_file(&p, f.exe)) {
             return 1;
         }
-        f.found = Some(w);
-        0
+        f.found.push(w);
+        1
     }
-    let mut f = Find { exe, name, found: None };
+    let mut f = Find { exe, name, found: Vec::new() };
     EnumWindows(Some(each), &mut f as *mut Find as LPARAM);
     f.found
 }
