@@ -42,7 +42,7 @@ impl About {
         let video = Path::new(&self.path);
         let (dir, base) = (video.parent().unwrap_or(Path::new("")), video.file_stem().unwrap_or_default().to_string_lossy());
         let beside = |n: usize| crate::naming::named(dir, &base, &if n == 0 { String::new() } else { format!(" ({n})") }, "webp");
-        self.exact && !(0..).map(beside).take_while(|p| p.exists()).any(|p| moves(&p))
+        self.exact && !(0..100).map(beside).any(|p| moves(&p))
     }
 }
 
@@ -852,7 +852,10 @@ fn a_missing_exact_copy_is_known() {
     assert!(about.lacks_copy());
     std::fs::write(&second, b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0").unwrap();
     assert!(!about.lacks_copy());
-    [path.with_extension("webp"), second].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    // (The screenshot can be gone since.)
+    std::fs::remove_file(path.with_extension("webp")).unwrap();
+    assert!(!about.lacks_copy());
+    std::fs::remove_file(second).unwrap();
     // The note of a version that didn't write it says nothing about it.
     let mut old = serde_json::to_value(&about).unwrap();
     old.as_object_mut().unwrap().remove("exact");
