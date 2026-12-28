@@ -221,7 +221,7 @@ impl App {
             3 => {
                 let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080, ..Default::default() };
                 let named = |pattern: &str| {
-                    let number = if crate::naming::has_number(pattern) { crate::namecount::coming(&settings::data_dir()) } else { 0 };
+                    let number = if crate::naming::has_number(pattern) { crate::namecount::shown() } else { 0 };
                     crate::naming::expand(pattern, &info, number)
                 };
                 let name_sub = format!("Now: {}.png", named(&s.name_pattern));

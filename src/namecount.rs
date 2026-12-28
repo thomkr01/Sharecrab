@@ -10,6 +10,14 @@ pub fn coming(folder: &Path) -> u64 {
     std::fs::read_to_string(folder.join(FILE)).ok().and_then(|n| n.trim().parse::<u64>().ok()).unwrap_or(0).saturating_add(1)
 }
 
+/// The same for a page that is drawn again and again: read once a second.
+pub fn shown() -> u64 {
+    static SEEN: crate::locks::Mutex<Option<(std::time::Instant, u64)>> = crate::locks::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = seen.filter(|(at, _)| at.elapsed().as_secs() < 1);
+    seen.insert(fresh.unwrap_or_else(|| (std::time::Instant::now(), coming(&crate::settings::data_dir())))).1
+}
+
 /// The number for this name. The next one gets another.
 pub fn take(folder: &Path) -> u64 {
     // (What was given last: it goes on from there where the file can't be written.)
