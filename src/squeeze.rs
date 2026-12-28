@@ -82,7 +82,7 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<(u64, (u64, std::
         let _only = crate::os::files::Placing::start(path);
         let same = std::fs::read(path).is_ok_and(|now| now == png);
         checked();
-        same && crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || std::fs::rename(&tmp, path)).is_ok()
+        same && crate::savefile::when_free(crate::savefile::SHORT_WAIT, crate::os::files::used, || crate::os::files::put_over(&tmp, path)).is_ok()
     };
     if !placed {
         forget(path);

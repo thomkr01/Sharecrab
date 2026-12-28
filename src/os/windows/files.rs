@@ -69,6 +69,18 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     rename_with(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING)
 }
 
+/// It takes the place of a file that's there. Windows refuses alike when a program has that one open and when it can't
+/// be replaced at all: asking for the right to delete it tells them apart, so that the caller can wait.
+pub fn put_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to).or_else(|e| {
+        if used(&e) || !to.is_file() {
+            return Err(e);
+        }
+        let asked = OpenOptions::new().access_mode(windows_sys::Win32::Storage::FileSystem::DELETE).open(to);
+        asked.map(drop).and_then(|()| std::fs::rename(from, to))
+    })
+}
+
 fn rename_with(from: &Path, to: &Path, more: u32) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let (from, to) = (long(from)?, long(to)?);

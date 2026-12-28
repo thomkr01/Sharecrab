@@ -230,6 +230,11 @@ pub fn used_or_refused(e: &io::Error) -> bool {
     used(e) || e.kind() == io::ErrorKind::PermissionDenied
 }
 
+/// It takes the place of a file that's there.
+pub fn put_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// The new place is on another drive.
 pub fn on_other_drive(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices

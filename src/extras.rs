@@ -267,7 +267,7 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
         match std::fs::File::create_new(&out).map(drop) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => break Err(e.to_string()),
-            Ok(()) => break std::fs::rename(&made, &out).inspect_err(|_| _ = std::fs::remove_file(&out)).map(|()| out).map_err(|e| e.to_string()),
+            Ok(()) => break crate::savefile::put_kept(&made, &out).inspect_err(|_| _ = std::fs::remove_file(&out)).map(|()| out).map_err(|e| e.to_string()),
         }
     });
     // (It's in no list, so nothing would clear it.)

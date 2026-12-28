@@ -78,7 +78,7 @@ pub fn on_the_drive(made: &Path) -> std::io::Result<()> {
 
 /// The second half.
 pub fn put_kept(made: &Path, to: &Path) -> std::io::Result<()> {
-    let done = when_free(LONG_WAIT, crate::os::files::used, || std::fs::rename(made, to));
+    let done = when_free(LONG_WAIT, crate::os::files::used, || crate::os::files::put_over(made, to));
     done.inspect_err(|_| _ = std::fs::remove_file(made))
 }
 
@@ -128,7 +128,7 @@ impl Half {
 
     pub fn place(&self, path: &Path) -> std::io::Result<()> {
         let _only = Placing::start(path);
-        when_free(SHORT_WAIT, crate::os::files::used, || std::fs::rename(&self.0, path))
+        when_free(SHORT_WAIT, crate::os::files::used, || crate::os::files::put_over(&self.0, path))
     }
 }
 
@@ -237,6 +237,18 @@ pub mod tests {
         let kept = on_the_drive(&to);
         reads.join().unwrap();
         assert!(kept.is_ok() && to.exists());
+        // One whose place another takes, also when others may write in it (3), only not delete it.
+        for share in [1, 3] {
+            let reads = let_go_later(std::fs::File::options().read(true).share_mode(share).open(&to).unwrap());
+            let done = write_whole(&to, &[share as u8]);
+            reads.join().unwrap();
+            assert!(done.is_ok() && std::fs::read(&to).unwrap() == [share as u8]);
+        }
+        // One that stays in use is given up in time.
+        let held = std::fs::File::options().read(true).share_mode(1).open(&to).unwrap();
+        let since = std::time::Instant::now();
+        assert!(write_whole(&to, b"new").is_err() && since.elapsed() < 5 * SHORT_WAIT);
+        drop(held);
         std::fs::remove_file(&to).unwrap();
     }
 
