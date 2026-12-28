@@ -433,7 +433,8 @@ impl App {
                 return;
             }
         };
-        if let Some(ed) = &ed {
+        // (Also when it was drawn on and is being saved once more by now.)
+        if let Some(ed) = &self.editor {
             ed.update(cx, |ed, _| ed.is_saved_as(id, item.as_ref().map(|i| i.id)));
         }
         if let Some((says, wrong)) = says {

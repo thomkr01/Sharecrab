@@ -314,8 +314,11 @@ impl Editor {
 
     /// The picture that is saved under this number has this one now, or none: it was never changed.
     pub fn is_saved_as(&mut self, before: u64, now: Option<u64>) {
-        if self.saved == Some(before) {
-            self.saved = now;
+        // (Also the one from before a save that still runs, which can fail.)
+        for saved in [&mut self.saved, &mut self.before.0] {
+            if *saved == Some(before) {
+                *saved = now;
+            }
         }
     }
 
@@ -2365,6 +2368,22 @@ mod tests {
         let (a, b) = (pos2(10.0, 10.0), pos2(80.0, 60.0));
         (e.press, e.drag_start, e.live) = (Some((a, true)), Some(a), e.make(a, b));
         assert!(e.at_stake());
+    }
+
+    /// Renamed while a later save runs that then fails: it is still the saved one.
+    #[test]
+    fn a_renamed_file_is_known_after_a_failed_save() {
+        let mut e = white(200, 100);
+        let draw = |e: &mut Editor| {
+            let shape = e.make(pos2(10.0, 10.0), pos2(80.0, 60.0));
+            e.shapes.extend(shape);
+        };
+        e.mark_saved(5);
+        draw(&mut e);
+        e.mark_saved(6);
+        e.is_saved_as(5, Some(50));
+        e.not_saved(6);
+        assert_eq!(e.saved, Some(50));
     }
 
     /// A change that changes nothing is no step: what was undone can still come back.
