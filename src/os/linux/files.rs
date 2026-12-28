@@ -30,6 +30,11 @@ pub fn documents(_home: Option<&Path>) -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.documents)
 }
 
+/// ShareX's names for the folders of Windows mean nothing here.
+pub fn named_folder(_: &str) -> Option<PathBuf> {
+    None
+}
+
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.state)

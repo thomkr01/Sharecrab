@@ -510,8 +510,9 @@ pub fn expand_env(s: &str) -> String {
         match after.find('%') {
             Some(b) => {
                 let name = &after[..b];
-                match std::env::var(name) {
-                    Ok(v) if !name.is_empty() => out += &v,
+                let folder = crate::os::files::named_folder(name).and_then(|f| f.into_os_string().into_string().ok());
+                match folder.or_else(|| std::env::var(name).ok()) {
+                    Some(v) if !name.is_empty() => out += &v,
                     _ => {
                         out.push('%');
                         out += name;
@@ -658,7 +659,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     .iter()
                     .filter_map(|a| {
                         let name = a.get("Name")?.as_str()?.to_string();
-                        let program = a.get("Path")?.as_str()?.to_string();
+                        let program = expand_env(a.get("Path")?.as_str()?);
                         let args = a.get("Args").and_then(|x| x.as_str()).unwrap_or("\"%input\"").to_string();
                         let enabled = a.get("IsActive").and_then(|x| x.as_bool()).unwrap_or(false);
                         let hidden = a.get("HiddenWindow").and_then(|x| x.as_bool()).unwrap_or(false);

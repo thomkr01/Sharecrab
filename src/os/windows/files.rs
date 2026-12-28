@@ -300,19 +300,47 @@ pub enum KnownFolder {
     LocalAppData,
     Programs,
     Desktop,
+    Pictures,
+    Videos,
+    Music,
+    RoamingAppData,
     ProgramFiles,
+    ProgramFilesX86,
+}
+
+/// A folder by the name that ShareX writes for it, as in `%MyPictures%\Shots`. (They are those of .NET, and no
+/// variables of the environment.)
+pub fn named_folder(name: &str) -> Option<std::path::PathBuf> {
+    known_folder(match name.to_ascii_lowercase().as_str() {
+        "mypictures" => KnownFolder::Pictures,
+        "mydocuments" | "personal" => KnownFolder::Documents,
+        "desktop" | "desktopdirectory" => KnownFolder::Desktop,
+        "myvideos" => KnownFolder::Videos,
+        "mymusic" => KnownFolder::Music,
+        "userprofile" => KnownFolder::Profile,
+        "applicationdata" => KnownFolder::RoamingAppData,
+        "localapplicationdata" => KnownFolder::LocalAppData,
+        "programfiles" => KnownFolder::ProgramFiles,
+        "programfilesx86" => KnownFolder::ProgramFilesX86,
+        _ => return None,
+    })
 }
 
 pub fn known_folder(which: KnownFolder) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_Programs};
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_Videos};
     let id = match which {
         KnownFolder::Profile => &FOLDERID_Profile,
         KnownFolder::Documents => &FOLDERID_Documents,
         KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
         KnownFolder::Programs => &FOLDERID_Programs,
         KnownFolder::Desktop => &FOLDERID_Desktop,
+        KnownFolder::Pictures => &FOLDERID_Pictures,
+        KnownFolder::Videos => &FOLDERID_Videos,
+        KnownFolder::Music => &FOLDERID_Music,
+        KnownFolder::RoamingAppData => &FOLDERID_RoamingAppData,
         KnownFolder::ProgramFiles => &FOLDERID_ProgramFiles,
+        KnownFolder::ProgramFilesX86 => &FOLDERID_ProgramFilesX86,
     };
     unsafe {
         let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
