@@ -1107,6 +1107,14 @@ impl Editor {
         }
     }
 
+    /// (A step of its own, or undo takes the drawing before it too.)
+    fn restart_steps(&mut self) {
+        if self.step.next != 1 {
+            self.snapshot();
+            self.step.restart();
+        }
+    }
+
     /// Draws the shapes in first, so nothing drawn is lost, then cuts.
     fn crop(&mut self, area: Area) {
         let flat = render(RgbaImage::clone(&self.base), &self.shapes);
@@ -1806,7 +1814,7 @@ impl Editor {
             line.push(check("text-back", back, "Background", set).tip("Behind the text, light or dark by itself, so that it is easy to read").into_any_element());
         }
         if self.tool == Tool::Step && !has_sel {
-            line.extend([weak(format!("next: {}", self.step.next)).into_any_element(), btn("restart at 1").small().click(Self::act(cx, |e| e.step.restart())).into_any_element()]);
+            line.extend([weak(format!("next: {}", self.step.next)).into_any_element(), btn("restart at 1").small().click(Self::act(cx, |e| e.restart_steps())).into_any_element()]);
         }
         line
     }
@@ -2547,6 +2555,16 @@ mod tests {
         let mut e = white(200, 100);
         e.raster_op(Tool::Crop, pos2(0.0, 0.0), pos2(200.0, 100.0));
         assert!(!e.unsaved() && !e.steps.can_undo());
+    }
+
+    #[test]
+    fn a_restart_of_the_numbers_is_a_step_of_its_own() {
+        let mut e = white(200, 100);
+        e.commit(Shape::new(Kind::Step { series: 0, n: 1 }, pos2(50.0, 50.0), pos2(50.0, 50.0), STYLE));
+        e.step.next = 2;
+        e.restart_steps();
+        e.undo();
+        assert_eq!((e.shapes.len(), e.step.next), (1, 2));
     }
 
     #[test]
