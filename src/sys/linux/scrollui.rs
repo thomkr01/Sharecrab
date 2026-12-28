@@ -403,8 +403,7 @@ fn text_width(cx: &App) -> i32 {
     let fonts = cx.text_system();
     let (font, size) = (fonts.resolve_font(&gpui::font(icons::text_font())), px(bar::TEXT_SIZE as f32));
     let wide = |text: String| text.chars().map(|c| fonts.advance(font, size, c).map_or(size, |a| a.width)).fold(px(0.0), |a, b| a + b);
-    let texts = [bar::status(true, 30_000, 999, false), bar::status(false, 30_000, 999, false), bar::status(true, 30_000, 999, true), bar::holding(30_000)];
-    let text = texts.map(|text| f32::from(wide(format!("\u{2193} {text}")))).into_iter().fold(0.0, f32::max).ceil() as i32;
+    let text = bar::longest().map(|text| f32::from(wide(text))).into_iter().fold(0.0, f32::max).ceil() as i32;
     bar::TEXT_W.max(text + bar::TEXT_GAP.0 + bar::TEXT_GAP.1)
 }
 

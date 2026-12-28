@@ -39,7 +39,7 @@ fn time_width(limit: u64) -> i32 {
     if known.0 == limit {
         return known.1;
     }
-    let wide = TEXT_W.max(TEXT_X + measured(&text(&State { secs: limit, limit, ..Default::default() }, false)) + GAP);
+    let wide = TEXT_W.max(TEXT_X + measured(&text(&State { secs: limit, limit, ..Default::default() }, false), TEXT_SIZE, TIME_FONT) + GAP);
     KNOWN.set((limit, wide));
     wide
 }
@@ -47,15 +47,15 @@ fn time_width(limit: u64) -> i32 {
 /// After the time, before the first button.
 const GAP: i32 = 6;
 
-/// How wide a text of the bar is, in the bar's own units.
-fn measured(text: &str) -> i32 {
+/// How wide a text is in this size and font, in the units of a screen at 100 %.
+pub(super) fn measured(text: &str, high: i32, face: (&str, i32)) -> i32 {
     // (Drawn larger, so that a rounding of each letter counts little.)
     const LARGER: i32 = 4;
     let text: Vec<u16> = text.encode_utf16().collect();
     let mut size = SIZE { cx: 0, cy: 0 };
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
-        let font = font(TEXT_SIZE * LARGER, TIME_FONT);
+        let font = font(high * LARGER, face);
         let old = SelectObject(dc, font as _);
         GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
         SelectObject(dc, old);
@@ -369,7 +369,7 @@ mod tests {
     fn a_long_time_has_room() {
         for limit in [5400, 43_200, 86_400] {
             let s = State { secs: limit, limit, ..Default::default() };
-            assert!(TEXT_X + measured(&text(&s, false)) < left(&s), "{limit}: {}", left(&s));
+            assert!(TEXT_X + measured(&text(&s, false), TEXT_SIZE, TIME_FONT) < left(&s), "{limit}: {}", left(&s));
         }
         assert_eq!(left(&State { limit: 60, ..Default::default() }), TEXT_W);
     }

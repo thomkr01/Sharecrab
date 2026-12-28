@@ -5,7 +5,7 @@
 
 use crate::capture::Rect;
 use crate::locks::Mutex;
-use crate::scrollcap::{bar::{self, labels, status, BUTTONS, H, TEXT_W}, step, turned, Command, EDGE, EDGE_LINE};
+use crate::scrollcap::{bar::{self, labels, status, BUTTONS, H}, step, turned, Command, EDGE, EDGE_LINE};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -64,7 +64,7 @@ pub unsafe fn show(area: Rect, auto: bool) -> Option<HWND> {
     let round: u32 = 2;
     windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 33, &round as *const u32 as _, 4);
     let k = scale(hwnd);
-    let (w, h) = (((TEXT_W + BUTTONS.iter().sum::<i32>()) as f32 * k) as i32, (H as f32 * k) as i32);
+    let (w, h) = (((text_w() + BUTTONS.iter().sum::<i32>()) as f32 * k) as i32, (H as f32 * k) as i32);
     let mon = MonitorFromPoint(POINT { x: area.x + area.w / 2, y: area.y + area.h / 2 }, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -253,9 +253,20 @@ pub unsafe fn pump() -> Vec<usize> {
     hotkeys
 }
 
+const FONT: (&str, i32) = ("Segoe UI", 400);
+
+/// The room for the text: it says how to end the capture, so none of it is cut off.
+fn text_w() -> i32 {
+    static KNOWN: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        let text = bar::longest().iter().map(|text| super::recbar::measured(text, bar::TEXT_SIZE, FONT)).max().unwrap_or(0);
+        bar::TEXT_W.max(text + bar::TEXT_GAP.0 + bar::TEXT_GAP.1)
+    })
+}
+
 /// Which button is at x (window pixels), if any.
 fn button_at(x: i32, k: f32) -> Option<usize> {
-    let mut left = (TEXT_W as f32 * k) as i32;
+    let mut left = (text_w() as f32 * k) as i32;
     for (i, w) in BUTTONS.iter().enumerate() {
         let right = left + (*w as f32 * k) as i32;
         if x >= left && x < right {
@@ -308,7 +319,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
     FillRect(mem, &r, bg);
     DeleteObject(bg as _);
     let px = |v: i32| (v as f32 * k) as i32;
-    let font = CreateFontW(-px(bar::TEXT_SIZE), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    let font = CreateFontW(-px(bar::TEXT_SIZE), 0, 0, 0, FONT.1, 0, 0, 0, 1, 0, 0, 5, 0, wide(FONT.0).as_ptr());
     let of = SelectObject(mem, font as _);
     SetBkMode(mem, TRANSPARENT as _);
     let (text, auto) = SHOWN.with(|s| {
@@ -320,9 +331,9 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         let v: Vec<u16> = t.encode_utf16().collect();
         DrawTextW(mem, v.as_ptr(), v.len() as i32, &mut rc, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
-    draw(&text, RECT { left: px(bar::TEXT_GAP.0), top: 0, right: px(TEXT_W - bar::TEXT_GAP.1), bottom: r.bottom }, rgb(bar::TEXT), DT_LEFT | DT_END_ELLIPSIS);
+    draw(&text, RECT { left: px(bar::TEXT_GAP.0), top: 0, right: px(text_w() - bar::TEXT_GAP.1), bottom: r.bottom }, rgb(bar::TEXT), DT_LEFT | DT_END_ELLIPSIS);
     let main = crate::icons::screen_palette().select;
-    let mut left = px(TEXT_W);
+    let mut left = px(text_w());
     for (i, (label, bw)) in labels(auto).iter().zip(BUTTONS).enumerate() {
         let right = left + px(bw);
         let (beside, above) = bar::BUTTON_GAP;
@@ -380,10 +391,10 @@ mod tests {
 
     #[test]
     fn buttons_follow_the_text() {
-        assert_eq!(button_at(TEXT_W + 1, 1.0), Some(0));
-        assert_eq!(button_at(TEXT_W + BUTTONS[0] + 1, 1.0), Some(1));
-        assert_eq!(button_at(TEXT_W + BUTTONS[0] + BUTTONS[1] + 1, 1.0), Some(2));
-        assert_eq!(button_at(TEXT_W + 273, 1.0), Some(3));
+        assert_eq!(button_at(text_w() + 1, 1.0), Some(0));
+        assert_eq!(button_at(text_w() + BUTTONS[0] + 1, 1.0), Some(1));
+        assert_eq!(button_at(text_w() + BUTTONS[0] + BUTTONS[1] + 1, 1.0), Some(2));
+        assert_eq!(button_at(text_w() + 273, 1.0), Some(3));
         assert_eq!(button_at(5, 1.0), None);
     }
 }
@@ -397,7 +408,7 @@ mod picture {
         unsafe {
             for (auto, gap) in [(false, false), (true, false), (false, true)] {
                 SHOWN.with(|s| *s.borrow_mut() = Shown { text: status(auto, 4210, 7, gap), auto });
-                let (w, h) = (TEXT_W + BUTTONS.iter().sum::<i32>(), H);
+                let (w, h) = (text_w() + BUTTONS.iter().sum::<i32>(), H);
                 let screen = GetDC(null_mut());
                 let mem = CreateCompatibleDC(screen);
                 let bmp = CreateCompatibleBitmap(screen, w, h);
@@ -417,7 +428,7 @@ mod picture {
                 };
                 assert_eq!(at(2, 2), [0x26, 0x26, 0x28]);
                 let main = crate::icons::screen_palette().select;
-                assert_eq!(at(TEXT_W + BUTTONS[0] + 6, 8), [main.r(), main.g(), main.b()], "Done is the main one");
+                assert_eq!(at(text_w() + BUTTONS[0] + 6, 8), [main.r(), main.g(), main.b()], "Done is the main one");
                 if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
                     let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
                         let [r, g, b] = at(x as i32, y as i32);
