@@ -313,6 +313,7 @@ impl Part {
             };
             let picture = b.track == blocks.picture;
             if picture && b.time.saturating_sub(until) > far {
+                past = true;
                 break;
             }
             if b.time < key || (!picture && b.time >= until) {
@@ -344,7 +345,9 @@ impl Part {
         let cues = self.at;
         let list = el(CUES, &std::mem::take(&mut self.cues));
         self.add(&list)?;
-        let length = self.ends.at();
+        // (The last picture stands until the next one, which isn't here, or as long as the file says.)
+        let said = float(&blocks.info, LENGTH).filter(|_| all && !crate::mkvcues::was_cut(from)).map_or(0, |l| l as i64);
+        let length = self.ends.at().max(if past { until } else { said.min(until) } - key);
         self.out.seek(SeekFrom::Start(segment + 4))?;
         self.out.write_all(&(self.at | 1 << 56).to_be_bytes())?;
         self.out.write_all(&self::top(blocks, cues, length as f64))?;
@@ -467,7 +470,7 @@ mod tests {
         let two = [num(0xE7, i64::MAX as u64), simple(block(2, 0, 0))].concat();
         std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info.clone(), tracks.clone(), el(CLUSTER, &one), el(CLUSTER, &two)].concat())].concat()).unwrap();
         assert_eq!(length(&file), Some(20.));
-        assert_eq!(copy(&file, &to, 3.3, 3.4), Ok((0.05, true)));
+        assert_eq!(copy(&file, &to, 3.3, 3.4), Ok((0.1, true)));
         assert_eq!(all(&to).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(2, 0), (1, 50)]);
         assert_eq!(copy(&file, &to, 15., 0.), Ok((16.7, false)));
         assert_eq!(copy(&file, &to, 0., 1.), Err("There is no picture in that part.".into()));
@@ -478,6 +481,16 @@ mod tests {
         let ahead = [num(0xE7, 0), simple(block(2, 0, 0x80)), simple(block(1, 6000, 0x80)), simple(block(2, 500, 0))].concat();
         std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info, tracks, el(CLUSTER, &ahead)].concat())].concat()).unwrap();
         assert_eq!([5., 6.].map(|by| picture_times(&file, by)), [false, true].map(|in_step| Some((vec![0., 0.5], in_step))));
+        // A picture that stands at the end does so until then, whether the file says its length or not.
+        for said in [Some(40_000.), None] {
+            let info = el(INFO, &[num(SCALE, 1_000_000), said.map_or(Vec::new(), |l| real(LENGTH, l))].concat());
+            let some = [num(0xE7, 0), simple(block(2, 0, 0x80)), simple(block(2, 100, 0)), simple(block(2, 25_000, 0))].concat();
+            std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info, el(TRACKS, &track(2, 1, b"V_VP9")), el(CLUSTER, &some)].concat())].concat()).unwrap();
+            assert_eq!(copy(&file, &to, 0., 20.), Ok((20., true)));
+            if said.is_some() {
+                assert_eq!(copy(&file, &to, 0., 0.), Ok((40., true)));
+            }
+        }
         [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 }
