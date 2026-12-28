@@ -702,6 +702,9 @@ pub const FINISHING: &str = "SharecrabFinishing";
 /// Seconds that it gets. (A capture, a recording and the work after them may take 3 minutes each.)
 pub const FINISHING_TAKES: u64 = 550;
 
+/// Held by every Sharecrab that is on its way out, until it's gone.
+pub const LEAVING: &str = "SharecrabLeaving";
+
 pub use crate::sys::once::{held, only_setup};
 
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

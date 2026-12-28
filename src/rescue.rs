@@ -48,14 +48,17 @@ pub fn wait_for_the_old(args: &[String], quiet: bool, command: bool) -> Result<(
         // (Its input ends a moment before the rest of it is gone.)
         std::thread::sleep(Duration::from_millis(500));
     }
+    // (One without work to finish still has its name for a moment.)
+    let gone = || _ = free_within(crate::updates::LEAVING, Duration::from_secs(10));
     if command {
-        return if free_within(crate::updates::FINISHING, Duration::from_secs(8)) { Ok(()) } else { Err(format!("{} is still finishing its last work, such as an upload, or asks you something in its window. Try again when that is done.", crate::APP_NAME)) };
+        return if free_within(crate::updates::FINISHING, Duration::from_secs(8)) { Ok(gone()) } else { Err(format!("{} is still finishing its last work, such as an upload, or asks you something in its window. Try again when that is done.", crate::APP_NAME)) };
     }
     if quiet || !free_within(crate::updates::FINISHING, Duration::from_secs(2)) {
         let _says = (!quiet).then(|| crate::sys::Meanwhile::say(&format!("{0} is still finishing its last work, such as an upload, or asks you something in its window. It starts by itself when that is done.", crate::APP_NAME)));
         // (After that it hangs, and the start goes on as with any other that runs.)
         free_within(crate::updates::FINISHING, Duration::from_secs(crate::updates::FINISHING_TAKES));
     }
+    gone();
     Ok(())
 }
 

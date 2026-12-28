@@ -55,6 +55,8 @@ impl App {
         if self.at_work() || self.holds() {
             crate::updates::only_setup(crate::updates::FINISHING);
         }
+        // (After the other: a start between the two waits long enough.)
+        crate::updates::only_setup(crate::updates::LEAVING);
         self.end(cx);
     }
 
