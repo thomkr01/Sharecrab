@@ -287,7 +287,7 @@ pub fn picked_colour(shared: &Arc<Shared>, [r, g, b]: [u8; 3]) {
     let hex = format!("#{r:02X}{g:02X}{b:02X}");
     let shared = shared.clone();
     tasks::after_saves(move || {
-        let copied = tasks::copy_text(&hex);
+        let copied = tasks::put_text(&hex);
         shared.send(Event::ColorPicked(hex, copied));
     });
 }
@@ -442,7 +442,7 @@ fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Se
                 let text = format!("{} \u{00D7} {} px", sel.w, sel.h);
                 let shared = shared.clone();
                 tasks::after_saves(move || {
-                    let copied = if tasks::copy_text(&text) { " (copied)" } else { "" };
+                    let copied = if tasks::put_text(&text) { " (copied)" } else { "" };
                     shared.send(Event::Status(format!("{text}{copied} \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
                 });
             }

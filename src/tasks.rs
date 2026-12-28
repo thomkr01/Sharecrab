@@ -134,7 +134,7 @@ pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage, by_itself: ByItself) {
         let result = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, s.ocr_single_line);
         after_saves(move || {
             let result = result.map(|text| {
-                let copied = s.ocr_auto_copy && !text.trim().is_empty() && copy_text(&text);
+                let copied = s.ocr_auto_copy && !text.trim().is_empty() && put_text(&text);
                 (text, copied)
             });
             shared.send(Event::OcrText(result, by_itself));
@@ -979,6 +979,11 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
 /// Whether the text is on the clipboard now: say "copied" only then.
 pub fn copy_text(text: &str) -> bool {
     crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    put_text(text)
+}
+
+/// The same as a step of `after_saves`: what was asked for after it comes after it, so it isn't counted (`texts`).
+pub fn put_text(text: &str) -> bool {
     copied(Code::CopyText, crate::sys::clipboard::text(text))
 }
 
@@ -987,12 +992,14 @@ fn copied<E: std::fmt::Display>(code: Code, done: Result<(), E>) -> bool {
     done.map_err(|e| faults::log(code, e)).is_ok()
 }
 
-/// The file itself on the clipboard, ready to paste into a folder, chat or e-mail.
-pub fn copy_file(path: &Path) -> bool {
-    copy_files(&[path])
+/// The files themselves on the clipboard, ready to paste into a folder, chat or e-mail.
+pub fn copy_files(paths: &[&Path]) -> bool {
+    crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    put_files(paths)
 }
 
-pub fn copy_files(paths: &[&Path]) -> bool {
+/// As `put_text`.
+fn put_files(paths: &[&Path]) -> bool {
     copied(Code::CopyText, crate::sys::clipboard::files(paths))
 }
 
@@ -1138,13 +1145,13 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         }
     };
     if st.copy_file_path {
-        copy(copy_text, &item.path);
+        copy(put_text, &item.path);
     }
     if st.copy_folder_path {
-        copy(copy_text, &path.parent().unwrap_or(&path).display().to_string());
+        copy(put_text, &path.parent().unwrap_or(&path).display().to_string());
     }
     if st.copy_file {
-        copy(|file| copy_file(Path::new(file)), &item.path);
+        copy(|file| put_files(&[Path::new(file)]), &item.path);
     }
     tell_codes();
     if st.show_in_folder {
@@ -1250,6 +1257,32 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It would hold back a picture that was asked for before it.
+    #[test]
+    fn only_what_is_copied_beside_the_queue_counts() {
+        const NAME: &str = "tasks::tests::only_what_is_copied_beside_the_queue_counts";
+        let Some(home) = crate::oldfiles::in_a_folder_of_its_own(NAME) else { return };
+        let texts = || crate::working::TEXTS.load(std::sync::atomic::Ordering::SeqCst);
+        let settings = Settings { screenshots_folder: home.join("shots").to_string_lossy().into(), ..Default::default() };
+        let shared = Arc::new(Shared { settings: Mutex::new(settings), tx: Mutex::new(std::sync::mpsc::channel().0), wake: Default::default() });
+        let before = texts();
+        after_capture_with(&shared, RgbaImage::new(4, 4), NameInfo::default(), false, "Region", Steps { save: true, copy_file_path: true, ..Default::default() });
+        crate::actions::picked_colour(&shared, [1, 2, 3]);
+        saves_done();
+        assert_eq!(texts(), before);
+        copy_files(&[Path::new("/nowhere/a.png")]);
+        assert_ne!(texts(), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_programs_folder_is_known_in_any_case() {
+        for name in ["%WINDIR%", "%WinDir%", "%windir%", "%AppData%"] {
+            let a = crate::settings::ExternalAction { name: String::new(), program: format!(r"{name}\x.exe"), args: String::new(), enabled: true, hidden: false };
+            assert!(!a.command(std::path::Path::new("a.png")).0.contains('%'), "{name}");
+        }
+    }
 
     #[test]
     fn a_text_copied_since_stays() {
