@@ -87,7 +87,10 @@ pub(crate) fn note_in(folder: &Path, about: &About) -> io::Result<Note> {
 
 fn write(mut file: &File, about: &About) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
-    file.write_all(&serde_json::to_vec(about)?)?;
+    let text = serde_json::to_vec(about)?;
+    file.write_all(&text)?;
+    // (The one before can have been longer.)
+    file.set_len(text.len() as u64)?;
     file.sync_all()
 }
 
@@ -437,6 +440,27 @@ mod tests {
             !matches!(found, Found::Later)
         });
         found
+    }
+
+    /// A start that can't finish it leaves a note that the next one can read, also when it says less than before.
+    #[test]
+    fn a_shorter_note_can_be_read_again() {
+        let dir = own_folder("shorter");
+        let (film, copys) = (dir.join("film.mp4"), dir.join("pictures.tmp"));
+        std::fs::write(&film, b"half a film").unwrap();
+        std::fs::write(&copys, b"pictures").unwrap();
+        let about = About { path: film.to_string_lossy().into_owned(), exact: true, copys: Some(copys.to_string_lossy().into_owned()), ..Default::default() };
+        let runs = note_in(&dir.join("notes"), &about).unwrap();
+        let path = runs.path.clone();
+        std::mem::ManuallyDrop::new(runs).file = None;
+        let Found::BrokeOff(mut about, note, file) = settled(&path) else { panic!() };
+        about.no_room += 1;
+        write(&file, &about).unwrap();
+        note.stays();
+        drop(file);
+        let Found::BrokeOff(about, ..) = settled(&path) else { panic!() };
+        assert!(about.exact && about.no_room == 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn own_folder(name: &str) -> PathBuf {
