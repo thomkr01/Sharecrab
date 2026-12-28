@@ -313,6 +313,10 @@ pub fn capture_loop(
     let mut says = None;
     while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
+        // (Stopped meanwhile: what comes up then isn't to be in it.)
+        if !goes_on(&stop, last_time >= 0, begun) {
+            break;
+        }
         if films.is_none() && tried.elapsed() >= TRY_AGAIN {
             if wanted.is_empty() {
                 wanted = told(parts(area)).unwrap_or_default();

@@ -403,6 +403,8 @@ fn tell_missing(shared: &Shared, clips: &Clips) {
 
 pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
     let over = Over(shared.clone());
+    // (Before the card about it comes up, which would be in the last picture.)
+    rec.native.film_no_more();
     crate::working::spawn_as(Code::Record, move || {
         // (Named here, or it would go before this thread begins.)
         let note = rec.note;

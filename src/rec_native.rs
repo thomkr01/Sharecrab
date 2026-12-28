@@ -266,9 +266,14 @@ impl NativeRec {
         self.encoder.as_ref().is_some_and(|h| h.is_finished())
     }
 
+    /// Nothing is filmed from now on. (`finish` waits for the rest.)
+    pub fn film_no_more(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
     /// Stop and wait for the file to be finished.
     pub fn finish(mut self) -> Result<Done, String> {
-        self.stop.store(true, Ordering::SeqCst);
+        self.film_no_more();
         let broke = self.capture.take().is_some_and(|c| c.join().is_err());
         let (frames, mut cut, silent) = match self.encoder.take() {
             Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
