@@ -263,12 +263,13 @@ pub(super) fn strip(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn hash(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let h = it::hashes(job.first()?)?;
-    out.text = h.iter().map(|(k, v)| format!("{k:8} {v}\n")).collect();
     let expected = job.with.expected.trim().to_ascii_lowercase();
+    // (It can have the name of its kind or of the file beside it, as it is published.)
+    let words: Vec<&str> = expected.split(|c: char| !c.is_ascii_hexdigit()).collect();
+    let h = it::hashes(job.first()?, words.iter().any(|word| word.len() == 128))?;
+    out.text = h.iter().map(|(k, v)| format!("{k:8} {v}\n")).collect();
     if !expected.is_empty() {
-        // (It can have the name of its kind or of the file beside it, as it is published.)
-        match h.iter().find(|x| expected.split(|c: char| !c.is_ascii_hexdigit()).any(|word| word == x.1)) {
+        match h.iter().find(|x| words.contains(&x.1.as_str())) {
             Some((k, _)) => out.text.push_str(&format!("\nMatches ({k}).")),
             None => out.error = Some("It doesn't match the expected fingerprint.".into()),
         }

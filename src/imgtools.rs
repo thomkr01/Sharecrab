@@ -843,17 +843,22 @@ fn crc32(data: &[u8]) -> u32 {
     crc.sum()
 }
 
-/// SHA-256, SHA-1, MD5 and CRC-32 of a file, read in pieces. Each piece goes to all four at the same time.
-pub fn hashes(path: &Path) -> Result<Vec<(&'static str, String)>, String> {
+/// SHA-256, SHA-1, MD5 and CRC-32 of a file, and SHA-512 if it's asked for, as that is the slowest one. The file is
+/// read in pieces, and each piece goes to all of them at the same time.
+pub fn hashes(path: &Path, with_512: bool) -> Result<Vec<(&'static str, String)>, String> {
     use sha2::Digest;
     use std::io::Read;
     use crate::locks::Mutex;
     const PIECE: usize = 4 << 20;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut s512 = sha2::Sha512::new();
     let (mut s256, mut s1, mut m5, mut crc) = (sha2::Sha256::new(), sha1::Sha1::new(), md5::Md5::new(), flate2::Crc::new());
     // (The slowest ones first.)
-    let all: [Mutex<Box<dyn FnMut(&[u8]) + Send + '_>>; 4] =
-        [Mutex::new(Box::new(|p| m5.update(p))), Mutex::new(Box::new(|p| s1.update(p))), Mutex::new(Box::new(|p| s256.update(p))), Mutex::new(Box::new(|p| crc.update(p)))];
+    let mut all: Vec<Mutex<Box<dyn FnMut(&[u8]) + Send + '_>>> =
+        vec![Mutex::new(Box::new(|p| m5.update(p))), Mutex::new(Box::new(|p| s1.update(p))), Mutex::new(Box::new(|p| s256.update(p))), Mutex::new(Box::new(|p| crc.update(p)))];
+    if with_512 {
+        all.insert(0, Mutex::new(Box::new(|p| s512.update(p))));
+    }
     let mut piece = Vec::new();
     loop {
         piece.clear();
@@ -867,7 +872,11 @@ pub fn hashes(path: &Path) -> Result<Vec<(&'static str, String)>, String> {
     }
     drop(all);
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    Ok(vec![("SHA-256", hex(&s256.finalize())), ("SHA-1", hex(&s1.finalize())), ("MD5", hex(&m5.finalize())), ("CRC-32", format!("{:08x}", crc.sum()))])
+    let mut sums = vec![("SHA-256", hex(&s256.finalize())), ("SHA-1", hex(&s1.finalize())), ("MD5", hex(&m5.finalize())), ("CRC-32", format!("{:08x}", crc.sum()))];
+    if with_512 {
+        sums.push(("SHA-512", hex(&s512.finalize())));
+    }
+    Ok(sums)
 }
 
 /// A folder's contents as an indented text list with sizes.
@@ -1266,7 +1275,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("inner")).unwrap();
         let t = dir.join("inner").join("a.txt");
         std::fs::write(&t, b"123456789").unwrap();
-        let h = hashes(&t).unwrap();
+        let h = hashes(&t, false).unwrap();
         assert_eq!(h[0].1, "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225");
         assert_eq!(h[1].1, "f7c3bc1d808e04732adf679965ccc34ca7ae3441");
         assert_eq!(h[2].1, "25f9e794323b453885f5181f1b624d0b");
@@ -1435,11 +1444,11 @@ mod colour_tests {
             let data: Vec<u8> = (0..long).map(|i| (i * 2_654_435_761 >> 13) as u8).collect();
             std::fs::write(&file, &data).unwrap();
             let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-            let right = [hex(&sha2::Sha256::digest(&data)), hex(&sha1::Sha1::digest(&data)), hex(&md5::Md5::digest(&data)), format!("{:08x}", crc32(&data))];
-            assert_eq!(hashes(&file).unwrap().into_iter().map(|h| h.1).collect::<Vec<_>>(), right, "{long} bytes");
+            let right = [hex(&sha2::Sha256::digest(&data)), hex(&sha1::Sha1::digest(&data)), hex(&md5::Md5::digest(&data)), format!("{:08x}", crc32(&data)), hex(&sha2::Sha512::digest(&data))];
+            assert_eq!(hashes(&file, true).unwrap().into_iter().map(|h| h.1).collect::<Vec<_>>(), right, "{long} bytes");
         }
         std::fs::write(&file, "123456789").unwrap();
-        assert_eq!(hashes(&file).unwrap()[3].1, "cbf43926");
+        assert_eq!(hashes(&file, false).unwrap()[3].1, "cbf43926");
         let _ = std::fs::remove_file(&file);
     }
 

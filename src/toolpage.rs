@@ -479,7 +479,8 @@ mod tests {
             out.error.is_none()
         };
         assert!(right(sum.to_uppercase()) && right(format!("sha256:{sum}")) && right(format!("{sum}  abc.txt")));
-        assert!(!right("0".repeat(64)));
+        assert!(right(concat!("SHA512 (abc.txt) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a", "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f").into()));
+        assert!(!right("0".repeat(64)) && !right("0".repeat(128)));
         std::fs::remove_file(&file).unwrap();
     }
 
