@@ -194,6 +194,19 @@ impl Surface for Pixmap {
     }
 }
 
+/// Just these shapes on a see-through background, cut to their size and to the picture (`within`).
+#[cfg_attr(test, allow(dead_code))]
+pub fn drawing_picture(shapes: &[Shape], within: Rect) -> Option<RgbaImage> {
+    let r = shapes.iter().map(Shape::outer_bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite())?;
+    // (Only that part is drawn: moved by whole pixels, it looks the same.)
+    let all = Rect::from_min_max(Pos2::new(r.min.x.floor(), r.min.y.floor()), Pos2::new(r.max.x.ceil(), r.max.y.ceil()));
+    // (What lies beside the picture isn't cut.)
+    let cut = Some(all.intersect(within)).filter(|r| r.width() >= 1.0 && r.height() >= 1.0).unwrap_or(all);
+    let mut shapes = shapes.to_vec();
+    shapes.iter_mut().for_each(|s| s.shift(-cut.min.to_vec2()));
+    Some(render(RgbaImage::new(cut.width() as u32, cut.height() as u32), &shapes))
+}
+
 /// Draw the shapes into the picture at full resolution.
 pub fn render(base: RgbaImage, shapes: &[Shape]) -> RgbaImage {
     let (w, h) = base.dimensions();

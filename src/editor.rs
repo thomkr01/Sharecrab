@@ -21,7 +21,7 @@ use crate::icons::{geo::*, *};
 use crate::zoom::{self, Zoomed};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, Window};
 use crate::letters::{lift, text_rect};
-use paint::{render, Screen};
+use paint::{drawing_picture, render, Screen};
 use pen::Hand;
 use shapes::{corners, grows, keep_proportions, norm_angle, piece, seg_near, Can, Drawn, Kind, Place, Shape, Style};
 use steps::{State, Steps};
@@ -426,26 +426,12 @@ impl Editor {
         *clip() = picked.clone();
         self.paste_count = 0;
         #[cfg(not(test))]
-        if let Some(img) = self.drawing_picture(&picked) {
+        if let Some(img) = drawing_picture(&picked, self.area()) {
             if let Err(e) = crate::tasks::copy_image(&img) {
                 faults::report(Code::CopyPicture, e);
             }
         }
         true
-    }
-
-    /// Just these shapes on a see-through background, cut to their size.
-    #[cfg_attr(test, allow(dead_code))]
-    fn drawing_picture(&self, shapes: &[Shape]) -> Option<RgbaImage> {
-        let r = shapes.iter().map(Shape::outer_bounds).reduce(|a, b| a.union(b))?.intersect(self.area());
-        if !r.is_finite() || r.width() < 1.0 || r.height() < 1.0 {
-            return None;
-        }
-        // (Only that part is drawn: moved by whole pixels, it looks the same.)
-        let cut = Rect::from_min_max(pos2(r.min.x.floor(), r.min.y.floor()), pos2(r.max.x.ceil(), r.max.y.ceil())).intersect(self.area());
-        let mut shapes = shapes.to_vec();
-        shapes.iter_mut().for_each(|s| s.shift(-cut.min.to_vec2()));
-        Some(render(RgbaImage::new(cut.width() as u32, cut.height() as u32), &shapes))
     }
 
     /// Put copies of shapes in, moved by `d`, and select them.
@@ -2553,6 +2539,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_drawing_beside_the_picture_is_copied_too() {
+        let beside = Shape::new(Kind::Rect, pos2(110.0, 90.0), pos2(130.0, 110.0), STYLE);
+        assert!(drawing_picture(&[beside], white(100, 80).area()).is_some());
+    }
+
     /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
     /// picture as it was taken (whose window's title can hold what was covered).
     #[test]
@@ -3518,7 +3510,7 @@ mod tests {
         assert!(e.copy_selected());
         e.delete_selected();
         assert_eq!(e.shapes.len(), 4);
-        let pic = e.drawing_picture(&[e.shapes[0].clone()]).unwrap();
+        let pic = drawing_picture(&[e.shapes[0].clone()], e.area()).unwrap();
         assert_eq!(pic.dimensions(), (54, 34), "the box with its line, cut to size");
         assert_eq!(pic.get_pixel(27, 17)[3], 0, "see-through inside");
         // Each is the part of the whole drawing where it is, also at an edge and between the pixels.
@@ -3528,7 +3520,7 @@ mod tests {
             let r = shape.outer_bounds().intersect(e.area());
             let (x, y) = (r.min.x.floor() as u32, r.min.y.floor() as u32);
             let some = [shape];
-            let (got, all) = (e.drawing_picture(&some).unwrap(), render(RgbaImage::new(w, h), &some));
+            let (got, all) = (drawing_picture(&some, e.area()).unwrap(), render(RgbaImage::new(w, h), &some));
             for (at_x, at_y, p) in got.enumerate_pixels() {
                 let right = all.get_pixel(x + at_x, y + at_y);
                 assert!(p.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 2), "{p:?} is not {right:?} at {at_x}, {at_y}");
