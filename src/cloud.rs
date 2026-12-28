@@ -408,9 +408,17 @@ fn granted(v: &serde_json::Value) -> Result<Access, String> {
     Ok((token, SystemTime::now() + std::time::Duration::from_secs(lasts)))
 }
 
+/// What to say of a sign-in that the desktop's password store holds and didn't give: the person closed its question.
+pub fn locked(what: &str) -> String {
+    format!("The sign-in to {what} is kept, but the password store didn't give it. Unlock the store, then try again.")
+}
+
 /// A fresh access token from the kept sign-in.
 fn access(s: &Settings, svc: Service, k: &Account) -> Result<Access, String> {
-    let refresh = kept(svc.short()).ok_or_else(|| format!("Not signed in to {} yet: sign in under Settings › Destinations.", svc.short()))?;
+    let refresh = kept(svc.short()).ok_or_else(|| match crate::os::secrets::has(svc.short()) {
+        true => locked(svc.short()),
+        false => format!("Not signed in to {} yet: sign in under Settings › Destinations.", svc.short()),
+    })?;
     let (id, secret) = keys(s, k);
     let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh.clone()), ("client_id", id)];
     if !secret.is_empty() {

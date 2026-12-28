@@ -35,7 +35,11 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
         }]
     })
     .to_string();
-    answered(s.ai_endpoint.trim(), crate::cloud::kept(KEY_NAME), body, SILENT)
+    let key = crate::cloud::kept(KEY_NAME);
+    if key.is_none() && crate::os::secrets::has(KEY_NAME) {
+        return Err(crate::cloud::locked("the service"));
+    }
+    answered(s.ai_endpoint.trim(), key, body, SILENT)
 }
 
 /// How long the service can say nothing, before its answer or in the middle of it. A model on this PC can think
