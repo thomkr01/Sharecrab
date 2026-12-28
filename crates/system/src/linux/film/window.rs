@@ -306,6 +306,10 @@ impl<F: Changing> Film for Own<F> {
         })
     }
 
+    fn comes_back(&self) -> bool {
+        self.film.comes_back()
+    }
+
     fn pointer(&self) -> Option<((i32, i32), bool)> {
         let ((x, y), held) = self.film.pointer()?;
         Some(((x - self.corner.0, y - self.corner.1), held))

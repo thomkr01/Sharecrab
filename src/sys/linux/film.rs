@@ -411,6 +411,8 @@ pub fn capture_loop(
             (broken, any, tried) = (films.take(), false, Instant::now());
             made -= 1; // that buffer is gone; another may be made
             continue;
+        } else if !seen.is_empty() && films.as_ref().is_some_and(|f| f.parts.iter().any(|(_, film)| film.comes_back())) {
+            buf.clone_from(&seen);
         }
         if buf == seen && !refresh && cam_now == cam_was && ring_now == ring_was {
             // Something changed elsewhere on the screen.

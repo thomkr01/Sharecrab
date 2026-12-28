@@ -43,6 +43,11 @@ pub trait Film: Send {
         self.hold(part, &mut |read| read(part, into, stride))
     }
 
+    /// Whether the newest picture can be empty: the window came back just now, and hasn't drawn itself yet.
+    fn comes_back(&self) -> bool {
+        false
+    }
+
     /// Where the pointer was at the last `look`, in the screen's own pixels, and whether a mouse
     /// button was held. Only X11 tells about the buttons, and also about places outside the screen.
     /// `None` if the pointer is not on this screen, or if the desktop does not tell.

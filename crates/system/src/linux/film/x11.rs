@@ -1,7 +1,10 @@
 //! X11: the server puts the pixels into memory that we share with it, and tells
 //! when something was drawn.
 
-use std::{fs::File, time::Instant};
+use std::{
+    fs::File,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
@@ -29,6 +32,9 @@ use crate::{
     Place, Screen,
     system::{alone, x11},
 };
+
+/// How long a window that comes back has to draw itself. Until then only its background can be there.
+const COMES_BACK: Duration = Duration::from_millis(100);
 
 pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
     let open = |screen: &Screen| -> Result<Box<dyn Film>> {
@@ -59,6 +65,9 @@ pub struct Eye {
     root: Window,
     /// The one window that is filmed, and the picture that is kept of it. Else it is a screen.
     window: Option<(Window, Pixmap)>,
+    /// When it came back, for a moment after that.
+    back: Option<Instant>,
+    hidden: bool,
     /// Where the filmed screen or window is on the desktop.
     place: Place,
     damage: Damage,
@@ -133,6 +142,8 @@ impl Eye {
             connection,
             root,
             window,
+            back: None,
+            hidden: false,
             place,
             damage,
             shared,
@@ -201,7 +212,12 @@ impl Film for Eye {
                     new = true;
                 }
                 Event::XfixesCursorNotify(_) => other_pointer = true,
-                Event::ConfigureNotify(_) | Event::MapNotify(_) => changed = true,
+                Event::ConfigureNotify(_) => changed = true,
+                Event::MapNotify(_) => {
+                    (changed, self.hidden) = (true, false);
+                    self.back = Some(Instant::now());
+                }
+                Event::UnmapNotify(_) => self.hidden = true,
                 _ => {}
             }
         }
@@ -209,6 +225,12 @@ impl Film for Eye {
             self.name_again();
             new = true;
         }
+        // Its picture is taken again then, also if nothing more is drawn. (Hidden again before that, it draws nothing.)
+        let shown = !self.hidden;
+        new |= self
+            .back
+            .take_if(|at| shown && at.elapsed() >= COMES_BACK)
+            .is_some();
         let now = (at.root_x, at.root_y);
         let moved = std::mem::replace(&mut self.at, now) != now;
         self.held = held(at.mask);
@@ -285,6 +307,10 @@ impl Film for Eye {
         })
     }
 
+    fn comes_back(&self) -> bool {
+        self.back.is_some()
+    }
+
     fn pointer(&self) -> Option<((i32, i32), bool)> {
         let (x, y) = (i32::from(self.at.0), i32::from(self.at.1));
         Some(((x - self.place.x, y - self.place.y), self.held))
@@ -354,7 +380,50 @@ pub(super) fn draw(
 
 #[cfg(test)]
 mod tests {
-    use super::draw;
+    use super::*;
+    use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+    use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    /// Run it on a server of its own: `xvfb-run cargo test -p sharecrab-linux -- --ignored comes_back`.
+    #[test]
+    #[ignore = "needs an X11 server of its own"]
+    fn a_window_that_comes_back_keeps_its_picture() -> Result<()> {
+        let (server, _) = x11::connect()?;
+        let root = server.setup().roots[0].root;
+        let (window, keeps) = (server.generate_id()?, server.generate_id()?);
+        server.composite_query_version(0, 4)?.reply()?;
+        server.composite_redirect_subwindows(root, Redirect::AUTOMATIC)?;
+        for id in [window, keeps] {
+            let how = CreateWindowAux::new().background_pixel(0);
+            let class = WindowClass::INPUT_OUTPUT;
+            server.create_window(0, id, root, 0, 0, 50, 50, 0, class, 0, &how)?;
+        }
+        let name = server.intern_atom(false, b"_NET_WM_CM_S0")?.reply()?.atom;
+        server.set_selection_owner(keeps, name, x11rb::CURRENT_TIME)?;
+        server.map_window(window)?;
+        server.sync()?;
+        let (mut film, _) = of_window(&format!("{window:#x}"), false)?.context("nobody keeps it")?;
+        film.look()?;
+        assert!(!film.comes_back());
+        server.unmap_window(window)?;
+        server.map_window(window)?;
+        server.sync()?;
+        assert!(film.look()?.is_some() && film.comes_back());
+        server.unmap_window(window)?;
+        server.sync()?;
+        let later = |film: &mut Eye| film.back = film.back.map(|at| at - COMES_BACK);
+        later(&mut film);
+        film.look()?;
+        assert!(film.comes_back(), "it has not drawn itself");
+        server.map_window(window)?;
+        server.sync()?;
+        film.look()?;
+        later(&mut film);
+        assert!(film.look()?.is_some() && !film.comes_back());
+        assert!(film.look()?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn the_pointer_is_cut_off_at_the_edge() {
