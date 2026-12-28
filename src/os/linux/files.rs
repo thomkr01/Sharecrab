@@ -87,6 +87,17 @@ pub fn closed_link(_path: &Path) -> bool {
     false
 }
 
+/// A folder that the desktop names in a variable. One that is empty, or without its start, counts as not set.
+pub fn set_folder(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|folder| folder.is_absolute())
+}
+
+#[test]
+fn a_folder_that_is_named_empty_is_not_set() {
+    let set = |value: &str| set_folder(Some(value.into()));
+    assert_eq!((set(""), set("share"), set("/run/user/1")), (None, None, Some("/run/user/1".into())));
+}
+
 /// The drive of this path is there. (One that isn't has no root that is missing here, as a letter is on
 /// Windows: at most its empty folder is left.)
 pub fn drive_there(path: &Path) -> bool {
@@ -97,7 +108,7 @@ pub fn drive_there(path: &Path) -> bool {
     let drives = Drives {
         top: "/".into(),
         user: std::env::var_os("USER").unwrap_or_default(),
-        runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        runtime: set_folder(std::env::var_os("XDG_RUNTIME_DIR")),
         mounted: column("/proc/self/mountinfo", 4),
         listed: column("/etc/fstab", 1),
     };
@@ -348,7 +359,7 @@ impl Placing {
         one_name(file).hash(&mut h);
         // (A few files for all names, as they stay in the folder.)
         let lock = || {
-            let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(working_folder, Into::into);
+            let folder = set_folder(std::env::var_os("XDG_RUNTIME_DIR")).unwrap_or_else(working_folder);
             let lock = OpenOptions::new().create(true).truncate(false).write(true).open(folder.join(format!("sharecrab-placing-{}.lock", h.finish() % 16)))?;
             lock.lock()?;
             io::Result::Ok(lock)

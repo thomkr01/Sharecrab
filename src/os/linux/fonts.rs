@@ -38,7 +38,7 @@ fn files() -> &'static HashMap<String, PathBuf> {
             }
         }
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let own = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
+        let own = super::files::set_folder(std::env::var_os("XDG_DATA_HOME")).unwrap_or_else(|| home.join(".local/share"));
         let all = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
         let mut found = HashMap::new();
         for folder in std::iter::once(own).chain(all.split(':').map(PathBuf::from)).chain([PathBuf::from("/usr/share"), "/run/current-system/sw/share/X11".into()]) {

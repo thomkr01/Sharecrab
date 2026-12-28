@@ -86,7 +86,7 @@ impl Drop for Other {
 #[cfg(not(windows))]
 pub fn once(img: &image::RgbaImage, larger: f32) -> Answer {
     use std::os::fd::AsRawFd;
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let folder = crate::os::files::set_folder(std::env::var_os("XDG_RUNTIME_DIR")).unwrap_or_else(std::env::temp_dir);
     let path = folder.join(format!("sharecrab-text-{:016x}.bmp", crate::naming::random_u64()));
     let file = crate::os::files::create_private(&path).and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(|e| e.to_string())?;
     img.write_to(&mut std::io::BufWriter::new(&file), image::ImageFormat::Bmp).map_err(|e| e.to_string())?;
