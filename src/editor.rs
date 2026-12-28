@@ -295,9 +295,9 @@ impl Editor {
         self.typing.as_ref().is_some_and(|(_, text)| before.map_or(!text.trim().is_empty(), |before| before != text))
     }
 
-    /// Closing it now would lose something: edits, or a new capture that isn't finished.
+    /// Closing it now would lose something: edits, what is being drawn, or a new capture that isn't finished.
     pub fn at_stake(&self) -> bool {
-        self.unsaved() || self.pending.is_some()
+        self.unsaved() || self.pending.is_some() || self.drag_start.is_some()
     }
 
     /// Saved as this picture in the history: nothing left to ask about.
@@ -2358,6 +2358,14 @@ mod tests {
     use super::shapes::*;
     use crate::signs::Piece;
     use super::*;
+
+    #[test]
+    fn what_is_being_drawn_is_at_stake() {
+        let mut e = white(200, 100);
+        let (a, b) = (pos2(10.0, 10.0), pos2(80.0, 60.0));
+        (e.press, e.drag_start, e.live) = (Some((a, true)), Some(a), e.make(a, b));
+        assert!(e.at_stake());
+    }
 
     /// A change that changes nothing is no step: what was undone can still come back.
     #[test]
