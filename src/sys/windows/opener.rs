@@ -90,7 +90,7 @@ fn start(target: &OsStr, remember: Option<PathBuf>) {
             crate::tasks::not_opened(&target);
         }
         if ours {
-            come_forward(kind(&target), folder.then(|| PathBuf::from(&target)));
+            come_forward(kind(&target), folder.then(|| PathBuf::from(&target)), &before);
         }
         if let Some(path) = remember {
             let shown = shown_in(&path, &before);
@@ -249,7 +249,7 @@ pub fn show_in_folder(p: &Path) {
         }
         if ours && ok {
             // Nothing came of it (the file manager in use may not know that call): open the folder.
-            if !come_forward("Folder".into(), folder.clone()) {
+            if !come_forward("Folder".into(), folder.clone(), &[]) {
                 if let Some(d) = folder {
                     open(d.as_os_str());
                 }
@@ -348,7 +348,8 @@ fn program(kind: &str) -> Option<PathBuf> {
 
 /// Wait for the program's window and bring it forward if it stayed behind. True when something
 /// is in front now, or there's nothing to look for.
-unsafe fn come_forward(kind: String, folder: Option<PathBuf>) -> bool {
+/// (Not one that was there `before`, unless no other comes: some file managers show each folder in the same window.)
+unsafe fn come_forward(kind: String, folder: Option<PathBuf>, before: &[(isize, String)]) -> bool {
     let Some(exe) = program(&kind) else { return true };
     let name = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_lowercase());
     let start = Instant::now();
@@ -363,7 +364,9 @@ unsafe fn come_forward(kind: String, folder: Option<PathBuf>) -> bool {
         if start.elapsed() < Duration::from_millis(500) {
             continue;
         }
-        if let Some(w) = window_of(&exe, name.as_deref()) {
+        let last = start.elapsed() > Duration::from_millis(2300);
+        let found = windows_of(&exe, name.as_deref()).into_iter().find(|w| last || before.iter().all(|b| b.0 != *w as isize));
+        if let Some(w) = found {
             raise(w);
             return true;
         }
@@ -383,12 +386,7 @@ unsafe fn raise(w: HWND) {
     }
 }
 
-/// The front-most window of a program; one whose title names the folder when that's known.
-unsafe fn window_of(exe: &Path, name: Option<&str>) -> Option<HWND> {
-    windows_of(exe, name).into_iter().next()
-}
-
-/// All of them, the front-most first.
+/// The windows of a program, the front-most first; those whose title names the folder when that's known.
 unsafe fn windows_of(exe: &Path, name: Option<&str>) -> Vec<HWND> {
     struct Find<'a> {
         exe: &'a Path,
@@ -469,9 +467,9 @@ mod tests {
     fn windows_are_found_by_program() {
         unsafe {
             let exe = program("Folder").unwrap();
-            eprintln!("{exe:?}: {:?}", window_of(&exe, None).is_some());
-            assert!(window_of(&exe, Some("no window is called this \u{1F980}")).is_none());
-            assert!(window_of(Path::new("C:\\nothing\\here.exe"), None).is_none());
+            eprintln!("{exe:?}: {:?}", !windows_of(&exe, None).is_empty());
+            assert!(windows_of(&exe, Some("no window is called this \u{1F980}")).is_empty());
+            assert!(windows_of(Path::new("C:\\nothing\\here.exe"), None).is_empty());
         }
     }
 }
