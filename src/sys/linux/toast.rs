@@ -8,13 +8,14 @@ use crate::overlays::preview::{self, card, opacity, Next, MARGIN};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity};
 use gpui::{div, prelude::*, px, size, AsyncApp, Context, MouseButton, Pixels, RenderImage, Size, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions};
 use image::RgbaImage;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Which one is on the screen: a new capture's replaces the one before.
 static NOW: AtomicU32 = AtomicU32::new(0);
-static SHOWN: AtomicBool = AtomicBool::new(false);
+/// The one that is on the screen, or comes up now. 0: none.
+static SHOWN: AtomicU32 = AtomicU32::new(0);
 /// Until the screen is drawn without it.
 const GONE: Duration = Duration::from_millis(100);
 
@@ -39,13 +40,12 @@ fn show_until(img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
     let this = NOW.fetch_add(1, Ordering::SeqCst) + 1;
     later(move |cx| {
         cx.spawn(async move |cx| {
-            SHOWN.store(true, Ordering::SeqCst);
-            if let Err(e) = run(this, img, next, on_click, cx).await {
-                crate::applog::line(&format!("Error: the preview couldn't be shown: {e:#}"));
+            if has_its_turn(this, cx).await {
+                if let Err(e) = run(this, img, next, on_click, cx).await {
+                    crate::applog::line(&format!("Error: the preview couldn't be shown: {e:#}"));
+                }
             }
-            if NOW.load(Ordering::SeqCst) == this {
-                SHOWN.store(false, Ordering::SeqCst);
-            }
+            let _ = SHOWN.compare_exchange(this, 0, Ordering::SeqCst, Ordering::SeqCst);
         })
         .detach();
     });
@@ -62,10 +62,42 @@ fn would_be_filmed() -> bool {
     })
 }
 
+/// Waits while the screen is read. False: a newer one takes its place, or it would be in a recording.
+async fn has_its_turn(this: u32, cx: &mut AsyncApp) -> bool {
+    while NOW.load(Ordering::SeqCst) == this {
+        if comes_up(this) {
+            // (Also one that began while this one waited.)
+            if crate::faults::background(cx.background_executor(), crate::faults::Code::Background, would_be_filmed).await.unwrap_or(false) {
+                crate::applog::line("Toast not shown: it would be in the recording.");
+                return false;
+            }
+            if SHOWN.load(Ordering::SeqCst) == this {
+                return true;
+            }
+        }
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// Marks it as the one on the screen, but not while the screen is read: it would be in the picture. (Marked before the
+/// second look, as `make_way` looks for the mark once the reading has begun.)
+fn comes_up(this: u32) -> bool {
+    let read = || super::capture::ASKING.load(Ordering::SeqCst) > 0 || super::scrollui::runs();
+    if read() {
+        return false;
+    }
+    let before = SHOWN.swap(this, Ordering::SeqCst);
+    let free = !read();
+    if !free {
+        let _ = SHOWN.compare_exchange(this, before, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    free
+}
+
 /// Before the screen is read: no desktop here keeps the preview out of the picture.
 pub fn make_way() {
-    if SHOWN.swap(false, Ordering::SeqCst) {
-        NOW.fetch_add(1, Ordering::SeqCst);
+    if SHOWN.swap(0, Ordering::SeqCst) != 0 {
         std::thread::sleep(GONE);
     }
 }
@@ -118,7 +150,7 @@ async fn run(this: u32, img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Sen
     let fades = super::composited();
     loop {
         cx.background_executor().timer(Duration::from_millis(40)).await;
-        let over = this != NOW.load(Ordering::SeqCst);
+        let over = [&NOW, &SHOWN].iter().any(|now| now.load(Ordering::SeqCst) != this);
         let gone = toast.update(cx, |toast, window, cx| {
             // (The X server of a Wayland desktop keeps the pointer's last place when it goes to another window.)
             if toast.held && window.is_window_hovered() {
@@ -203,4 +235,18 @@ impl Render for Toast {
             .on_mouse_up(MouseButton::Right, |_, window, _| window.remove_window())
             .children(picture)
     }
+}
+
+/// The preview of a capture that is saved slowly isn't in the next picture, and comes up after it.
+#[test]
+fn a_late_preview_waits_for_the_picture() {
+    let is_on = |one: u32| SHOWN.load(Ordering::SeqCst) == one;
+    let (before, late) = (u32::MAX - 1, u32::MAX);
+    assert!(comes_up(before) && is_on(before));
+    super::capture::reading(|| assert!(is_on(0) && !comes_up(late) && is_on(0)));
+    // It comes up too when the reading breaks off.
+    let broke = std::panic::catch_unwind(|| super::capture::reading(|| std::panic::resume_unwind(Box::new(()))));
+    assert!(broke.is_err() && comes_up(late) && is_on(late));
+    make_way();
+    assert!(is_on(0));
 }

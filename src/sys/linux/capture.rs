@@ -141,22 +141,35 @@ pub static ASKING: AtomicUsize = AtomicUsize::new(0);
 
 /// Asks the desktop for something that it may ask the person about.
 pub fn asking<T>(what: impl FnOnce() -> T) -> T {
+    /// (Also when it breaks off.)
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            ASKING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
     ASKING.fetch_add(1, Ordering::SeqCst);
-    let told = what();
-    ASKING.fetch_sub(1, Ordering::SeqCst);
-    told
+    let _over = Over;
+    what()
+}
+
+/// The same for a picture of the screen, without the preview of a capture in it: the one that is there goes, and
+/// the next one waits.
+pub fn reading<T>(what: impl FnOnce() -> T) -> T {
+    asking(|| {
+        super::toast::make_way();
+        what()
+    })
 }
 
 /// `cursor`: with the mouse pointer.
 pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
-    super::toast::make_way();
-    asking(|| screens::picture(cursor))
+    reading(|| screens::picture(cursor))
 }
 
 /// The screen the pointer is on, as it is now.
 pub fn monitor(cursor: bool) -> Option<RgbaImage> {
-    super::toast::make_way();
-    let told = asking(|| around::picture(cursor));
+    let told = reading(|| around::picture(cursor));
     told.inspect_err(super::native::unread).ok().map(|p| p.image)
 }
 
@@ -243,8 +256,7 @@ pub fn window_at(r: Rect, cursor: bool) -> Option<RgbaImage> {
 
 /// A window that the person chooses in the desktop's own list, by itself.
 pub fn chosen_window(cursor: bool) -> Result<RgbaImage, sharecrab_linux::Error> {
-    super::toast::make_way();
-    asking(|| sharecrab_linux::film::chosen_picture(cursor))
+    reading(|| sharecrab_linux::film::chosen_picture(cursor))
 }
 
 /// The window by itself, where the desktop can show it so.

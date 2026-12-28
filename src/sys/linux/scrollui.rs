@@ -63,6 +63,7 @@ struct Runs;
 impl Runs {
     fn start() -> Runs {
         RUNNING.store(true, Ordering::SeqCst);
+        super::toast::make_way();
         Runs
     }
 }
@@ -73,10 +74,15 @@ impl Drop for Runs {
     }
 }
 
+/// The page is read again and again now.
+pub fn runs() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 /// The scrolling capture was asked for again, or Sharecrab ends: the running one ends with what it has.
 /// False: none runs.
 pub fn finish_running() -> bool {
-    let running = RUNNING.load(Ordering::SeqCst);
+    let running = runs();
     if running {
         ASKED_AGAIN.store(true, Ordering::SeqCst);
     }
