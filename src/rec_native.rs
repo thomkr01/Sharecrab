@@ -336,6 +336,10 @@ pub fn start_with(
             done => return done,
         }
     }
+    #[cfg(windows)]
+    if extras.window.is_some_and(|w| !w.shown()) {
+        return Err(crate::record::GONE.into());
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let discard = Arc::new(AtomicBool::new(false));
     let exact: ExactSlot = Default::default();
@@ -581,6 +585,10 @@ impl Duplicator {
     fn open(area: Rect, window: Option<PickedWindow>, video: bool) -> Option<Duplicator> {
         if let Some(d) = window.and_then(|w| Self::of_window(w, area, video)) {
             return Some(d);
+        }
+        // (It closed meanwhile: the screen shows what was behind it.)
+        if window.is_some_and(|w| !w.shown()) {
+            return None;
         }
         let mut d = Self::new(area, video)?;
         d.start_film();
@@ -1746,6 +1754,9 @@ fn capture_loop(
     // Straight from the graphics card when the area is on one monitor; the older screen copy
     // (GDI) otherwise, and as a fallback.
     let mut dupe = Duplicator::open(area, extras.window, false).map(ready);
+    if dupe.is_none() && extras.window.is_some_and(|w| !w.shown()) {
+        return;
+    }
     extras.tell_covered(dupe.as_ref());
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
@@ -3025,6 +3036,7 @@ pub mod tests {
         // The window closes during the recording: stopping must still end.
         unsafe { DestroyWindow(w) };
         drop(d);
+        assert!(Duplicator::open(Rect { x: 0, y: 0, w: 200, h: 100 }, Some(picked), false).is_none(), "the screen is recorded in place of a closed window");
     }
 
     /// Only the window is recorded. Run on purpose with --ignored and SHARECRAB_TEST_CLASS=<a visible
