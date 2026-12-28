@@ -187,6 +187,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         window: window_name.clone(),
         exact: copied,
         gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: !s.plain_gifs() }),
+        copys: (copied && !gif).then(|| kept.path.to_string_lossy().into_owned()),
         ..Default::default()
     });
     let start = |h265: bool| {

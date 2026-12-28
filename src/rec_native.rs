@@ -94,7 +94,7 @@ pub struct Extras {
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
-    /// The temporary file of a GIF.
+    /// The temporary file with the pictures of a GIF or an exact copy.
     pub kept: gifrec::Kept,
 }
 
@@ -340,7 +340,7 @@ pub fn start_with(
             if gif {
                 encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, kept)
             } else {
-                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, stop3, || exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
+                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, stop3, || exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2, kept)))
             }
         })
         .map_err(|e| e.to_string())?;
@@ -1308,7 +1308,7 @@ fn record_direct(
     let _ = ready.send(Ok(format!("{} — direct from the graphics card", writer.encoder_name())));
 
     // The exact copy gets each whole picture too.
-    let mut exact = extras.exact.clone().and_then(|p| Exact::start(p, w, h, &exact_slot, discard));
+    let mut exact = extras.exact.clone().and_then(|p| Exact::start(p, w, h, &exact_slot, discard, extras.kept.clone()));
     // (A picture from before isn't the first one.)
     d.answer();
     clock.begin();
@@ -1937,7 +1937,7 @@ mod sound_tests {
         for thrown_away in [false, true] {
             std::fs::write(&out, b"a screenshot").unwrap();
             let slot = ExactSlot::default();
-            let mut exact = Exact::start(out.clone(), 64, 64, &slot, Arc::new(AtomicBool::new(thrown_away))).unwrap();
+            let mut exact = Exact::start(out.clone(), 64, 64, &slot, Arc::new(AtomicBool::new(thrown_away)), gifrec::Kept::new()).unwrap();
             let tx = exact.tx.take().unwrap();
             tx.send(Frame { px: vec![90; 64 * 64 * 4], time: 0 }).unwrap();
             tx.send(Frame { px: Vec::new(), time: 10_000_000 }).unwrap();

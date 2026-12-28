@@ -27,6 +27,9 @@ pub struct About {
     /// How often a start has tried to finish it.
     #[serde(default)]
     pub tried: u32,
+    /// The temporary file with the pictures of a video's exact copy, which nobody can use after it broke off.
+    #[serde(default)]
+    pub copys: Option<String>,
     /// How many starts had no room for it.
     #[serde(default)]
     pub no_room: u32,
@@ -161,6 +164,7 @@ fn look(path: &Path) -> io::Result<Found> {
         }
         return Ok(Found::Later);
     };
+    about.copys.as_ref().map(std::fs::remove_file);
     let film = Path::new(&about.path);
     let kept = about.gif.as_ref().map(|gif| Path::new(&gif.kept)).filter(|kept| kept.is_file());
     // (The folder of its month goes when it's empty, as after the pictures were moved to another drive.)
@@ -270,17 +274,18 @@ fn give_up(mut about: About, note: Note, file: &File, why: String) {
 /// The temporary files that a note still speaks of. None: that can't be told, as on Windows while another Sharecrab
 /// has one of the notes.
 pub fn needed() -> Option<Vec<PathBuf>> {
-    let mut needed = Vec::new();
-    for note in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
-        let about = serde_json::from_slice::<About>(&std::fs::read(note.path()).ok()?);
-        needed.extend(about.ok().and_then(|about| about.gif).map(|gif| gif.kept.into()));
-    }
-    Some(needed)
+    Some(all()?.into_iter().filter_map(|about| Some(about.gif?.kept.into())).collect())
 }
 
-/// The pictures of all GIFs that broke off go, before the notes about them do.
+/// What all notes say. None: one can't be read now.
+fn all() -> Option<Vec<About>> {
+    let notes = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|note| std::fs::read(note.path()).ok());
+    Some(notes.collect::<Option<Vec<_>>>()?.iter().filter_map(|text| serde_json::from_slice(text).ok()).collect())
+}
+
+/// The pictures of all that broke off go, before the notes about them do.
 pub fn give_up_all() {
-    for kept in needed().unwrap_or_default() {
+    for kept in all().unwrap_or_default().into_iter().flat_map(|about| about.gif.map(|gif| gif.kept).into_iter().chain(about.copys)) {
         let _ = std::fs::remove_file(kept);
     }
 }
@@ -487,6 +492,26 @@ mod tests {
         let _ = std::fs::remove_file(&note);
         std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(tried, Some(0));
+    }
+
+    /// The pictures of an exact copy go at the next start: only its video can be mended.
+    #[test]
+    fn the_pictures_of_a_copy_go_with_a_video_that_broke_off() {
+        const NAME: &str = "unfinished::tests::the_pictures_of_a_copy_go_with_a_video_that_broke_off";
+        if crate::oldfiles::in_a_folder_of_its_own(NAME).is_none() {
+            return;
+        }
+        let dir = own_folder("copys");
+        let copys = dir.join("pictures.tmp");
+        std::fs::write(&copys, b"pictures").unwrap();
+        let about = About { path: dir.join("film.mp4").to_string_lossy().into_owned(), copys: Some(copys.to_string_lossy().into_owned()), ..Default::default() };
+        let runs = note_in(&folder(), &about).unwrap();
+        finish_all(|_, _| {});
+        assert!(copys.exists(), "it still runs");
+        std::mem::ManuallyDrop::new(runs).file = None;
+        finish_all(|_, _| {});
+        assert!(!copys.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A drive that stays full: after so many starts the person is told, once, and the pictures stay.

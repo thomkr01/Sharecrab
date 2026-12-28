@@ -1,7 +1,7 @@
 //! The exact copy of a recording: each picture as it was, in an animated WebP that is written beside the recording.
 
 use super::Frame;
-use crate::gifrec::GifRecorder;
+use crate::gifrec::{GifRecorder, Kept};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -25,8 +25,8 @@ pub(super) struct Exact {
 
 impl Exact {
     /// The copy's own thread starts right away; its result ends up in `slot`.
-    pub(super) fn start(out: PathBuf, w: u32, h: u32, slot: &ExactSlot, discard: Arc<AtomicBool>) -> Option<Exact> {
-        let mut rec = GifRecorder::for_exact(w, h).ok()?;
+    pub(super) fn start(out: PathBuf, w: u32, h: u32, slot: &ExactSlot, discard: Arc<AtomicBool>, kept: Kept) -> Option<Exact> {
+        let mut rec = GifRecorder::for_exact_in(w, h, kept).ok()?;
         let (tx, rx) = sync_channel::<Frame>(6);
         let (free_tx, free) = std::sync::mpsc::channel();
         let missed = Arc::new(AtomicU64::new(0));

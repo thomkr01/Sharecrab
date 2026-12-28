@@ -209,7 +209,12 @@ impl GifRecorder {
 
     /// Only for an exact copy: colours aren't counted.
     pub fn for_exact(w: u32, h: u32) -> Result<GifRecorder, String> {
-        Self::with(w, h, false, u64::MAX, Kept::new(), None)
+        Self::for_exact_in(w, h, Kept::new())
+    }
+
+    /// The same with its pictures in a file that is known.
+    pub fn for_exact_in(w: u32, h: u32, kept: Kept) -> Result<GifRecorder, String> {
+        Self::with(w, h, false, u64::MAX, kept, None)
     }
 
     fn with(w: u32, h: u32, colours: bool, most: u64, kept: Kept, recording: Option<f32>) -> Result<GifRecorder, String> {
