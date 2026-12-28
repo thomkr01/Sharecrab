@@ -124,7 +124,9 @@ fn the_last_colour_is_kept_on_every_way() {
             });
             way(app, cx);
             assert_eq!(app.shared.settings().editor_style.map(|s| s.color), Some([n, 2, 3, 255]));
-            assert_eq!(Settings::load().editor_style.map(|s| s.color), Some([n, 2, 3, 255]));
+            // (On the way out it's written before anything else.)
+            let kept = if app.quitting { Settings::load() } else { keeping::written() };
+            assert_eq!(kept.editor_style.map(|s| s.color), Some([n, 2, 3, 255]));
         }
     });
 }

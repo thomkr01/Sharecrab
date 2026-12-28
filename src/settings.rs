@@ -6,7 +6,7 @@ use crate::locks::Mutex;
 use crate::movie::{by_kind, WEBM_ONLY};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod uploaders;
@@ -51,6 +51,12 @@ enum Kept {
     Whole(Box<Settings>, String),
     Damaged,
     Closed(std::io::Error),
+}
+
+/// The place in the order of the saves: taken with the settings, before they are written (`Settings::save_at`).
+pub fn turn() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
 /// What was said about the settings file, and whether the window showed it.
@@ -1132,7 +1138,17 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        self.save_as(&Self::path());
+        self.save_at(turn());
+    }
+
+    /// Several threads save. The newer settings stay, whichever of them gets to the file first (`turn`).
+    pub fn save_at(&self, turn: u64) {
+        static LAST: Mutex<u64> = Mutex::new(0);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if turn > *last {
+            *last = turn;
+            self.save_as(&Self::path());
+        }
     }
 
     fn save_as(&self, path: &Path) {

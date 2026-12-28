@@ -4,9 +4,15 @@
 //! the window (`rescue`) write what isn't written yet.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A drag that rests for so long is written before the person lets go, and also when nobody hears that they did.
 const RESTS: Duration = Duration::from_secs(1);
+
+/// A write is asked for and hasn't begun.
+static WAITS: AtomicBool = AtomicBool::new(false);
+/// Held while one writes.
+static WRITES: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
 impl App {
     /// The settings have changed: write them now, or when the person lets go of what changes them.
@@ -16,30 +22,57 @@ impl App {
         }
         // (On the way out nothing comes after this.)
         if !crate::held::still() || self.quitting {
-            return self.write_settings();
+            return self.write_settings(cx);
         }
         self.unwritten = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESTS).await;
             // (Whoever left the window with the key down lets go of it unheard.)
             crate::held::key(false);
-            let _ = this.update(cx, |app, _| app.write_settings());
+            let _ = this.update(cx, |app, cx| app.write_settings(cx));
         }));
     }
 
     /// The window is drawn: was that the end of a drag?
-    pub(super) fn write_let_go(&mut self) {
+    pub(super) fn write_let_go(&mut self, cx: &mut Context<Self>) {
         if self.unwritten.is_some() && !crate::held::still() {
-            self.write_settings();
+            self.write_settings(cx);
         }
     }
 
-    fn write_settings(&mut self) {
+    /// Beside the window: the drive with the settings can be slow. What comes meanwhile is written by the same
+    /// write, or by one more after it. On the way out it's written before anything else is done.
+    pub(super) fn write_settings(&mut self, cx: &mut Context<Self>) {
         self.unwritten = None;
-        // (Under the lock: replay can go off by itself, and an older copy would switch it on again in the file.)
-        if let Ok(now) = self.shared.settings.lock() {
-            now.save();
+        let shared = self.shared.clone();
+        if self.quitting {
+            return shared.settings().save();
         }
+        shared.settings().tell_all();
+        if WAITS.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        faults::background(cx.background_executor(), Code::Background, move || {
+            let _only = WRITES.lock();
+            WAITS.store(false, Ordering::SeqCst);
+            // (Its turn is taken under the lock: replay can go off by itself, and an older copy would switch it on
+            // again in the file.)
+            let now = shared.settings.lock().ok().map(|s| (s.clone(), settings::turn()));
+            if let Some((now, turn)) = now {
+                now.save_at(turn);
+            }
+        })
+        .detach();
     }
+}
+
+/// The settings in the file, once all that was asked for is written.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn written() -> Settings {
+    while WAITS.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let _writes = WRITES.lock();
+    Settings::load()
 }
 
 /// (Only Linux has a window without a screen, for a test.)
@@ -69,7 +102,7 @@ mod tests {
                     window.refresh();
                     window.draw(cx).clear(cx);
                 }).unwrap();
-                Settings::load().jpeg_quality
+                written().jpeg_quality
             };
             draw(cx);
             let area = crate::held::Held::default();
@@ -91,7 +124,7 @@ mod tests {
         }
         super::ways_out::beside_a_window(|app, window, cx| {
             window.update(cx, |_, window, cx| window.replace_root(cx, |_, _| One(app.clone()))).unwrap();
-            let written = || Settings::load().jpeg_quality;
+            let written = || written().jpeg_quality;
             let used = |cx: &Cx| app.read(cx).shared.settings().jpeg_quality;
             let does = |input: PlatformInput, cx: &mut Cx| {
                 window.update(cx, |_, window, cx| {
@@ -99,7 +132,7 @@ mod tests {
                     window.draw(cx).clear(cx);
                 }).unwrap();
                 // (As Sharecrab's own page does when it is drawn.)
-                app.update(cx, |app, _| app.write_let_go());
+                app.update(cx, |app, cx| app.write_let_go(cx));
             };
             let at = |x: f32| gpui::point(px(7.0 + 2.0 * x), px(10.0));
             let left = MouseButton::Left;

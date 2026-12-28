@@ -561,7 +561,7 @@ impl App {
         let s = self.shared.settings();
         if self.shot.is_none() && (s.last_region, s.custom_region) != self.saved_regions {
             self.saved_regions = (s.last_region, s.custom_region);
-            s.save();
+            self.write_settings(cx);
         }
         cx.notify();
     }

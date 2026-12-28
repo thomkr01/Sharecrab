@@ -692,7 +692,7 @@ impl Render for App {
         self.watch_shown(cx);
         self.check_viewer(window, cx);
         self.look_for_installed();
-        self.write_let_go();
+        self.write_let_go(cx);
         let s = self.shared.settings();
         let glass = self.glass_behind(&s, window);
         let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, 0.0));
