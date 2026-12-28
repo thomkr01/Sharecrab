@@ -437,8 +437,15 @@ impl App {
         if let Some(ed) = &self.editor {
             ed.update(cx, |ed, _| ed.is_saved_as(id, item.as_ref().map(|i| i.id)));
         }
-        if let Some((says, wrong)) = says {
-            self.toast(says, wrong);
+        // (Drawn on since, the editor stays.)
+        let stays = ed.as_ref().is_some_and(|ed| ed.read(cx).at_stake());
+        let ends = self.quitting || !stays && after.iter().any(|a| matches!(a, After::Leave(Leave::Quit | Leave::Install)));
+        match says {
+            // (With the editor, the last window can go that would say it.)
+            Some((says, true)) if ends => self.say_at_next_start(says, cx),
+            Some((says, true)) => self.fail(says),
+            Some((says, false)) => self.toast(says, false),
+            None => {}
         }
         if let Some(item) = item.as_ref().filter(|_| new) {
             self.added(item.clone(), cx);
@@ -679,7 +686,11 @@ impl App {
 
     pub(super) fn say_at_next_start(&mut self, says: String, cx: &mut Context<Self>) {
         crate::applog::line(&format!("Error: {says}"));
-        self.edit(cx, |s| s.at_next_start.push(says));
+        self.edit(cx, |s| {
+            if !s.at_next_start.contains(&says) {
+                s.at_next_start.push(says);
+            }
+        });
     }
 }
 

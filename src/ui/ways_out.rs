@@ -493,3 +493,55 @@ fn the_picture_copied_last_stays() {
     });
 }
 
+#[test]
+fn another_folder_is_told_after_exit() {
+    let Some(home) = crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::another_folder_is_told_after_exit") else { return };
+    in_a_window(move |app, cx| {
+        app.edit(cx, |s| s.screenshots_folder = home.to_string_lossy().into_owned());
+        Unsaved::EditedPicture.put(app, cx);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        tasks::save_later(move || _ = wait.recv());
+        app.leaving = Some(Leave::Quit);
+        app.leave_editor(true, cx);
+        let id = app.saving_edits[0].id;
+        let item = tasks::new_picture(&app.shared.settings(), &image::RgbaImage::new(4, 4), as_it_is("Edited")).unwrap().0;
+        let done = tasks::Done::Saved(item, Some(("It is elsewhere.".into(), true)));
+        app.edit_saved(tasks::Edited { id, img: Default::default(), done }, cx);
+        drop(go);
+        assert!(app.shared.settings().at_next_start.iter().any(|t| t.contains("elsewhere")));
+    });
+}
+
+#[test]
+fn another_folder_is_told_at_once_when_the_editor_stays() {
+    let Some(home) = crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::another_folder_is_told_at_once_when_the_editor_stays") else { return };
+    in_a_window(move |app, cx| {
+        app.edit(cx, |s| s.screenshots_folder = home.to_string_lossy().into_owned());
+        Unsaved::EditedPicture.put(app, cx);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        tasks::save_later(move || _ = wait.recv());
+        app.leaving = Some(Leave::Quit);
+        app.leave_editor(true, cx);
+        let id = app.saving_edits[0].id;
+        app.editor.clone().unwrap().update(cx, |ed, _| ed.draw_something());
+        let item = tasks::new_picture(&app.shared.settings(), &image::RgbaImage::new(4, 4), as_it_is("Edited")).unwrap().0;
+        let done = tasks::Done::Saved(item, Some(("It is elsewhere.".into(), true)));
+        app.edit_saved(tasks::Edited { id, img: Default::default(), done }, cx);
+        drop(go);
+        assert!(app.editor.is_some() && app.shared.settings().at_next_start.is_empty());
+    });
+}
+
+#[test]
+fn a_said_line_waits_once_for_the_next_start() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_said_line_waits_once_for_the_next_start").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        for _ in 0..2 {
+            app.say_at_next_start("The drive is full.".into(), cx);
+        }
+        assert_eq!(app.shared.settings().at_next_start.len(), 1);
+    });
+}
+
