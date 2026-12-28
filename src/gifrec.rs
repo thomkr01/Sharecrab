@@ -503,7 +503,7 @@ impl GifRecorder {
                 f.extend(u24(r.y as usize / 2));
                 f.extend(u24(r.w as usize - 1));
                 f.extend(u24(r.h as usize - 1));
-                f.extend(u24((*dur).min(0xFF_FFFF)));
+                f.extend(u24(*dur));
                 f.push(2); // replace
                 f.extend_from_slice(&chunk);
                 size += f.len() as u64;
@@ -524,7 +524,17 @@ impl GifRecorder {
             // Frames start on even places.
             let (x, y) = (part.x & !1, part.y & !1);
             let r = Rect { x, y, w: part.x + part.w - x, h: part.y + part.h - y };
-            batch.push((r, *lasts as usize, rgb_of(&picture, self.w, r)));
+            // (The file has 24 bits for the time: a longer one goes on with one point that stays as it is.)
+            const LONG: i64 = 0xFF_FFFF;
+            let (mut left, mut part) = (*lasts, r);
+            loop {
+                let now = if left > LONG { (left - crate::pace::LEAST_MS).min(LONG) } else { left };
+                batch.push((part, now as usize, rgb_of(&picture, self.w, part)));
+                (left, part) = (left - now, Rect { x: 0, y: 0, w: 1, h: 1 });
+                if left <= 0 {
+                    break;
+                }
+            }
             if batch.len() >= cores {
                 flush(&mut batch)?;
             }
@@ -1117,6 +1127,27 @@ pub(crate) mod tests {
     }
 
     /// An animated PNG keeps a picture that stands for longer than a minute as long as it was.
+    #[test]
+    fn a_night_without_a_change_is_as_long_in_each_file() {
+        use image::AnimationDecoder;
+        const S: i64 = 10_000_000;
+        for ending in ["webp", "png"] {
+            let out = std::env::temp_dir().join(format!("sharecrab-night-{:x}.{ending}", crate::naming::random_u64()));
+            let mut g = GifRecorder::for_exact(8, 8).unwrap();
+            g.push(&[9; 256], 0).unwrap();
+            g.push(&[200; 256], 5 * 3600 * S).unwrap();
+            let end = (5 * 3600 + 1) * S;
+            if ending == "png" { g.finish_apng(&out, end) } else { g.finish_exact(&out, end, &Default::default()) }.unwrap();
+            let file = std::io::BufReader::new(std::fs::File::open(&out).unwrap());
+            let shown = if ending == "png" { image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames() } else { image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames() };
+            let shown: Vec<_> = shown.map(Result::unwrap).collect();
+            std::fs::remove_file(&out).unwrap();
+            let long: u128 = shown.iter().map(|f| std::time::Duration::from(f.delay()).as_millis()).sum();
+            assert_eq!(long, 18_001_000, "{ending}");
+            assert!(shown.iter().rev().skip(1).all(|f| f.buffer().pixels().all(|p| p.0 == [9, 9, 9, 255])), "{ending}: it stands");
+        }
+    }
+
     #[test]
     fn a_long_picture_stays_in_a_png() {
         let out = std::env::temp_dir().join(format!("sharecrab-long-{}.png", crate::naming::random_u64()));

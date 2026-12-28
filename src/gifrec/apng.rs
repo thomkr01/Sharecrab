@@ -47,12 +47,13 @@ impl GifRecorder {
             enc.set_depth(png::BitDepth::Eight);
             enc.set_compression(png::Compression::Balanced);
             enc.write_header().and_then(|mut to| to.write_image_data(&px)).map_err(|e| e.to_string())?;
-            // (A picture that stands for more than a minute has its time in tenths of a second.)
-            let tenths = |ms: i64| (ms + 50) / 100;
-            let (delay, of) = if lasts > 65_535 { (tenths(begins + lasts) - tenths(begins), 10u16) } else { (lasts, 1000) };
+            // (A picture that stands for more than a minute has its time in tenths of a second, one of hours in seconds.)
+            let of = [1000, 10, 1].into_iter().find(|of| lasts * of <= 65_535_000).unwrap_or(1);
+            let whole = |ms: i64| (ms * of + 500) / 1000;
+            let delay = whole(begins + lasts) - whole(begins);
             let place = [part.w, part.h, part.x, part.y].map(|v| (v as u32).to_be_bytes()).concat();
             // (The last two: nothing is cleared, and it replaces what is there.)
-            Ok((i, one, [&place[..], &(delay.min(65_535) as u16).to_be_bytes(), &of.to_be_bytes(), &[0, 0]].concat()))
+            Ok((i, one, [&place[..], &(delay.min(65_535) as u16).to_be_bytes(), &(of as u16).to_be_bytes(), &[0, 0]].concat()))
         };
         let mut number = 0u32;
         let mut next = || {
