@@ -800,16 +800,16 @@ pub fn import_previous(again: bool) -> Previous {
     roots.retain(|r| !again && r.exists());
     if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
-            let custom = v.get("UseCustomScreenshotsPath").and_then(|b| b.as_bool()).unwrap_or(false);
-            if let Some(p) = v.get("CustomScreenshotsPath").and_then(|p| p.as_str()) {
-                if custom && !p.is_empty() {
-                    let root = PathBuf::from(crate::sharex_import::expand_env(p));
-                    away = !crate::os::files::drive_there(&root);
-                    // (One can be inside the other.)
-                    roots.retain(|r| !r.starts_with(&root));
-                    if !away && !roots.iter().any(|r| root.starts_with(r)) {
-                        roots.push(root);
-                    }
+            // (A folder of another system is none here, and no drive to wait for.)
+            for root in crate::sharex_import::custom_folders(&v).filter(|p| p.is_absolute()) {
+                if !crate::os::files::drive_there(&root) {
+                    away = true;
+                    continue;
+                }
+                // (One can be inside the other.)
+                roots.retain(|r| !r.starts_with(&root));
+                if !roots.iter().any(|r| root.starts_with(r)) {
+                    roots.push(root);
                 }
             }
         }

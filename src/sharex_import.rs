@@ -132,6 +132,25 @@ fn only_media(dir: &Path) -> bool {
     })
 }
 
+/// The folders of ShareX's own setting for its captures: the second is for when the first isn't there.
+fn named_folders(app: &Value) -> impl Iterator<Item = PathBuf> + '_ {
+    ["CustomScreenshotsPath", "CustomScreenshotsPath2"].into_iter().filter_map(|key| text(app, &[key])).filter(|p| !p.trim().is_empty()).map(|p| PathBuf::from(expand_env(&p)))
+}
+
+fn uses_them(app: &Value) -> bool {
+    s(app, &["UseCustomScreenshotsPath"]).and_then(|x| x.as_bool()).unwrap_or(false)
+}
+
+/// The same when the setting is on: captures can be in both.
+pub fn custom_folders(app: &Value) -> impl Iterator<Item = PathBuf> + '_ {
+    named_folders(app).filter(|_| uses_them(app))
+}
+
+/// The one that ShareX saves in now. None: it uses none of its own. (None inside: it has no name.)
+fn custom_folder(app: &Value) -> Option<Option<PathBuf>> {
+    uses_them(app).then(|| named_folders(app).find(|p| p.is_dir()).or_else(|| named_folders(app).next()))
+}
+
 /// Find every folder ShareX stored files in: its screenshots folder, the custom folders from
 /// its settings, per-hotkey folders, and the folders of files listed in its history.
 pub fn find_locations(found: &Found) -> Vec<Location> {
@@ -145,10 +164,8 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
         push(dir.join("Screenshots"), "ShareX screenshots folder", &mut roots);
     }
     if let Some(app) = &found.app {
-        for key in ["CustomScreenshotsPath", "CustomScreenshotsPath2"] {
-            if let Some(p) = text(app, &[key]).filter(|p| !p.trim().is_empty()) {
-                push(PathBuf::from(expand_env(&p)), "custom screenshots folder", &mut roots);
-            }
+        for p in named_folders(app) {
+            push(p, "custom screenshots folder", &mut roots);
         }
     }
     if let Some(hk) = &found.hotkeys {
@@ -505,8 +522,8 @@ fn named_in(dir: &Path, program: &Path) -> Option<PathBuf> {
     folder.join("ApplicationConfig.json").is_file().then_some(folder)
 }
 
-/// Replace %NAME% with environment values (unknown names stay as they are).
-pub fn expand_env(s: &str) -> String {
+/// Replace %NAME% with ShareX's own names of folders and environment values (unknown names stay as they are).
+fn expand_env(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('%') {
@@ -798,13 +815,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         done.push("capture, image, naming, recording and text-reading settings".to_string());
 
         if ch.use_folder {
-            let custom = s(app, &["UseCustomScreenshotsPath"]).and_then(|x| x.as_bool()).unwrap_or(false);
-            let folder = if custom {
-                text(app, &["CustomScreenshotsPath"]).filter(|p| !p.trim().is_empty()).map(|p| PathBuf::from(expand_env(&p)))
-            } else {
-                found.folder.as_ref().map(|f| f.join("Screenshots"))
-            };
-            match folder {
+            match custom_folder(app).unwrap_or_else(|| found.folder.as_ref().map(|f| f.join("Screenshots"))) {
                 // (A folder of a Windows PC means nothing to another system.)
                 Some(f) if !f.is_absolute() => skipped.push(format!("screenshots folder {} (it isn't on this PC)", f.display())),
                 Some(f) => {
@@ -1804,5 +1815,32 @@ mod tests {
         assert!(["every capture", "Share the link"].iter().all(|what| out.skipped.iter().any(|s| s.contains(what))), "{:?}", out.skipped);
         found.folder = Some(std::env::temp_dir().join("ShareX"));
         assert!(apply(&found, Choices::default(), &Settings::default(), &[]).settings.upload_image, "ShareX's own folder");
+    }
+
+    #[test]
+    fn the_second_folder_stands_in() {
+        let base = std::env::temp_dir().join(format!("sharecrab-second-{:x}", crate::naming::random_u64()));
+        let (first, second) = (base.join("First"), base.join("Second"));
+        std::fs::create_dir_all(&second).unwrap();
+        let app = serde_json::json!({ "UseCustomScreenshotsPath": true, "CustomScreenshotsPath": first, "CustomScreenshotsPath2": second });
+        assert_eq!(custom_folder(&app), Some(Some(second)));
+        std::fs::create_dir_all(&first).unwrap();
+        assert_eq!(custom_folder(&app), Some(Some(first)));
+        assert_eq!(custom_folders(&app).count(), 2);
+        // The folder for everything else that was moved in ShareX's settings.
+        std::fs::write(base.join("PersonalPath.cfg"), "\u{feff}Second\r\n").unwrap();
+        assert_eq!(named_in(&base, &base), None);
+        std::fs::write(base.join("Second").join("ApplicationConfig.json"), "{}").unwrap();
+        assert_eq!(named_in(&base, &base), Some(base.join("Second")));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// `%MyPictures%` and the like are no variables of the environment.
+    #[cfg(windows)]
+    #[test]
+    fn the_names_of_folders_are_known() {
+        for p in [r"%MyPictures%\Shots", r"%mydocuments%\Shots", r"%Desktop%\Shots", r"%ProgramFilesX86%\a.exe"] {
+            assert!(Path::new(&expand_env(p)).is_absolute(), "{p}");
+        }
     }
 }
