@@ -31,8 +31,8 @@ fn shutter() -> Vec<i16> {
 }
 
 /// A QR code picture for some text (black on white, with a quiet border).
-pub fn qr_image(text: &str, module_px: u32) -> Result<RgbaImage, String> {
-    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
+pub fn qr_image(text: impl AsRef<[u8]>, module_px: u32) -> Result<RgbaImage, String> {
+    let code = qrcode::QrCode::new(text).map_err(|e| e.to_string())?;
     let width = code.width() as u32;
     let colors = code.to_colors();
     let quiet = 4u32;
@@ -119,7 +119,12 @@ fn codes_in(gray: image::GrayImage) -> Vec<String> {
     prepared
         .detect_grids()
         .into_iter()
-        .filter_map(|g| g.decode().ok().map(|(_, text)| text))
+        .filter_map(|g| {
+            let mut text = Vec::new();
+            g.decode_to(&mut text).ok()?;
+            // (One that isn't UTF-8 is Latin-1, which codes had first and many programs still write.)
+            Some(String::from_utf8(text).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
+        })
         .collect()
 }
 
@@ -348,6 +353,12 @@ mod tests {
     fn qr_round_trip() {
         let img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
         assert_eq!(read(&img), vec!["https://example.com/a?b=c".to_string()]);
+    }
+
+    #[test]
+    fn a_code_with_older_letters_is_read() {
+        let img = super::qr_image(b"M\xfcller, Oslo \xc5s", 6).unwrap();
+        assert_eq!(read(&img), vec!["Müller, Oslo Ås".to_string()]);
     }
 
     #[test]
