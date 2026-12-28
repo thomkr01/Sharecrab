@@ -46,6 +46,8 @@ impl Settings {
         (self.sharex_files_missing, self.sharex_drive_missing) = (here.sharex_files_missing, here.sharex_drive_missing);
         (self.autostart_listed, self.print_screen_claimed) = (here.autostart_listed, here.print_screen_claimed);
         self.search_pictures &= here.search_pictures;
+        // (The system knows of the viewer only when it is switched on here.)
+        self.internal_viewer = here.internal_viewer;
         // (Fewer would delete some that are kept here.)
         if here.backup_cleanup {
             self.backup_keep = self.backup_keep.max(here.backup_keep);
