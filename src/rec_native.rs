@@ -1317,7 +1317,8 @@ fn record_direct(
     let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
     let mut pace = crate::clock::Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
-    let mut last_taken: Option<Instant> = None;
+    // (A pause ends the first one only.)
+    let (mut last_taken, mut written_at) = (None::<Instant>, Instant::now());
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
     let (mut count, mut lost) = (0u64, None);
     let mut result: Result<(), String> = Ok(());
@@ -1331,14 +1332,19 @@ fn record_direct(
             d.answer();
             continue;
         }
-        let Some(changed) = d.changed() else {
+        let changed = d.changed();
+        if changed.is_none() {
             // Not readable for a moment (a Windows prompt, a mode change): the last picture
             // simply lasts until it is again. (With a card that is gone it never is.)
             result = crate::os::card::fault(d.device());
             d.reopen();
-            unchanged.fetch_add(1, Ordering::Relaxed);
-            continue;
-        };
+            // (On a locked PC for hours: a picture in a video lasts 13 at most.)
+            if result.is_err() || written_at.elapsed() < Duration::from_secs(3600) {
+                unchanged.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        }
+        let changed = changed == Some(true);
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         if !d.ready() || (!changed && !refresh) {
             unchanged.fetch_add(1, Ordering::Relaxed);
@@ -1351,7 +1357,7 @@ fn record_direct(
         };
         let t = clock.ticks().max(last_time + 1);
         last_time = t;
-        last_taken = Some(Instant::now());
+        (last_taken, written_at) = (Some(Instant::now()), Instant::now());
         let sample = match mf::texture_sample(&tex, t) {
             Ok(s) => s,
             Err(e) => {
