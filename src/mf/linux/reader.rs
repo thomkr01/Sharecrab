@@ -156,24 +156,29 @@ pub fn time_of(clock: TimeBase, at: Timestamp) -> i64 {
 }
 
 impl Source {
-    fn next(&mut self) -> Option<Packet> {
+    /// None: that was all. (A file that was cut off ends there.)
+    fn next(&mut self) -> Answer<Option<Packet>> {
         match self {
             Source::Mp4 { file, tracks } => {
                 let due = |t: &Mp4Track| t.track.samples.get(t.next).map(|s| t.track.decoded(s));
-                let t = tracks.iter_mut().filter_map(|t| due(t).map(|at| (at, t))).min_by_key(|t| t.0)?.1;
+                let t = tracks.iter_mut().filter_map(|t| due(t).map(|at| (at, t))).min_by_key(|t| t.0);
+                let Some((_, t)) = t else { return Ok(None) };
                 let sample = t.track.samples[t.next];
                 t.next += 1;
-                Some(Packet { track: t.number, time: t.track.shown(&sample), stays: t.track.from_clock(sample.stays.into()), kind: sample.kind.into(), data: stored(file, &sample)? })
+                let whole = |data| Packet { track: t.number, time: t.track.shown(&sample), stays: t.track.from_clock(sample.stays.into()), kind: sample.kind.into(), data };
+                Ok(stored(file, &sample)?.map(whole))
             }
             Source::Other { reader, tracks, over, .. } => loop {
-                // (A file that breaks off ends there.)
-                let Some(p) = reader.next_packet().ok().flatten().filter(|_| !*over) else {
+                if *over {
+                    return Ok(None);
+                }
+                let Some(p) = next_packet(reader.as_mut())? else {
                     *over = true;
-                    return None;
+                    return Ok(None);
                 };
                 let Some(t) = tracks.iter().find(|t| t.id == p.track_id) else { continue };
                 let stays = time_of(t.clock, Timestamp::new(p.dur.get() as i64));
-                return Some(Packet { track: t.number, time: time_of(t.clock, p.pts), stays, kind: 0, data: p.data.into_vec() });
+                return Ok(Some(Packet { track: t.number, time: time_of(t.clock, p.pts), stays, kind: 0, data: p.data.into_vec() }));
             },
         }
     }
@@ -223,18 +228,27 @@ pub fn key_place(file: Option<&mut File>, track: &Track, time: i64) -> usize {
     let mut place = track.key_before(time);
     // (Some pictures are only marked as such.)
     if let (Some(file), Ok(kind)) = (file, Kind::of_mp4(&track.entries[0])) {
-        while place > 0 && !stored(file, &track.samples[place]).is_some_and(|d| kind.is_key(&d)) {
+        while place > 0 && !stored(file, &track.samples[place]).ok().flatten().is_some_and(|d| kind.is_key(&d)) {
             place = track.samples[..place].iter().rposition(|s| s.key).unwrap_or(0);
         }
     }
     place
 }
 
-pub fn stored(file: &mut File, sample: &Sample) -> Option<Vec<u8>> {
+/// None: that was all. (A file that breaks off ends there, but not one whose drive is gone.)
+pub fn next_packet(reader: &mut dyn FormatReader) -> Answer<Option<symphonia::core::packet::Packet>> {
+    match reader.next_packet() {
+        Err(symphonia::core::errors::Error::IoError(e)) if e.kind() != std::io::ErrorKind::UnexpectedEof => Err(format!("Couldn't read the file: {e}")),
+        packet => Ok(packet.ok().flatten()),
+    }
+}
+
+/// None: the file ends before. (An error is another thing: its drive is gone, say, and more would come.)
+pub fn stored(file: &mut File, sample: &Sample) -> Answer<Option<Vec<u8>>> {
     let mut data = Vec::new();
-    file.seek(SeekFrom::Start(sample.at)).ok()?;
-    file.take(sample.size.into()).read_to_end(&mut data).ok()?;
-    (data.len() == sample.size as usize).then_some(data)
+    let read = file.seek(SeekFrom::Start(sample.at)).and_then(|_| file.take(sample.size.into()).read_to_end(&mut data));
+    read.map_err(|e| format!("Couldn't read the file: {e}"))?;
+    Ok((data.len() == sample.size as usize).then_some(data))
 }
 
 /// How a file's pictures are coded, with what it says about them all.
@@ -804,7 +818,7 @@ impl Reader {
             if self.over {
                 return Ok(None);
             }
-            let Some(packet) = self.source.next() else {
+            let Some(packet) = self.source.next()? else {
                 self.over = true;
                 if let Some(p) = &mut self.pictures {
                     p.end(&mut self.ready)?;
@@ -898,4 +912,30 @@ fn most(values: impl Iterator<Item = i64>) -> Option<i64> {
     let mut count = std::collections::HashMap::new();
     values.filter(|v| *v > 0).for_each(|v| *count.entry(v).or_insert(0u32) += 1);
     count.into_iter().max_by_key(|(v, n)| (*n, -*v)).map(|c| c.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drive that is gone in the middle isn't the end: else a shorter video would be said to be whole.
+    #[test]
+    fn what_can_not_be_read_is_no_end() {
+        let file = crate::testvideos::temp("unread");
+        crate::testvideos::exact_pictures(&file, 320, 240, crate::testvideos::PLAIN, &[crate::testvideos::HD; 30]);
+        let mut reader = Reader::open(&file, true, false).unwrap();
+        reader.picture().unwrap().unwrap();
+        // (A file that is only open for writing gives an error at each read.)
+        if let Source::Mp4 { file: open, .. } = &mut reader.source {
+            *open = File::options().write(true).open(&file).unwrap();
+        }
+        let end = loop {
+            match reader.picture() {
+                Ok(Some(_)) => {}
+                end => break end.map(drop),
+            }
+        };
+        std::fs::remove_file(&file).unwrap();
+        assert!(end.is_err());
+    }
 }

@@ -1,6 +1,6 @@
 //! Copies videos into a new MP4 without encoding anything again, so nothing is lost.
 
-use super::reader::{key_place, stored, time_of, Kind};
+use super::reader::{key_place, next_packet, stored, time_of, Kind};
 use crate::mp4file::{aac_entry, upright, video_entry, Copied, Holds, Mp4, Piece, CLOCK};
 use crate::mixfirst::Layout;
 use crate::mp4meta::Heard;
@@ -107,7 +107,7 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
         while let Some((i, _)) = parts.iter().enumerate().filter_map(|(i, p)| Some((i, p.due()?))).min_by_key(|p| p.1) {
             let Some((_, sample, piece)) = parts[i].next() else { break };
             // (A file that breaks off ends there.)
-            let Some(data) = stored(file, &sample) else { break };
+            let Some(data) = stored(file, &sample)? else { break };
             out.take(i, &data, piece).map_err(e)?;
         }
     } else {
@@ -115,7 +115,7 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
         let mut count = vec![0; parts.len()];
         // (Nothing after the last one that is kept is read.)
         while parts.iter().any(|p| !p.kept.is_empty()) {
-            let Ok(Some(p)) = reader.next_packet() else { break };
+            let Some(p) = next_packet(reader.as_mut())? else { break };
             let Some(i) = parts.iter().position(|part| part.from.id == p.track_id) else { continue };
             count[i] += 1;
             if parts[i].kept.front().is_some_and(|k| k.0 + 1 == count[i]) {
@@ -172,7 +172,7 @@ fn indexed(path: &Path) -> Answer<Vec<Track>> {
         }
         tracks.push(track);
     }
-    while let Ok(Some(p)) = reader.next_packet() {
+    while let Some(p) = next_packet(reader.as_mut())? {
         let Some(i) = tracks.iter().position(|t| t.id == p.track_id) else { continue };
         let ((kind, base), t) = (&kinds[i], &mut tracks[i]);
         let time = |at| t.to_clock(time_of(*base, at));
