@@ -112,7 +112,7 @@ impl Picks {
     fn list_files(&mut self, items: &[Item], gone: &HashSet<String>) {
         let mut seen = HashSet::new();
         let shown = self.shown.iter().flat_map(|(_, shown)| shown.iter()).filter_map(|n| items.get(*n));
-        let files = shown.filter(|i| self.ids.contains(&i.id) && !gone.contains(&i.path) && seen.insert(&i.path)).map(|i| PathBuf::from(&i.path));
+        let files = shown.filter(|i| self.ids.contains(&i.id) && !gone.contains(&i.path) && seen.insert(crate::os::files::one_name(Path::new(&i.path)))).map(|i| PathBuf::from(&i.path));
         self.files = Rc::new(if self.marked { files.collect() } else { Vec::new() });
     }
 
@@ -216,7 +216,7 @@ impl App {
     /// Those whose files are there, each file once.
     fn picked_files(&self) -> Vec<Item> {
         let mut seen = HashSet::new();
-        self.picked_items().into_iter().filter(|i| !self.gone.contains(&i.path) && seen.insert(i.path.clone())).collect()
+        self.picked_items().into_iter().filter(|i| !self.gone.contains(&i.path) && seen.insert(crate::os::files::one_name(Path::new(&i.path)))).collect()
     }
 
     // ------------------------------------------------------------- what is done with them
@@ -522,5 +522,15 @@ mod tests {
         assert_eq!(takes(40.0, 80.0), [0, 1]);
         assert_eq!(takes(5.0, 30.0), [0; 0], "the names of the columns");
         assert_eq!(takes(0.0, 1e7).len(), 10_000);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_two_spellings_is_one() {
+        let mut items = items(2);
+        (items[0].path, items[1].path) = ("C:/x/a.png".into(), r"c:\X\A.png".into());
+        let mut p = Picks::default();
+        p.follow(Page::Home, &Rc::new(vec![0, 1]), &items, &Rc::new(HashSet::new()));
+        p.set([1, 2].into(), &items, &HashSet::new());
+        assert_eq!(p.files.len(), 1);
     }
 }

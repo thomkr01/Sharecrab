@@ -392,7 +392,8 @@ impl App {
         history::append(&item);
         self.keep_window(&item);
         // Saved over one that was there.
-        let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
+        let name = crate::os::files::one_name(Path::new(&item.path));
+        let same: Vec<String> = self.items.iter().filter(|i| i.path.len() == item.path.len() && crate::os::files::one_name(Path::new(&i.path)) == name).map(|i| i.path.clone()).collect();
         if !same.is_empty() {
             same.iter().for_each(|p| self.thumbs.forget(p, cx));
             self.search.let_go();
