@@ -143,7 +143,7 @@ impl App {
                     });
                 });
             });
-            row().child(btn(format!("Sign in to {}…", name)).tip("Opens the sign-in page in your browser; come back here when it says you're signed in.").click(sign_in))
+            row().child(btn(format!("Sign in to {}…", name)).tip("Opens the sign-in page in your browser. Come back here after it: this window says whether you're signed in.").click(sign_in))
         };
         col()
             .child(small(help))
