@@ -52,6 +52,8 @@ const WM_REPLAY: u32 = WM_APP + 10;
 const WM_RECORDS: u32 = WM_APP + 12;
 /// The tray icon's picture or tip has changed.
 const WM_RENEW_TRAY: u32 = WM_APP + 11;
+/// Auto capture has another time now.
+const WM_RENEW_AUTO: u32 = WM_APP + 13;
 
 /// The running Sharecrab, when it's one of these programs.
 fn host_of(of: &[u32]) -> Option<HWND> {
@@ -195,12 +197,15 @@ const M_ALT: u8 = 2;
 const M_SHIFT: u8 = 4;
 const M_WIN: u8 = 8;
 
+/// For the helper thread. False: it isn't there.
+fn tell_host(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
+    let h = HOST_HWND.load(Ordering::SeqCst);
+    h != 0 && unsafe { PostMessageW(h as HWND, msg, wp, lp) } != 0
+}
+
 /// Capture one particular window (picked from the list in the Capture menu).
 pub fn run_window(hwnd: isize) {
-    let h = HOST_HWND.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe { PostMessageW(h as HWND, WM_RUN_WINDOW, hwnd as usize, 0) };
-    }
+    tell_host(WM_RUN_WINDOW, hwnd as usize, 0);
 }
 
 const WM_TRAY: u32 = WM_APP + 100;
@@ -245,10 +250,7 @@ pub fn run(action: Action, from_ui: bool) {
 
 /// The helper may still be starting: then it's told as soon as it's there.
 fn tell_once_up(msg: u32, wp: WPARAM, lp: LPARAM) {
-    let tell = move || {
-        let h = HOST_HWND.load(Ordering::SeqCst);
-        h != 0 && unsafe { PostMessageW(h as HWND, msg, wp, lp) } != 0
-    };
+    let tell = move || tell_host(msg, wp, lp);
     if !tell() {
         std::thread::spawn(move || {
             for _ in 0..100 {
@@ -262,10 +264,7 @@ fn tell_once_up(msg: u32, wp: WPARAM, lp: LPARAM) {
 }
 
 pub fn reload_hotkeys() {
-    let h = HOST_HWND.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe { PostMessageW(h as HWND, WM_RELOAD_HOTKEYS, 0, 0) };
-    }
+    tell_host(WM_RELOAD_HOTKEYS, 0, 0);
 }
 
 /// (An area that is being picked is waited for. One that is drawn on is taken as it is.)
@@ -623,6 +622,10 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_TIMER if wp == REPLAY_TIMER => {
             look_after_replay(false);
+            0
+        }
+        WM_RENEW_AUTO => {
+            shared().iter().for_each(|shared| actions::renew_auto_capture(shared));
             0
         }
         WM_RENEW_TRAY => {
@@ -2126,10 +2129,12 @@ static REPLAY_KEEPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// Do at once what the settings say about replay.
 pub fn renew_replay() {
-    let h = HOST_HWND.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe { PostMessageW(h as HWND, WM_REPLAY, 0, 0) };
-    }
+    tell_host(WM_REPLAY, 0, 0);
+}
+
+/// The time between two auto captures was changed. (Its timer belongs to the helper thread.)
+pub fn renew_auto_capture(_: &Shared) {
+    tell_host(WM_RENEW_AUTO, 0, 0);
 }
 
 /// Do what the settings say about replay (see `films::Host::look`), but never beside a recording.

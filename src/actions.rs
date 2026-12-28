@@ -733,10 +733,16 @@ pub fn toggle_auto_capture(shared: &Arc<Shared>, _: bool) {
         native::stop_timer(Timer::Auto);
         shared.send(Event::AutoCapture(false));
     } else {
-        let secs = shared.settings().auto_capture_secs.clamp(1, 86_400);
-        native::start_timer(Timer::Auto, secs * 1000);
         AUTO_ON.store(true, Ordering::SeqCst);
+        renew_auto_capture(shared);
         shared.send(Event::AutoCapture(true));
+    }
+}
+
+/// From now on in the time that the settings say. (On the thread of `toggle_auto_capture`.)
+pub fn renew_auto_capture(shared: &Shared) {
+    if auto_capture_on() {
+        native::start_timer(Timer::Auto, shared.settings().auto_capture_secs.clamp(1, 86_400) * 1000);
     }
 }
 

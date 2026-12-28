@@ -543,6 +543,9 @@ impl App {
         if replay(&s) != replay(&before) {
             crate::native::renew_replay();
         }
+        if s.auto_capture_secs != before.auto_capture_secs {
+            crate::native::renew_auto_capture(&self.shared);
+        }
         if s.disable_logging != before.disable_logging {
             crate::applog::set_enabled(!s.disable_logging);
         }

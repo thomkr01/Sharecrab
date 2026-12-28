@@ -1179,6 +1179,8 @@ pub fn renew_replay() {
     }
 }
 
+pub use actions::renew_auto_capture;
+
 /// Sharecrab has no part that runs as administrator here.
 pub mod adminkeys {
     pub fn possible() -> bool {
