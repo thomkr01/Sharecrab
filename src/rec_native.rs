@@ -1766,7 +1766,8 @@ fn capture_loop(
         pace.wait();
         if held(&clock, &stop, last_time >= 0) {
             last_taken = None;
-            if let Some(d) = dupe.as_mut() {
+            // (Each reader: a screenshot asks them all.)
+            for d in dupe.iter_mut().chain(lights.iter_mut().map(|l| &mut l.from)) {
                 if !d.rest(cursor) {
                     d.again();
                 }
