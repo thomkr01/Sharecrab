@@ -1934,6 +1934,9 @@ fn encode_mp4(
     };
     // (Only now: a recording that failed or came too late would put its empty copy over that of the next try.)
     let mut exact = exact();
+    // (Made before the first picture waits for it.)
+    #[cfg(windows)]
+    writer.feeder();
     let _ = ready.send(Ok(writer.encoder_name()));
     let duration = 10_000_000 / fps as i64;
     let (mut count, mut lost) = (0u64, None);

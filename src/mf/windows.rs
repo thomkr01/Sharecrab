@@ -86,7 +86,8 @@ pub struct Writer {
     /// The kind of video, in words.
     name: &'static str,
     /// Turns pictures from memory into video pictures on the graphics card.
-    feeder: Option<std::cell::RefCell<Feeder>>,
+    /// Made with the first picture from memory: replay and most recordings bring theirs on the graphics card.
+    feeder: std::cell::OnceCell<Option<std::cell::RefCell<Feeder>>>,
     /// The graphics card handed to Windows' video pipeline (kept alive with it).
     _gpu: Option<IMFDXGIDeviceManager>,
     trim: Option<Trim>,
@@ -1341,9 +1342,13 @@ impl Writer {
             let audio = (0..first.track(sounds)).map(|_| add_sound(&writer, setup.codec)).collect::<Result<_, _>>()?;
             let marked = if let Target::File(path) = to { Some(path.to_path_buf()) } else { None };
             writer.BeginWriting().map_err(|e| e.to_string())?;
-            let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, first: first.into(), ended: Default::default(), marked, name, feeder, _gpu: gpu.map(|g| g.1), trim, finished: false })
+            Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), keys: setup.keys.then(std::cell::Cell::default), stream, w, h, live: None, audio, first: first.into(), ended: Default::default(), marked, name, feeder: Default::default(), _gpu: gpu.map(|g| g.1), trim, finished: false })
         }
+    }
+
+    /// None: there is no graphics card for it.
+    pub fn feeder(&self) -> Option<&std::cell::RefCell<Feeder>> {
+        self.feeder.get_or_init(|| self.trim.as_ref().and_then(|t| Feeder::new(&t.0, self.w, self.h)).map(std::cell::RefCell::new)).as_ref()
     }
 
     /// One frame of top-down B,G,R,X rows; times in 100-nanosecond units.
@@ -1352,7 +1357,7 @@ impl Writer {
         if bgra.len() < len {
             return Err("frame too small".into());
         }
-        if let Some(f) = &self.feeder {
+        if let Some(f) = self.feeder() {
             let t = f.borrow_mut().video(&bgra[..len], self.w, self.h);
             if let Some(t) = t {
                 return self.write_sample(&texture_sample(&t, time)?, duration);
