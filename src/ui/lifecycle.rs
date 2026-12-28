@@ -149,6 +149,9 @@ impl App {
             crate::applog::line(&format!("Error: closed with {} unanswered upload question{}", left.len(), s_of(left.len())));
             self.edit(cx, |s| s.at_next_start.push(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept.")));
         }
+        if tasks::saving() {
+            self.say_at_next_start("A picture was still being saved when Sharecrab closed, as its folder didn't answer. It can be missing.".into(), cx);
+        }
         if !history::leave() {
             self.say_at_next_start("The last changes to your history couldn't be saved. Every file is kept.".into(), cx);
         }
