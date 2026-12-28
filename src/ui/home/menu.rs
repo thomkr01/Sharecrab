@@ -233,7 +233,11 @@ impl App {
                 }
             }),
             Mi::Line,
-            line(cx, "Re-register hotkeys", |_, _| crate::native::reload_hotkeys()),
+            line(cx, "Re-register hotkeys", |app, _| {
+                // (What is still taken is asked about again.)
+                app.hotkey_problems.clear();
+                crate::native::reload_hotkeys();
+            }),
         ]);
         out
     }

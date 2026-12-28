@@ -371,7 +371,8 @@ impl App {
                         // (The newest ones by then, and once. One that still waits as an event comes after these.)
                         this.update(cx, |app, cx| {
                             if app.takeover.is_none() {
-                                app.hotkeys_answered(app.hotkey_problems.clone());
+                                let p = std::mem::take(&mut app.hotkey_problems);
+                                app.hotkeys_answered(p);
                                 cx.notify();
                             }
                         })
@@ -403,14 +404,14 @@ impl App {
         self.items.insert(0, item);
     }
 
-    /// These hotkeys are other programs': ask about them. None: all are Sharecrab's.
+    /// These hotkeys are other programs': ask about those that weren't told yet. None: all are Sharecrab's.
     fn hotkeys_answered(&mut self, p: Vec<String>) {
         if p.is_empty() {
             if self.takeover.is_some() {
                 self.toast("All hotkeys are Sharecrab's now.", false);
             }
             self.takeover = None;
-        } else {
+        } else if self.takeover.is_some() || p.iter().any(|k| !self.hotkey_problems.contains(k)) {
             // Ask (in a centered window) whether to take the keys back.
             let tried = self.takeover.as_ref().is_some_and(|t| t.tried || t.asked);
             self.takeover = Some(Takeover::detect(&p, tried));

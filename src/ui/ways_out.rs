@@ -131,6 +131,22 @@ fn the_last_colour_is_kept_on_every_way() {
     });
 }
 
+/// A hotkey that another program has is asked about once, not at each change of another one.
+#[test]
+fn a_taken_hotkey_is_asked_about_once() {
+    in_a_window(|app, cx| {
+        let told = |app: &mut App, cx: &mut Context<App>, keys: &[&str]| {
+            app.shared.send(Event::HotkeyProblems(keys.iter().map(|k| k.to_string()).collect()));
+            app.handle_events(cx);
+            app.takeover.take().is_some()
+        };
+        assert!(told(app, cx, &["Ctrl + A (x)"]));
+        assert!(!told(app, cx, &["Ctrl + A (x)"]));
+        assert!(told(app, cx, &["Ctrl + A (x)", "Ctrl + B (y)"]));
+        assert!(!told(app, cx, &[]) && told(app, cx, &["Ctrl + A (x)"]));
+    });
+}
+
 /// The PC shuts down, or the setup ends Sharecrab: there is no time for a question.
 #[test]
 fn without_a_question_all_is_saved() {
