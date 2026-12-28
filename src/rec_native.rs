@@ -743,10 +743,15 @@ impl Duplicator {
     }
 
     /// While no pictures are taken: only give screenshots theirs. What Windows brings by itself is taken all the same, else
-    /// the first picture afterwards is one from before. False: the screen can't be read now.
+    /// the first picture afterwards is one from before. False: the screen can't be read now, and the picture that is here
+    /// is from before.
     fn rest(&mut self, cursor: bool) -> bool {
         self.note_asks();
-        !(self.is_window() || self.film.is_some() || self.asked()) || self.poll(cursor).is_some()
+        // (After a question of an administrator nothing is open: it's tried again.)
+        let none = self.film.is_none() && matches!(self.from, Source::Screen(None, _));
+        let read = !(none || self.is_window() || self.film.is_some() || self.asked()) || self.poll(cursor).is_some();
+        self.has_copy &= read;
+        read
     }
 
     /// `poll` for a screen that Windows films.
@@ -1511,6 +1516,7 @@ impl Direct {
     /// While no pictures are taken: only give screenshots theirs.
     fn answer(&mut self) {
         if !self.d.rest(self.cursor) {
+            self.stood_in = false;
             self.d.reopen();
         }
     }
@@ -2682,6 +2688,16 @@ pub mod tests {
                 next();
             }
             newest &= d.has_copy && shows_now(d, 80);
+            // A question in the pause took the film: what was filmed before it isn't the next picture.
+            d.film = None;
+            if let Source::Screen(dup, _) = &mut d.from {
+                *dup = None;
+            }
+            paint(shown, 0x646464);
+            next();
+            d.rest(false);
+            newest &= !d.has_copy || shows_now(d, 100);
+            d.reopen();
             paint(shown, 0xC8C8C8);
             newest &= shows(d, 200);
             // What Sharecrab keeps out of recordings isn't in the film either.
