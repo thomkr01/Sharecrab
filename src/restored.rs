@@ -317,7 +317,7 @@ mod tests {
         ]),
         ("the person is asked before the helper is set up", &["admin_keys", "admin_keys_asked"]),
         ("what was done once stays done, and here `keep_from` decides", &[
-            "gradients_off_applied", "lossless_default_applied", "text_hotkey_added", "exact_copy_default_off", "replay_hotkey_added", "bitrate_restored", "program_in_name", "sharex_import_asked",
+            "gradients_off_applied", "own_language_applied", "lossless_default_applied", "text_hotkey_added", "exact_copy_default_off", "replay_hotkey_added", "bitrate_restored", "program_in_name", "sharex_import_asked",
             "sharex_files_missing", "sharex_folders_away", "autostart_listed", "print_screen_claimed",
         ]),
     ];

@@ -217,6 +217,9 @@ pub struct Settings {
     /// stays). Missing from an older file means false (not the new-settings value).
     #[serde(default)]
     pub gradients_off_applied: bool,
+    /// The same for English as the language that text is read in, which nobody had to choose.
+    #[serde(default)]
+    pub own_language_applied: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
     pub colour_blind: bool,
     /// The main window is glass (glass.rs).
@@ -565,6 +568,7 @@ impl Default for Settings {
             saved_themes: Vec::new(),
             gradients: false,
             gradients_off_applied: true,
+            own_language_applied: true,
             colour_blind: false,
             glass: false,
             glass_kind: String::new(),
@@ -1040,6 +1044,7 @@ impl Settings {
             changed = true;
         }
         changed |= s.turn_gradients_off();
+        changed |= s.read_own_language();
         changed |= s.name_the_program();
         changed |= s.add_text_hotkey(key_free);
         if changed {
@@ -1055,6 +1060,18 @@ impl Settings {
             return false;
         }
         self.gradients = false;
+        true
+    }
+
+    /// Text was read as English unless another language was chosen: settings saved before that get the languages of
+    /// the system once.
+    fn read_own_language(&mut self) -> bool {
+        if std::mem::replace(&mut self.own_language_applied, true) {
+            return false;
+        }
+        if self.ocr_language == "en" {
+            self.ocr_language.clear();
+        }
         true
     }
 
@@ -1551,6 +1568,21 @@ mod tests {
             newer.keep_from(&here);
             assert_eq!(newer.gradients, !on);
         }
+    }
+
+    #[test]
+    fn text_is_read_in_the_languages_of_the_system_once() {
+        let read = |file: &str| serde_json::from_str::<Settings>(file).unwrap();
+        for (kept, now) in [("en", ""), ("nb", "nb"), ("", "")] {
+            let mut old = read(&format!(r#"{{"ocr_language": "{kept}"}}"#));
+            assert!(old.read_own_language());
+            assert_eq!(old.ocr_language, now);
+            // English chosen after that stays.
+            old.ocr_language = "en".into();
+            let mut again = read(&serde_json::to_string(&old).unwrap());
+            assert!(!again.read_own_language() && again.ocr_language == "en");
+        }
+        assert!(!Settings::default().read_own_language());
     }
 
     #[test]
