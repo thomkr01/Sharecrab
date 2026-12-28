@@ -1048,12 +1048,12 @@ pub mod tests {
         let mut press = easel.press(&shelf, 30, 1000).unwrap();
         let stands = || Picture { nv12: None, key: false };
         press.write(easel.paint(50).unwrap(), 0, SECOND / 2).unwrap();
-        press.write(easel.paint(90).unwrap(), SECOND / 2, SECOND / 2).unwrap();
+        press.write(easel.paint(60).unwrap(), SECOND / 2, SECOND / 2).unwrap();
         press.write(stands(), SECOND, SECOND).unwrap();
         // (All that went before is there at once, in order.)
         let lengths: Vec<_> = open(&shelf).parts.iter().map(|p| (p.start, p.key.is_some(), p.data.is_empty())).collect();
         assert_eq!(lengths, [(0, true, false), (SECOND / 2, false, false), (SECOND, false, true)]);
-        press.write(Picture { key: true, ..easel.paint(90).unwrap() }, 2 * SECOND, SECOND).unwrap();
+        press.write(Picture { key: true, ..easel.paint(60).unwrap() }, 2 * SECOND, SECOND).unwrap();
         press.write(stands(), 3 * SECOND, SECOND).unwrap();
         let used = open(&shelf).used();
         (4..100).for_each(|i| press.write(stands(), i * SECOND, SECOND).unwrap());

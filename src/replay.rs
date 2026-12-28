@@ -1025,7 +1025,8 @@ pub mod tests {
         assert!(greys[0].0 < 0.001, "{:?}", greys[0]);
         // Each picture is there at its own time.
         for (t, grey) in &greys {
-            let i = ((key as f64 / 1e7 + t) * fps as f64 + 0.01) as i64;
+            // (A WebM has whole milliseconds.)
+            let i = ((key as f64 / 1e7 + t) * fps as f64 + 0.05) as i64;
             assert!((i % fps * 8 - i64::from(*grey)).abs() < 5, "picture {i} at {t}: {grey}");
         }
         assert_eq!(greys.len() as i64, (length * fps + SECOND / 2) / SECOND);

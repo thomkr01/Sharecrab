@@ -1,6 +1,7 @@
 //! Reading and writing videos on Linux, with the names that windows.rs has.
 
 pub mod coder;
+mod cuts;
 pub mod reader;
 mod remux;
 mod scrolls;

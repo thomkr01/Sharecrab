@@ -309,10 +309,10 @@ mod tests {
                     let edit = Edit { parts: vec![((start * S) as i64, (stop * S) as i64, 0)], ..Default::default() };
                     made.push((start, true, export(from, format, true, &edit).unwrap()));
                 }
-                // (A copy begins with a key picture.)
+                // (A copy begins with a key picture: the first one, or the one that is much lighter.)
                 let to = crate::testvideos::temp("trimmed").with_extension(crate::vidtools::part_ext(from));
                 trim(from, &to, start, end).unwrap();
-                made.push((0., false, to));
+                made.push((if from == stays && start > 1. { 1. } else { 0. }, false, to));
                 for (start, edited, to) in made {
                     let (pictures, begins, sound, long) = seen(&to);
                     let what = format!("{from:?} {start}..{stop}, {to:?}: tone {begins}, sound to {sound}, {long} s, {pictures:?}");

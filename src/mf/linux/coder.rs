@@ -1,6 +1,7 @@
 //! What makes a video's pictures small. `best` is the one place that chooses it: a new way, such as a
 //! graphics card's encoder, or another kind of video, is added there.
 
+use super::cuts::Cuts;
 use super::reader::av1_units;
 use super::scrolls::Scrolls;
 use super::turns::{Encode, Takes, Turns};
@@ -76,13 +77,15 @@ struct Built {
     turns: Turns,
     codec: nanocodec::Codec,
     key_wanted: bool,
+    cuts: Cuts,
+    wide: usize,
     sets: Sets,
 }
 
 impl Built {
     fn new<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32, takes: Takes) -> Result<Self, String> {
         let turns = Turns::new(move || encoder::<B>(codec, w, h, fps, kbps), (w * h) as usize * 3 / 2, 10_000_000 / i64::from(fps), (fps * KEYS) as usize, takes)?;
-        Ok(Built { turns, codec, key_wanted: false, sets: Sets::default() })
+        Ok(Built { turns, codec, key_wanted: false, cuts: Cuts::default(), wide: w as usize, sets: Sets::default() })
     }
 
     /// The pictures as a file has them.
@@ -147,7 +150,8 @@ impl Coder for Built {
     }
 
     fn picture(&mut self, nv12: Vec<u8>, time: i64) -> Result<Vec<Coded>, String> {
-        let key = std::mem::take(&mut self.key_wanted);
+        let new = self.cuts.next(&nv12[..nv12.len() / 3 * 2], self.wide, time);
+        let key = std::mem::take(&mut self.key_wanted) || new;
         let done = self.turns.put(nv12, time, key)?;
         Ok(self.whole(done))
     }
@@ -219,7 +223,8 @@ mod tests {
         let mut coder = best(Codec::H264, 64, 64, 30, 500).unwrap();
         let mut done = Vec::new();
         for i in 0..175u32 {
-            let px = (0..64 * 64 * 3 / 2).map(|p| (p * i >> 4) as u8).collect();
+            // (It moves by four rows. The same shades: another screen would get a key picture of its own.)
+            let px = (0..64 * 64 * 3 / 2).map(|p| ((p + i * 256) % 4096 * 0x9E37 >> 8) as u8).collect();
             done.extend(coder.picture(px, i64::from(i) * 400_000).unwrap());
         }
         done.extend(coder.rest().0);
