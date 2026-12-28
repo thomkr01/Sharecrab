@@ -1710,6 +1710,11 @@ impl Editor {
         self.tool_buttons(cx, |_| true, false).child(split_line()).child(guides)
     }
 
+    /// The colour of what's selected (of the first one), else of what's drawn next.
+    fn color_now(&self) -> Color32 {
+        self.selected.first().and_then(|&i| self.shapes.get(i)).map_or(self.style.color, |s| s.style.color)
+    }
+
     fn set_color(&mut self, c: Color32) {
         self.style.color = c;
         self.edit_selected(|s| s.style.color = c);
@@ -1757,7 +1762,7 @@ impl Editor {
     fn color_buttons(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = COLORS.iter().enumerate().map(|(i, &c)| {
             // Round, the one in use ringed.
-            let (on, set) = (self.style.color == c, Self::styles(cx, move |e, ()| e.set_color(c)));
+            let (on, set) = (self.color_now() == c, Self::styles(cx, move |e, ()| e.set_color(c)));
             div().flex_none().size(px(22.0)).child(pad(
                 ("colour", i),
                 move |b, r, over| {
@@ -1785,7 +1790,7 @@ impl Editor {
             cx.emit(Outcome::Remember);
             cx.notify();
         });
-        let more = crate::colorpick::button("editor-colour", self.style.color, kept, Self::styles(cx, Self::set_color), move |r, f, w, cx| keep((r, f), w, cx));
+        let more = crate::colorpick::button("editor-colour", self.color_now(), kept, Self::styles(cx, Self::set_color), move |r, f, w, cx| keep((r, f), w, cx));
         colors.chain([more.into_any_element()]).collect()
     }
 
@@ -2361,6 +2366,18 @@ mod tests {
     use super::shapes::*;
     use crate::signs::Piece;
     use super::*;
+
+    #[test]
+    fn the_colour_shown_is_the_selected_ones() {
+        let mut e = white(200, 100);
+        e.commit(Shape::new(Kind::Rect, pos2(10.0, 10.0), pos2(60.0, 60.0), STYLE));
+        e.selected.clear();
+        e.set_color(COLORS[4]);
+        e.selected = vec![0];
+        assert!(e.color_now() == COLORS[0]);
+        e.selected.clear();
+        assert!(e.color_now() == COLORS[4]);
+    }
 
     #[test]
     fn what_is_being_drawn_is_at_stake() {
