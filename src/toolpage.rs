@@ -421,8 +421,6 @@ mod tests {
         assert!(!t.works());
     }
 
-    /// Files are worked on side by side, but the new ones come in the order of the chosen ones, each with a name of
-    /// its own, and a file that can't be read ends it with those before it saved.
     #[test]
     fn a_small_picture_keeps_its_shape() {
         let dir = std::env::temp_dir().join(format!("sharecrab-small-{}", crate::naming::random_u64()));
@@ -437,6 +435,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Files are worked on side by side, but the new ones come in the order of the chosen ones, each with a name of
+    /// its own, and files that can't be read are told while all the others are saved.
     #[test]
     fn many_files_keep_their_order() {
         let dir = std::env::temp_dir().join(format!("sharecrab-many-{}", crate::naming::random_u64()));
@@ -464,10 +464,19 @@ mod tests {
         let names: Vec<_> = parts.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["0 (part 1).png", "0 (part 2).png", "0 (part 1).bmp", "0 (part 2).bmp", "1 (part 1).png", "1 (part 2).png"]);
         std::fs::write(&files[5], "no picture").unwrap();
-        let (end, made) = run(Tool::Resize, &files);
-        assert!(end.unwrap_err().starts_with(&files[5].display().to_string()));
-        assert_eq!(made.len(), 5);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 12 + 12 + 6 + 5);
+        std::fs::write(&files[6], "no picture").unwrap();
+        // (Details are taken out of PNGs, and not of BMPs.)
+        let png: Vec<_> = files.iter().step_by(2).cloned().collect();
+        for (tool, files, all) in [(Tool::Resize, &files[..6], 5), (Tool::Split, &files[..6], 10), (Tool::Strip, &png, 5)] {
+            let (end, made) = run(tool, files);
+            let broken = if tool == Tool::Strip { &png[3] } else { &files[5] };
+            assert!(end.unwrap_err().starts_with(&broken.display().to_string()), "{tool:?}");
+            assert_eq!(made.len(), all, "{tool:?}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 12 + 12 + 6 + 5 + 10 + 5);
+        files.iter().take(8).for_each(|f| std::fs::write(f, "no picture").unwrap());
+        let (end, made) = run(Tool::Convert, &files);
+        assert_eq!((end.unwrap_err().lines().count(), made.len()), (6, 4));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

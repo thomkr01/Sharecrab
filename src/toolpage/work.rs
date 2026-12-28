@@ -43,7 +43,7 @@ impl Job {
             Does::Run(_, work) => work(self, out)?,
             Does::Here(_) | Does::Answers(_) => {}
         }
-        if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
+        if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && out.error.is_none() && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
             out.text += if out.text.is_empty() { "" } else { "\n" };
             out.text += "Only the first picture of a moving one is used.";
         }
@@ -59,12 +59,18 @@ impl Job {
         self.each_on(self.at_once(|size| size), out, what, ext, f)
     }
 
-    /// The same for so many files side by side. They are saved in their order, and none after the first error.
+    /// The same for so many files side by side. They are saved in their order, and one that can't be read doesn't stop
+    /// the others.
     fn each_on(&self, at_once: usize, out: &mut Outcome, what: &str, ext: Option<&str>, f: impl Fn(RgbaImage) -> Result<RgbaImage, String> + Sync) -> Result<(), String> {
+        let mut failed = Failed::default();
         cores::in_order(at_once, self.files.iter(), |p| {
             let img = f(open(p)?).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(Made::new(&img, p, ext.map(|e| e.to_string()).unwrap_or_else(|| same_kind(p, &img))))
-        }, |made: Result<_, String>| made?.save(out, what))
+        }, |made: Result<Made, String>| {
+            failed.note(made.and_then(|m| m.save(out, what)));
+            Ok::<_, String>(())
+        })?;
+        failed.end()
     }
 
     /// So many of the files are opened at the same time, by the larger one of a picture and what `made` says it
@@ -108,6 +114,27 @@ impl Job {
         out.files.push(file);
         out.text = text;
         Ok(())
+    }
+}
+
+/// What went wrong with some files, while the others went on.
+#[derive(Default)]
+struct Failed(Vec<String>);
+
+impl Failed {
+    fn note(&mut self, done: Result<(), String>) {
+        self.0.extend(done.err());
+    }
+
+    /// The first ones are told, and of the others how many there are.
+    fn end(mut self) -> Result<(), String> {
+        const TOLD: usize = 5;
+        let more = self.0.len().saturating_sub(TOLD);
+        self.0.truncate(TOLD);
+        if more > 0 {
+            self.0.push(format!("\u{2026} and {more} more"));
+        }
+        if self.0.is_empty() { Ok(()) } else { Err(self.0.join("\n")) }
     }
 }
 
@@ -164,14 +191,17 @@ pub(super) fn combine(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn split(job: &Job, out: &mut Outcome) -> Result<(), String> {
+    let mut failed = Failed::default();
     for p in &job.files {
-        let (parts, mut n) = (it::split(&open(p)?, job.with.cols, job.with.rows), 0);
-        cores::in_order(cores::usable(4), parts.iter(), |part| Made::new(part, p, same_kind(p, part)), |made| {
-            n += 1;
-            made.save(out, &format!("part {n}"))
-        })?;
+        failed.note(open(p).and_then(|img| {
+            let (parts, mut n) = (it::split(&img, job.with.cols, job.with.rows), 0);
+            cores::in_order(cores::usable(4), parts.iter(), |part| Made::new(part, p, same_kind(p, part)), |made| {
+                n += 1;
+                made.save(out, &format!("part {n}"))
+            })
+        }));
     }
-    Ok(())
+    failed.end()
 }
 
 pub(super) fn watermark(job: &Job, out: &mut Outcome) -> Result<(), String> {
@@ -220,10 +250,11 @@ pub(super) fn metadata(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn strip(job: &Job, out: &mut Outcome) -> Result<(), String> {
+    let mut failed = Failed::default();
     for p in &job.files {
-        out.files.push(it::strip(p).map_err(|e| format!("{}: {e}", p.display()))?);
+        failed.note(it::strip(p).map(|made| out.files.push(made)).map_err(|e| format!("{}: {e}", p.display())));
     }
-    Ok(())
+    failed.end()
 }
 
 pub(super) fn hash(job: &Job, out: &mut Outcome) -> Result<(), String> {
