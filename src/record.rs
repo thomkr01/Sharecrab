@@ -221,7 +221,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     }
     .map_err(|e| {
         // (Nothing was recorded.)
-        let _ = std::fs::remove_file(&begun);
+        let _ = gone(&begun);
         format!("Couldn't start recording: {e}")
     })?;
     let has = [(Hardware::Microphone, !gif), (Hardware::Camera, camera.is_some())];
@@ -273,6 +273,11 @@ impl Drop for Over {
     fn drop(&mut self) {
         self.0.send(Event::Recording(false));
     }
+}
+
+/// Delete a new file. (A virus scanner or a sync program can have it for a moment.)
+fn gone(file: &Path) -> std::io::Result<()> {
+    crate::savefile::when_free(crate::savefile::LONG_WAIT, crate::os::files::used, || std::fs::remove_file(file))
 }
 
 /// Stop and throw the recording away.
@@ -482,7 +487,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         let s = shared.settings();
         if !rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
             if rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
-                let _ = std::fs::remove_file(&rec.target);
+                let _ = gone(&rec.target);
             }
             failed("no file, or an empty one".into(), "The recording couldn't be saved.");
             return copy_after(over);
