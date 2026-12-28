@@ -903,6 +903,30 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// In a smaller GIF too, a pixel that didn't change is shown as before.
+    #[test]
+    fn a_smaller_gif_does_not_flicker() {
+        // (Dots that come and go on rows of nearly the same colours: all of it again is less than only the dots. Above
+        // it something moves, so that the runs of pixels begin elsewhere each time.)
+        let grey = |t: u32, i: u32| match i / 160 {
+            0..8 => 40 + noise(i, t, 2) as u8 % 100,
+            _ if t % 2 == 1 && noise(i, t, 1) < 60 => 255,
+            row => 40 + row as u8,
+        };
+        let picture = |t: u32| (0..160 * 120).flat_map(|i| [grey(t, i); 4]).collect::<Vec<u8>>();
+        let pictures: Vec<_> = (0..12).map(picture).collect();
+        let out = std::env::temp_dir().join(format!("sharecrab-flicker-{}.gif", crate::naming::random_u64()));
+        let mut g = GifRecorder::new(160, 120).unwrap();
+        (0..).zip(&pictures).for_each(|(t, p)| g.push(p, t * 1_000_000).unwrap());
+        g.finish(&out, 12_000_000, Style { near: true, ..MIXED }).unwrap();
+        let shown = play(&std::fs::read(&out).unwrap());
+        std::fs::remove_file(&out).unwrap();
+        for (was, now) in pictures.windows(2).zip(shown.windows(2)) {
+            let pixels = was[0].chunks(4).zip(was[1].chunks(4)).zip(now[0].0.chunks(4).zip(now[1].0.chunks(4)));
+            assert!(pixels.filter(|(was, _)| was.0 == was.1).all(|(_, now)| now.0 == now.1));
+        }
+    }
+
     /// With at most 255 colours each is kept, also one that comes late in a few pixels beside much else that changes.
     #[test]
     fn a_late_small_colour_is_exact() {

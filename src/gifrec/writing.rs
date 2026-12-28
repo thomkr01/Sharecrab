@@ -353,7 +353,8 @@ impl Film {
         }
         // Writing unchanged pixels again (when that gives exactly the same picture) sometimes
         // compresses better than leaving them out: both are tried, the smaller one is kept.
-        (idx_clear, (!whole && all_same.into_inner()).then_some(idx))
+        // (Not in smaller files: there a pixel may be written as one that is nearly the same, and would flicker.)
+        (idx_clear, (!whole && !self.style.near && all_same.into_inner()).then_some(idx))
     }
 
     /// The picture before has its place now. `goes`: the next one has see-through pixels where this one is seen, so all
