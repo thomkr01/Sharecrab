@@ -427,9 +427,13 @@ impl Effect {
         }
     }
 
-    /// The effect has a strength (-100 to 100, or 0 to 100).
-    pub fn has_strength(self) -> bool {
-        matches!(self, Effect::Brightness | Effect::Contrast | Effect::Blur | Effect::Sharpen)
+    /// How strong it can be. None: it has no strength.
+    pub fn strengths(self) -> Option<std::ops::RangeInclusive<f64>> {
+        match self {
+            Effect::Brightness | Effect::Contrast => Some(-100.0..=100.0),
+            Effect::Blur | Effect::Sharpen => Some(0.0..=100.0),
+            _ => None,
+        }
     }
 }
 
@@ -458,11 +462,11 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
             each_pixel(img, |[r, g, b, a]| [toned(r), toned(g), toned(b), a])
         }
         Effect::Blur => {
-            let soft = (strength.abs() / 8.0).max(0.1);
+            let soft = (strength / 8.0).max(0.1);
             // (It is the middle of up to `soft` + 3 rows on each side, three times.)
             softened(img, 3 * (soft.ceil() as u32 + 3), |strip| imageops::fast_blur(strip, soft))
         }
-        Effect::Sharpen => sharpened(img, (strength.abs() / 30.0).max(0.3), 1),
+        Effect::Sharpen => sharpened(img, (strength / 30.0).max(0.3), 1),
         Effect::FlipH | Effect::FlipV => {
             let mut out = img.clone();
             if e == Effect::FlipH { imageops::flip_horizontal_in_place(&mut out) } else { imageops::flip_vertical_in_place(&mut out) }
@@ -978,6 +982,11 @@ mod tests {
     fn a_grey_picture_stays_as_it_is() {
         let greys = RgbaImage::from_fn(256, 1, |x, _| Rgba([x as u8, x as u8, x as u8, 255]));
         assert!(effect(&greys, Effect::Grey, 0.0) == greys);
+        // A strength of another effect that this one can't have is none.
+        let edge = RgbaImage::from_fn(64, 64, |x, _| Rgba(if x < 32 { [0, 0, 0, 255] } else { [255; 4] }));
+        for soft in [Effect::Blur, Effect::Sharpen] {
+            assert!(effect(&edge, soft, -100.0) == effect(&edge, soft, 0.0));
+        }
     }
 
     /// What isn't seen gives no colour to what is.
@@ -1121,8 +1130,8 @@ mod tests {
                 assert!(effect(&img, Effect::Contrast, s) == solid_as_before(imageops::contrast(&img, s)), "contrast, {what}");
                 let mut solid = img.clone();
                 solid.pixels_mut().for_each(|p| p[3] = 255);
-                assert!(effect(&solid, Effect::Blur, s) == imageops::fast_blur(&solid, (s.abs() / 8.0).max(0.1)), "blur, {what}");
-                assert!(effect(&solid, Effect::Sharpen, s) == imageops::unsharpen(&solid, (s.abs() / 30.0).max(0.3), 1), "sharpen, {what}");
+                assert!(effect(&solid, Effect::Blur, s) == imageops::fast_blur(&solid, (s.max(0.0) / 8.0).max(0.1)), "blur, {what}");
+                assert!(effect(&solid, Effect::Sharpen, s) == imageops::unsharpen(&solid, (s.max(0.0) / 30.0).max(0.3), 1), "sharpen, {what}");
                 assert!(effect(&img, Effect::Sharpen, s).pixels().zip(img.pixels()).all(|(a, b)| a[3] == b[3]), "sharpen, {what}");
             }
         }

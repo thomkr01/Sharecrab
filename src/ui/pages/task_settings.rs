@@ -86,8 +86,8 @@ pub(super) fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
     let beautify = wrap().child("Space around").child(space).child("Corners").child(corners).child("Colours").children(colours);
     let effects = crate::imgtools::Effect::ALL;
     let at = s.effect.min(effects.len() - 1);
-    let strength = effects[at].has_strength().then(|| {
-        let n = num("effect-strength", s.effect_strength as f64, -100.0..=100.0, App::put(cx, |s, v: f64| s.effect_strength = v as f32));
+    let strength = effects[at].strengths().map(|most| {
+        let n = num("effect-strength", f64::from(s.effect_strength).max(*most.start()), most, App::put(cx, |s, v: f64| s.effect_strength = v as f32));
         card("\u{E9D2}", "Effect strength", "How strong the image effect is.", side(n))
     });
     let actions = s.actions.iter().enumerate().map(|(i, a)| {

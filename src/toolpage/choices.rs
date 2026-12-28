@@ -180,7 +180,7 @@ pub(super) fn effect(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Di
     let c = &page.with;
     wrap()
         .child(dropdown("which-effect", Effect::ALL.map(Effect::label), Effect::ALL.iter().position(|e| *e == c.effect), put(cx, |c, i: usize| c.effect = Effect::ALL[i])).width(180.0))
-        .when(c.effect.has_strength(), |d| d.child(num("strength", c.strength as f64, -100.0..=100.0, put(cx, |c, v| c.strength = v as f32)).tenths().slider(100.0)).child(text("strength")))
+        .when_some(c.effect.strengths(), |d, most| d.child(num("strength", f64::from(c.strength).max(*most.start()), most, put(cx, |c, v| c.strength = v as f32)).tenths().slider(100.0)).child(text("strength")))
 }
 
 pub(super) fn beautify(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> Div {
