@@ -303,7 +303,9 @@ impl ToolPage {
     pub fn run(&mut self, wake: Wake) {
         let Some(done) = self.busy(&wake) else { return };
         let look = done.0.lock().map(|d| d.look.clone()).unwrap_or_default();
-        let job = work::Job { tool: self.tool, files: self.files.clone(), with: self.with.clone(), look };
+        // (Files that wait for the next tool are nothing to this one.)
+        let files = if self.tool.no_files() { Vec::new() } else { self.files.clone() };
+        let job = work::Job { tool: self.tool, files, with: self.with.clone(), look };
         crate::working::spawn_as(Code::Tool, move || {
             let mut out = Outcome::default();
             let sizes: Vec<u64> = job.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
