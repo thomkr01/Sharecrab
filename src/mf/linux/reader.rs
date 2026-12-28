@@ -805,6 +805,14 @@ impl Reader {
         Ok(())
     }
 
+    /// Nothing before `time` is wanted: go on from the key picture before it, when that is still to come. (Only in an
+    /// MP4, which says where they are.)
+    pub fn pass_to(&mut self, time: i64) -> Answer<()> {
+        let Source::Mp4 { file, tracks } = &mut self.source else { return Ok(()) };
+        let ahead = tracks.iter().find(|t| t.number == 0).is_some_and(|t| key_place(Some(file), &t.track, time) > t.next);
+        if ahead { self.jump(time) } else { Ok(()) }
+    }
+
     /// No more pictures are read.
     pub fn leave_pictures(&mut self) {
         self.source.leave(0);

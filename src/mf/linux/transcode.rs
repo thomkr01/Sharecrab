@@ -89,6 +89,14 @@ impl Sounds<'_> {
     }
 }
 
+/// Where the next part begins, when `time` is in a long piece that is cut out before it. (A second of that piece is
+/// read: sound of the part before can still come.)
+fn cut_out(parts: &[(i64, i64, u32)], time: i64) -> Option<i64> {
+    const S: i64 = 10_000_000;
+    let gap = parts.windows(2).find(|p| time >= p[0].1.saturating_add(S) && time < p[1].0)?;
+    (gap[1].0 - time > 3 * S).then_some(gap[1].0)
+}
+
 /// Encode the part of a video from `start` to `end` (100 ns; end <= start = to the end) again as `kind`,
 /// at most `width` wide (0 = as it is), with its sound tracks when `sound`: each on its own in an MP4,
 /// mixed to one in a WebM. Pictures are cut exactly at `start`, not at the key picture before it.
@@ -147,6 +155,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     // Sound that is read before the first picture is.
     let mut early = Vec::new();
     let (mut pictures, mut heard) = (true, vec![true; count]);
+    let mut passed = 0;
     loop {
         edit.look.goes_on()?;
         let read = if pictures || heard.contains(&true) { reader.read()? } else { None };
@@ -197,6 +206,10 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
         }
         if when == i64::MAX {
             break;
+        }
+        if let Some(from) = cut_out(&parts, when).filter(|from| *from > passed) {
+            passed = from;
+            reader.pass_to(from)?;
         }
     }
     last = edit.over(&parts, base.map_or(0, |b| b.1), last);
@@ -321,6 +334,24 @@ mod tests {
             std::fs::remove_file(ends).unwrap();
             std::fs::remove_file(stays).unwrap();
         }
+    }
+
+    /// A long piece that is cut out isn't read, and the parts beside it are as they were.
+    #[test]
+    #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
+    fn a_long_piece_between_two_parts_is_passed() {
+        let parts = [(0, 15_000_000, 0), (202_500_000, 220_000_000, 0)];
+        assert_eq!([0, 20_000_000, 25_000_000, 180_000_000, 210_000_000].map(|t| cut_out(&parts, t)), [None, None, Some(202_500_000), None, None]);
+        let light = |t: f64| 40 + ((t * 10.).round() as usize % 20) as u8 * 6;
+        let all: Vec<_> = (0..300).map(|n| f64::from(n) / 10.).map(|t| (t, light(t))).collect();
+        let from = film("gap", Codec::H264, &all, 30., 30, 20);
+        let to = export(&from, Format::H264, true, &Edit { parts: parts.to_vec(), ..Default::default() }).unwrap();
+        let (pictures, tone, sound, long) = seen(&to);
+        let what = format!("tone {tone}, sound to {sound}, {long} s, {pictures:?}");
+        assert!((tone - 1.5).abs() < 0.01 && (sound - 3.25).abs() < 0.04 && (long - 3.25).abs() < 0.02, "{what}");
+        assert_eq!(pictures.len(), 15 + 18, "{what}");
+        assert!(pictures.iter().all(|p| p.1.abs_diff(light(if p.0 < 1.45 { p.0 } else { ((p.0 + 18.75) * 10. + 0.01).floor() / 10. })) <= 8), "{what}");
+        [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 
     /// A copy that ends while a picture stands ends there, and not when that picture does.
