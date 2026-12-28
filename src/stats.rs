@@ -1063,7 +1063,8 @@ impl Look<'_> {
             (since(1).to_string(), "today"),
             (human_size(bytes), "space used"),
             (average, "average screenshot"),
-            (r.iter().filter(|x| !x.host.is_empty()).count().to_string(), "uploaded"),
+            // (The link can be with the second copy of a file.)
+            (self.recs.iter().filter(|x| !x.host.is_empty()).map(|x| x.capture).collect::<std::collections::HashSet<_>>().len().to_string(), "uploaded"),
             (d(streak), "in a row right now"),
             (d(longest), "longest in a row"),
         ]
@@ -1439,5 +1440,16 @@ mod ring_tests {
             let p = ring_point(c, (k as f64 + 0.37) / 720.0, 60.0);
             assert_eq!(parts.iter().filter(|x| inside(x, p)).count(), 1, "a gap or an overlap at {k}/720 of a turn");
         }
+    }
+
+    #[test]
+    fn a_link_of_the_second_copy_counts() {
+        let line = |id: u32, dir: &str, url: &str| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"/{dir}/a.png\",\"unix\":1700000000,\"bytes\":9,\"url\":\"{url}\"}}\n");
+        let all = records(&crate::history::parse(&(line(1, "one", "") + &line(2, "two", "https://x.test/a"))));
+        let mut recs: Vec<&Rec> = all.iter().collect();
+        let second = second_entries(&recs);
+        second.iter().for_each(|(n, r)| recs[*n] = r);
+        let look = Look { recs, by_space: false, span: Span::Months, range: None, today: days(2026, 12, 28) };
+        assert_eq!(look.numbers()[5].0, "1");
     }
 }
