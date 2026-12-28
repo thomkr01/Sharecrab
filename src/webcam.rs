@@ -113,7 +113,10 @@ pub fn prepare(plan: &CamPlan, cam: &[u8], cw: u32, ch: u32, rec: (u32, u32)) ->
         }
         row.iter_mut().for_each(|p| p[3] = 255);
         if plan.round {
-            for (x, p) in row.iter_mut().enumerate() {
+            // (All between these two is whole.)
+            let whole = ((r - 1.0).powi(2) - (y as f32 + 0.5 - r).powi(2)).max(0.0).sqrt();
+            for x in (0..(r - whole) as usize).chain((r + whole) as usize..row.len()) {
+                let p = &mut row[x];
                 let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
                 let solid = (r - d + 0.5).max(0.0);
                 if solid < 1.0 {
@@ -131,6 +134,11 @@ pub fn blend(frame: &mut [u8], fw: usize, p: &Picture, at: (u32, u32)) {
         let d = &mut frame[((y + at.1 as usize) * fw + at.0 as usize) * 4..][..p.w as usize * 4];
         let s = &p.px[y * p.w as usize * 4..][..p.w as usize * 4];
         for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            // (Nearly all of a camera's picture is.)
+            if s[3] == 255 {
+                d[..3].copy_from_slice(&s[..3]);
+                continue;
+            }
             let rest = 255 - s[3] as u32;
             for c in 0..3 {
                 d[c] = (s[c] as u32 + (d[c] as u32 * rest + 127) / 255).min(255) as u8;
