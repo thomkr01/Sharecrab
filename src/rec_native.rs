@@ -1486,6 +1486,9 @@ pub struct Direct {
     patch: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     cam_seq: u64,
     cam_now: u64,
+    /// The webcam's picture and the ring at the last look for a change.
+    cam_seen: u64,
+    ring_seen: Option<Ring>,
     ring_was: Option<Ring>,
     ring_now: Option<Ring>,
     ring_look: Option<RingLook>,
@@ -1537,6 +1540,8 @@ impl Direct {
             patch,
             cam_seq: 0,
             cam_now: 0,
+            cam_seen: 0,
+            ring_seen: None,
             ring_was: None,
             ring_now: None,
             ring_look: None,
@@ -1557,9 +1562,10 @@ impl Direct {
         let mut changed = self.d.poll(self.cursor).inspect(|_| self.d.older = None).or_else(|| self.beside())?;
         // A new webcam picture is a change too.
         self.cam_now = self.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
-        changed |= self.cam_now != self.cam_seq;
+        // (Compared with the last call: one that couldn't be drawn yet isn't a new one each time.)
+        changed |= self.cam_now != std::mem::replace(&mut self.cam_seen, self.cam_now);
         self.ring_now = ring_in(self.highlight, self.d.origin);
-        Some(changed | (self.ring_now != self.ring_was))
+        Some(changed | (self.ring_now != std::mem::replace(&mut self.ring_seen, self.ring_now)))
     }
 
     pub fn reopen(&mut self) -> bool {
