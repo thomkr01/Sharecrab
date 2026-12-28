@@ -330,6 +330,9 @@ fn fits(a: &[Row], b: &[Row], dy: i32) -> bool {
 /// Everything fits at `dy`, and with it more rows that each picture has only once than a line of text is
 /// high: they are hardly there by chance.
 fn certain(a: &[Row], b: &[Row], dy: i32) -> bool {
+    if !fits(a, b, dy) {
+        return false;
+    }
     let mut count = std::collections::HashMap::new();
     for (n, rows) in [a, b].into_iter().enumerate() {
         for r in rows.iter().filter(|r| !r.plain()) {
@@ -337,7 +340,7 @@ fn certain(a: &[Row], b: &[Row], dy: i32) -> bool {
         }
     }
     let (from, d) = (dy.max(0) as usize, dy.unsigned_abs() as usize);
-    fits(a, b, dy) && a[from..from + a.len() - d].iter().filter(|r| count.get(&r.parts) == Some(&[1, 1])).count() >= 24
+    a[from..from + a.len() - d].iter().filter(|r| count.get(&r.parts) == Some(&[1, 1])).count() >= 24
 }
 
 /// Signed change in page position. None: it can't be told, or it can as well be another one.
@@ -355,7 +358,9 @@ fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize,
     let other = |dy: i32, most: usize| another_way(&ra[lo..hi], &rb[lo..hi], dy, most) || another_way(ra, rb, dy, most);
     // (After a longer way less is left to compare, in a list of cards maybe only what all of them have.)
     let right = |dy: i32| !other(dy, most) || !other(dy, most.min(dy.unsigned_abs() as usize)) && certain(&ra[lo..hi], &rb[lo..hi], dy);
-    likely(ra, rb, (lo, hi)).filter(|dy| right(*dy)).map(|dy| (top, bottom, dy))
+    // (In a list with little that differs, the few rows that do can be too few to vote. All of them fitting tells it too.)
+    let fitting = || (1..=JUMP.min((hi - lo) * 3 / 4) as i32).flat_map(|by| [by, -by]).find(|by| certain(&ra[lo..hi], &rb[lo..hi], *by)).filter(|dy| !other(*dy, most));
+    likely(ra, rb, (lo, hi)).filter(|dy| right(*dy)).or_else(fitting).map(|dy| (top, bottom, dy))
 }
 
 /// Compare both directions using the same row hashes.
@@ -934,6 +939,22 @@ mod tests {
             assert_eq!(s.add(crop(&page, n * 120, 700)), Some(120), "step {n}");
         }
         assert_eq!(s.finish(), crop(&page, 0, 2140));
+    }
+
+    /// A table in which only every fifth row differs, and that by a digit that comes again.
+    #[test]
+    fn a_table_with_few_other_rows_is_joined() {
+        let page = RgbaImage::from_fn(800, 3000, |x, y| {
+            let (row, x, y) = (y as i32 / 30, x as i32, y as i32 % 30 - 9);
+            let word = |from: i32, long: i32, n: i32| (from..from + long).contains(&x) && (0..12).contains(&y) && hash([(x - from) / 2, y, n]) % 5 < 2;
+            let first = if row % 5 == 0 { word(40, 34, 90) || word(76, 20, 100 + row / 10) || word(122, 20, 100 + row / 5 % 2) } else { word(40, 44, 3) };
+            image::Rgba(if first || y == 20 || (0..4).any(|c| word(180 + c * 110, 45, 7 + c)) { [30, 30, 40, 255] } else { [250, 250, 252, 255] })
+        });
+        let mut s = Stitch::new(crop(&page, 0, 640));
+        for n in 1..=16 {
+            assert_eq!(s.add(crop(&page, n * 120, 640)), Some(120), "step {n}");
+        }
+        assert_eq!(s.finish(), crop(&page, 0, 2560));
     }
 
     fn crop(page: &RgbaImage, at: u32, high: u32) -> RgbaImage {
