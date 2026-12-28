@@ -446,7 +446,8 @@ impl Viewer {
         // Not past the end: there is no picture there.
         let to = to.min(last_time(length));
         match press {
-            Press::Down => self.scrub = Some(video.hold(to)),
+            // (Like the 10 s buttons, the player goes on after the end. In the editor a press only chooses the place.)
+            Press::Down => self.scrub = Some(video.hold(to, self.edit.is_none())),
             Press::Drag => {
                 if let Some(scrub) = &mut self.scrub {
                     if to != scrub.at() {

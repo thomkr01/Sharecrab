@@ -460,10 +460,9 @@ impl Video {
             }
         }
     }
-    /// Its time line is pressed at `to`: it stands still while that's held.
-    pub(super) fn hold(&mut self, to: f64) -> Scrub {
-        // (Like the 10 s buttons, it plays on after the end.)
-        let play = self.ended || !self.paused;
+    /// Its time line is pressed at `to`: it stands still while that's held. `on`: it plays on from there when it had ended.
+    pub(super) fn hold(&mut self, to: f64, on: bool) -> Scrub {
+        let play = if self.ended { on } else { !self.paused };
         if !self.ended && !self.paused {
             self.play_pause();
         }
@@ -966,11 +965,17 @@ mod tests {
         for (paused, ended) in [(false, false), (true, false), (false, true)] {
             let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
             (v.paused, v.ended, v.pictures, v.started) = (paused, ended, 1, (!paused && !ended).then(Instant::now));
-            let scrub = v.hold(2.);
+            let scrub = v.hold(2., true);
             assert!(ended || v.paused);
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
         }
+        // In the editor one that ran out stands where the time line is pressed.
+        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+        (v.ended, v.pictures) = (true, 1);
+        let scrub = v.hold(2., false);
+        v.release(scrub);
+        assert_eq!((v.offset, v.paused, v.ended), (2., true, false));
     }
 
     /// Closing the editor while its time line is held leaves the video as it was too.
@@ -979,7 +984,7 @@ mod tests {
         for paused in [false, true] {
             let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
             (v.paused, v.pictures, v.started) = (paused, 1, (!paused).then(Instant::now));
-            let scrub = v.hold(2.);
+            let scrub = v.hold(2., false);
             v.edited_no_more(Some(scrub));
             assert_eq!((v.offset, v.paused), (2., paused));
         }
