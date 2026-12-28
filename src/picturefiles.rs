@@ -175,6 +175,20 @@ fn decode(path: &Path, most: usize, limit: u64) -> Result<Vec<Frame>, String> {
     Ok(vec![Frame::new(read(path, whole)?)])
 }
 
+/// Has the file more than one picture, to be shown one after the other?
+pub fn moves(path: &Path) -> bool {
+    if let Some(kind) = crate::ownreaders::kind(path) {
+        return kind.moves(path).unwrap_or(false);
+    }
+    let file = || std::fs::File::open(path).map(BufReader::new).ok();
+    match inside(path) {
+        Some(image::ImageFormat::WebP) => file().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()),
+        Some(image::ImageFormat::Png) => file().and_then(|f| image::codecs::png::PngDecoder::new(f).ok()).is_some_and(|d| d.is_apng().unwrap_or(false)),
+        Some(image::ImageFormat::Gif) => crate::imgtools::gif(path).is_ok_and(|gif| gif.into_frames().take(2).filter(|f| f.is_ok()).count() > 1),
+        _ => false,
+    }
+}
+
 /// A picture file as one picture (an animation's first frame).
 pub fn still(path: &Path) -> Result<image::RgbaImage, String> {
     Ok(first(path, Want::Still)?.into_buffer())

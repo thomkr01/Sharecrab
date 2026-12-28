@@ -40,9 +40,14 @@ impl Job {
             self.first()?;
         }
         match facts.does {
-            Does::Run(_, work) => work(self, out),
-            Does::Here(_) | Does::Answers(_) => Ok(()),
+            Does::Run(_, work) => work(self, out)?,
+            Does::Here(_) | Does::Answers(_) => {}
         }
+        if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
+            out.text += if out.text.is_empty() { "" } else { "\n" };
+            out.text += "Only the first picture of a moving one is used.";
+        }
+        Ok(())
     }
 
     fn first(&self) -> Result<&Path, String> {

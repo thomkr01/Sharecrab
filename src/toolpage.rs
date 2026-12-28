@@ -521,4 +521,23 @@ mod tests {
         assert_eq!(t.files, [video, from.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_moving_picture_is_said_to_become_a_still_one() {
+        let still = std::env::temp_dir().join(format!("sharecrab-moves-{:x}.gif", crate::naming::random_u64()));
+        let moving = still.with_extension("two.gif");
+        for (file, pictures) in [(&still, 1), (&moving, 2)] {
+            let mut made = image::codecs::gif::GifEncoder::new(std::fs::File::create(file).unwrap());
+            made.encode_frames((0..pictures).map(|n| image::Frame::new(RgbaImage::from_pixel(40, 20, image::Rgba([n * 200, 10, 10, 255]))))).unwrap();
+        }
+        let says = |file: &PathBuf| {
+            let mut out = Outcome::default();
+            let with = Choices { w: 20, ..Default::default() };
+            work::Job { tool: Tool::Resize, files: vec![file.clone()], with, look: Default::default() }.run(&mut out).unwrap();
+            out.files.iter().chain([file]).for_each(|f| std::fs::remove_file(f).unwrap());
+            out.text
+        };
+        assert_eq!(says(&still), "");
+        assert!(says(&moving).contains("first picture"));
+    }
 }
