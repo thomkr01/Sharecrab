@@ -118,6 +118,11 @@ pub const GONE: &str = "The window was closed or minimised before the recording 
 /// Not a fault: a GIF keeps its pictures there until it is written.
 const NO_ROOM_TO_WORK: &str = "There's no room for a GIF recording. The drive with the temporary files is almost full.";
 
+/// The reason as a sentence. The one that is no fault stays as it is: `no_start` knows it by its text.
+fn not_started(why: String) -> String {
+    if why == GONE { why } else { format!("Couldn't start recording: {why}") }
+}
+
 /// Say why it didn't start. An empty reason is said already.
 pub fn no_start(shared: &Shared, why: String) {
     shared.send(Event::Recording(false));
@@ -236,7 +241,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     .map_err(|e| {
         // (Nothing was recorded.)
         let _ = gone(&begun);
-        format!("Couldn't start recording: {e}")
+        not_started(e)
     })?;
     let has = [(Hardware::Microphone, !gif), (Hardware::Camera, camera.is_some())];
     tell_swapped(&s, has.into_iter().filter(|h| h.1).map(|h| h.0).collect());
@@ -679,6 +684,16 @@ fn a_video_that_could_not_be_finished_keeps_its_note() {
     unfinished::forget_in(&notes, &target);
     assert_eq!(left(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Its window closed while the recording started: that is told as it is, and not as a fault.
+#[test]
+fn a_window_that_closed_during_the_start_is_no_fault() {
+    let (tx, told) = std::sync::mpsc::channel();
+    let shared = Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() };
+    no_start(&shared, not_started(GONE.into()));
+    let told: Vec<_> = told.try_iter().filter_map(|e| if let Event::Failed(says) = e { Some(says) } else { None }).collect();
+    assert_eq!(told, [GONE]);
 }
 
 /// Its window closed before there was a picture: that is said once, and nothing of it stays.
