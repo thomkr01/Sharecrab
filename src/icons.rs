@@ -2851,7 +2851,7 @@ impl RenderOnce for Field {
                             s.go(i, e.modifiers.shift, cx);
                         }
                         2 => {
-                            let (a, b) = (word_start(&s.text, i), word_end(&s.text, i));
+                            let (a, b) = word_at(&s.text, i);
                             s.go(a, false, cx);
                             s.go(b, true, cx);
                         }
@@ -2909,6 +2909,13 @@ impl RenderOnce for Field {
             .child(FieldText { st, hint: self.hint, rows: self.rows, bare: self.bare })
             .tip(self.tip)
     }
+}
+
+/// The word that a double click here is in, or beside.
+fn word_at(t: &str, i: usize) -> (usize, usize) {
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    let (a, b) = (t[..i].trim_end_matches(letter).len(), t.len() - t[i..].trim_start_matches(letter).len());
+    if a < b { (a, b) } else { (word_start(t, i), word_end(t, i)) }
 }
 
 fn word_start(t: &str, i: usize) -> usize {
@@ -4435,6 +4442,9 @@ mod tests {
         assert_eq!(word_end(t, 0), 3);
         assert_eq!(word_end(t, 3), 14);
         assert_eq!(word_end(t, 14), t.len());
+        // A double click takes the one it is in, also on its first and its last half letter.
+        let t = "hello world";
+        assert!((0..=5).all(|i| word_at(t, i) == (0, 5)) && (6..=11).all(|i| word_at(t, i) == (6, 11)));
     }
 
     /// Every place on a slider gives a value that sits there again.
