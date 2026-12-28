@@ -366,7 +366,6 @@ pub struct Settings {
     /// for them didn't end.
     pub sharex_files_missing: bool,
     /// Only those on a drive that wasn't there: in these folders.
-    pub sharex_drive_missing: bool,
     pub sharex_folders_away: Vec<PathBuf>,
     /// Remove old weekly backups, keeping the newest `backup_keep`.
     pub backup_cleanup: bool,
@@ -657,7 +656,6 @@ impl Default for Settings {
             gdrive_client_secret: String::new(),
             sharex_import_asked: false,
             sharex_files_missing: false,
-            sharex_drive_missing: false,
             sharex_folders_away: Vec::new(),
             backup_cleanup: false,
             backup_keep: 10,

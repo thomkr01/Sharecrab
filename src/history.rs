@@ -790,8 +790,8 @@ pub struct Previous {
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
-/// `again`: only the custom folders are looked at whose drive wasn't there before (`then`; without a name all of them).
-pub fn import_previous(again: bool, then: &[PathBuf]) -> Previous {
+/// `then`: only these custom folders are looked at, whose drive wasn't there before.
+pub fn import_previous(then: &[PathBuf]) -> Previous {
     // (One folder can be written in several ways.)
     let name = |p: &Path| PathBuf::from(crate::os::files::one_name(p));
     // (When the folder was moved, captures from before are still in the old one.)
@@ -805,7 +805,8 @@ pub fn import_previous(again: bool, then: &[PathBuf]) -> Previous {
         Some(crate::sharex_import::custom_folders(&v).filter(|p| p.is_absolute()).collect::<Vec<_>>())
     };
     // (Those that were away are known, also when ShareX is gone by now.)
-    let named = if again && !then.is_empty() { then.to_vec() } else { named().unwrap_or_default() };
+    let again = !then.is_empty();
+    let named = if again { then.to_vec() } else { named().unwrap_or_default() };
     let (mut roots, mut away) = (bases.iter().map(|b| b.join("Screenshots")).collect::<Vec<_>>(), Vec::new());
     roots.retain(|r| !again && r.exists());
     for root in named {
@@ -886,7 +887,7 @@ mod tests {
         let shots = home.join("shots");
         std::fs::create_dir_all(&shots).unwrap();
         std::fs::write(shots.join("a.png"), b"png").unwrap();
-        assert_eq!(import_previous(true, &[shots]).items.len(), 1);
+        assert_eq!(import_previous(&[shots]).items.len(), 1);
     }
 
     /// (The captures in the others were listed the first time, and can have been removed since.)
@@ -907,13 +908,13 @@ mod tests {
         };
         // (Q: must not be there.)
         settings(Path::new(r"Q:\gone"), &second);
-        let first = import_previous(false, &[]);
+        let first = import_previous(&[]);
         assert!(first.away == [PathBuf::from(r"Q:\gone")] && first.items.len() == 2);
-        let later = import_previous(true, &first.away);
+        let later = import_previous(&first.away);
         assert!(later.away == first.away && later.items.is_empty(), "listed the first time");
         // One folder in two ways is one.
         settings(Path::new(&shots.to_string_lossy().to_lowercase()), &second);
-        assert_eq!(import_previous(false, &[]).items.len(), 2);
+        assert_eq!(import_previous(&[]).items.len(), 2);
     }
 
     #[test]
