@@ -778,6 +778,9 @@ pub fn failure(text: &str) {
 
 // ---------------------------------------------------------------- the main window
 
+/// (Only Windows takes a picture before its hotkey is whole.)
+pub fn forget_early() {}
+
 pub fn show_main() {
     window::raise_window(MAIN);
     if let Some(shared) = SHARED.get() {

@@ -1426,23 +1426,33 @@ pub(super) fn key_seen(key: u32, down: bool) {
     }
     // Only the first press, not the key repeating while held.
     if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && unsafe { menu_or_flyout_open() } {
-        // Taken here, before the key reaches the menu, so the menu is still showing.
-        if let Some(copy) = capture::grab_at_once(capture::virtual_screen()) {
-            let at = std::time::Instant::now();
-            crate::trace("menu open as a modifier went down: early picture taken");
-            if let Ok(mut e) = EARLY.lock() {
-                *e = Some((at, copy));
-            }
-            // Not used for a capture: let the memory go again.
-            std::thread::spawn(move || {
-                std::thread::sleep(EARLY_MAX_AGE);
-                if let Ok(mut e) = EARLY.lock() {
-                    if e.as_ref().is_some_and(|(t, _)| *t == at) {
-                        *e = None;
-                    }
+        let (tell, taken) = std::sync::mpsc::channel();
+        // Alt and the Windows key close a menu, so the key waits until the picture is there. The others leave it open:
+        // whoever types in the search of Start waits only until this has begun, and a capture for its end.
+        let closes = modifier_bit(key) & (M_ALT | M_WIN) != 0;
+        std::thread::spawn(move || {
+            let at = {
+                let mut early = EARLY.lock().unwrap_or_else(|e| e.into_inner());
+                if !closes {
+                    let _ = tell.send(());
                 }
-            });
-        }
+                let copy = capture::grab_at_once(capture::virtual_screen());
+                let at = std::time::Instant::now();
+                *early = copy.map(|copy| (at, copy));
+                at
+            };
+            let _ = tell.send(());
+            crate::trace("menu open as a modifier went down: early picture taken");
+            // Not used for a capture: let the memory go again.
+            std::thread::sleep(EARLY_MAX_AGE);
+            if let Ok(mut e) = EARLY.lock() {
+                if e.as_ref().is_some_and(|(t, _)| *t == at) {
+                    *e = None;
+                }
+            }
+        });
+        // (Windows takes the hook away from a program that lets it wait too long.)
+        let _ = taken.recv_timeout(std::time::Duration::from_millis(200));
     } else if !down {
         MODIFIER_DOWN.store(false, Ordering::SeqCst);
     }
@@ -1502,7 +1512,14 @@ fn is_flyout_class(class: &str) -> bool {
 /// taken; otherwise a fresh picture.
 pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     let early = EARLY.lock().ok().and_then(|mut e| e.take());
-    early.filter(|(at, _)| at.elapsed() <= EARLY_MAX_AGE).and_then(|(_, copy)| copy.part(r)).or_else(|| capture::grab(r, cursor))
+    early.filter(|(at, _)| at.elapsed() <= EARLY_MAX_AGE).and_then(|(_, copy)| copy.part(r, cursor)).or_else(|| capture::grab(r, cursor))
+}
+
+/// Time went by since the hotkey: the picture shows the screen as it is now.
+pub fn forget_early() {
+    if let Ok(mut early) = EARLY.lock() {
+        *early = None;
+    }
 }
 
 /// The monitor the pointer is on.
@@ -1662,6 +1679,7 @@ pub fn capture_live(shared: &Arc<Shared>, settings: &crate::settings::Settings, 
         let info = picked_info(sel, front);
         // Let the screen redraw without the layer (two frames at 60 Hz and more).
         std::thread::sleep(std::time::Duration::from_millis(60));
+        forget_early();
         if let Some(wheel) = crate::livepick::take_scroll() {
             // The wheel turned while dragging: a scrolling capture of the area.
             let start = crate::scrollcap::Start { first: None, by_hand: true, hold: true, wheel };

@@ -94,8 +94,8 @@ pub struct ScreenCopy {
 unsafe impl Send for ScreenCopy {}
 
 impl ScreenCopy {
-    /// None when `r` isn't all in it.
-    pub fn part(&self, r: Rect) -> Option<RgbaImage> {
+    /// None when `r` isn't all in it. With `cursor` the pointer is on it, where it is now.
+    pub fn part(&self, r: Rect, cursor: bool) -> Option<RgbaImage> {
         let a = self.area;
         if r.w <= 0 || r.h <= 0 || r.intersect(&a) != Some(r) {
             return None;
@@ -104,6 +104,12 @@ impl ScreenCopy {
         let (across, row) = (a.w as usize * 4, r.w as usize * 4);
         let from = (r.y - a.y) as usize * across + (r.x - a.x) as usize * 4;
         let mut out = RgbaImage::new(r.w as u32, r.h as u32);
+        let mut with = if cursor { GdiGrabber::new(r.w, r.h) } else { None };
+        if let Some(g) = &mut with {
+            let px = g.compose(r.x, r.y, true, |to| (0..).zip(to.chunks_exact_mut(row)).for_each(|(y, line)| line.copy_from_slice(&all[from + y * across..][..row])));
+            crate::cores::copy_swapped(px, &mut out);
+            return Some(out);
+        }
         crate::cores::rows(&mut out, row, |first, lines| {
             for (y, line) in (first..).zip(lines.chunks_exact_mut(row)) {
                 crate::cores::copy_swapped(&all[from + y * across..][..row], line);

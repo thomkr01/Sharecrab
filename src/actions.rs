@@ -314,6 +314,7 @@ pub fn delay_over() {
     native::stop_timer(Timer::Delay);
     let waited = waiting().take();
     if let Some(d) = waited {
+        native::forget_early();
         capture_now(d.shared, d.action, d.from_ui, d.hidden);
     }
 }
