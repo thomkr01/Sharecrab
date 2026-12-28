@@ -142,6 +142,12 @@ impl CutList {
         self.now.pieces.iter().map(|p| p.to - p.from).sum()
     }
 
+    /// How much of a piece is between the trim handles.
+    pub fn stays(&self, index: usize) -> f64 {
+        let p = self.now.pieces[index];
+        (p.to.min(self.now.end) - p.from.max(self.now.start)).max(0.)
+    }
+
     /// Where a piece starts on the line.
     pub fn piece_at(&self, index: usize) -> f64 {
         self.now.pieces[..index].iter().map(|p| p.to - p.from).sum()

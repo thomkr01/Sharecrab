@@ -384,9 +384,9 @@ impl VideoEdit {
             return "Drag on the picture to mark what is kept".into();
         }
         match self.selected.and_then(|(i, track)| self.list.pieces().get(i).map(|p| (i, track, *p))) {
-            Some((i, None, p)) => {
+            Some((i, None, _)) => {
                 let goes = if self.list.pieces().len() > 1 { "Delete removes it and the rest closes up." } else { "Split (S) makes more pieces." };
-                format!("Piece {} selected, {}.  {goes}", i + 1, clock(p.to - p.from))
+                format!("Piece {} selected, {}.  {goes}", i + 1, clock(self.list.stays(i)))
             }
             // (A voice that is silenced here is still in the first one.)
             Some((_, Some(track), _)) if track > 0 && self.list.only_first() => self.only_first(),
