@@ -139,7 +139,10 @@ pub fn downmix(channels: usize, mask: u32) -> Vec<[f32; 2]> {
         (0, 4) => 0x33,
         (0, 5) => 0x37,
         (0, 6) => 0x3F,
+        (0, 7) => 0x70F,
         (0, 8) => 0x63F,
+        // (Whatever it is: heard, and not silent.)
+        (0, n) => u32::MAX >> (32 - n.clamp(1, 18)),
         (m, _) => m,
     };
     let mut bits = (0..32).filter(|b| mask & (1 << b) != 0);
