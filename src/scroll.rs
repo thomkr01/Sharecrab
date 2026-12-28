@@ -117,6 +117,8 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
     let h = a.len();
     let mut votes = vec![0usize; 2 * h + 1];
     let mut evidence = vec![0usize; 2 * h + 1];
+    let mut by_part = vec![[0usize; PARTS]; 2 * h + 1];
+    let mut changed = [0usize; PARTS];
     let mut seen = vec![usize::MAX; 2 * h + 1];
     let mut index = std::collections::HashMap::with_capacity(h * PARTS);
     for (i, row) in a.iter().enumerate() {
@@ -134,6 +136,7 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
             if !row.detail[p] || row.parts[p] == a[j].parts[p] {
                 continue;
             }
+            changed[p] += 1;
             let Some(&i) = index.get(&(p, row.parts[p])) else {
                 continue;
             };
@@ -142,11 +145,15 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
             }
             let bin = h + i - j;
             votes[bin] += 1;
+            by_part[bin][p] += 1;
             if seen[bin] != j {
                 seen[bin] = j;
                 evidence[bin] += 1;
             }
         }
+    }
+    if let Some(dy) = beside_a_list(&by_part, &changed) {
+        return Some((dy, true));
     }
     let (best, &count) = votes.iter().enumerate().max_by_key(|(_, n)| **n)?;
     if evidence[best] < 8 || count * 2 <= votes.iter().sum::<usize>() {
@@ -166,6 +173,25 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
         }
     }
     (matches >= 8 && matches * 2 >= total).then_some((dy, matches * 10 >= total * 9))
+}
+
+/// A list at the side goes with the page until it is held at the edge, or from where it was let go: in the picture
+/// where that happens it went less far than the page, and it can have more rows with something in them. A list of
+/// contents can also scroll by itself to where the page is. So each part across tells its own distance (`votes` has
+/// them for each distance), and what most of them say counts: more than three of five for the longest one, else
+/// two of three of all parts that changed. None: all went the same way, or it can't be told.
+fn beside_a_list(votes: &[[usize; PARTS]], changed: &[usize; PARTS]) -> Option<i32> {
+    let far = |p: usize| {
+        let (at, most) = votes.iter().enumerate().max_by_key(|(_, n)| n[p])?;
+        let all: usize = votes.iter().map(|n| n[p]).sum();
+        (most[p] >= 8 && most[p] * 10 >= all * 9).then_some(at as i32 - (votes.len() / 2) as i32)
+    };
+    let far: Vec<i32> = (0..PARTS).filter_map(far).collect();
+    let with_it = |page: i32| far.iter().filter(|by| **by == page).count();
+    let page = far.iter().copied().max_by_key(|by| with_it(*by))?;
+    let longest = far.iter().all(|by| by.signum() == page.signum() && by.abs() <= page.abs());
+    let most = with_it(page);
+    (most < far.len() && if longest { most * 5 > far.len() * 3 } else { most * 3 >= changed.iter().filter(|n| **n >= 8).count() * 2 }).then_some(page)
 }
 
 /// Subpixel text and driver colour rounding can change every exact hash.
@@ -1232,6 +1258,31 @@ mod tests {
         let out = s.finish();
         assert!((0..700).all(|y| out.get_pixel(502, y) == shot(0).get_pixel(502, y)));
         assert!((0..out.height()).all(|y| (0..500).step_by(7).all(|x| out.get_pixel(x, y) == page.get_pixel(x, y))));
+    }
+
+    /// A list of contents scrolls by itself to where the page is, further than the page goes in that picture.
+    #[test]
+    fn a_page_goes_on_beside_a_list_that_scrolls_itself() {
+        let ink = |x: u32, y: u32, of: i32| y % 22 < 14 && hash([(x / 3) as i32, y as i32, of]) % 3 == 0;
+        let shot = |(at, list): (u32, u32)| {
+            RgbaImage::from_fn(700, 700, |x, y| match x {
+                30..180 if ink(x, list + y, 8) => image::Rgba([0, 60, 160, 255]),
+                200..660 if (at + y) / 22 % 4 == 0 && ink(x, at + y, 5) => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        let mut s = Stitch::new(shot((0, 0)));
+        for (to, by) in [((60, 0), 60), ((62, 17), 2), ((100, 17), 38), ((130, 95), 30), ((128, 60), 2)] {
+            assert_eq!(s.add(shot(to)), Some(by), "{to:?}");
+        }
+        assert_eq!(s.finish().height(), 830);
+        // (One that is as wide as the page doesn't tell how far the page went.)
+        let wide = |(at, list): (u32, u32)| RgbaImage::from_fn(1200, 700, |x, y| match x {
+            30..600 if ink(x, list + y, 8) => image::Rgba([0, 60, 160, 255]),
+            660..1170 if ink(x, at + y, 5) => image::Rgba([30, 30, 40, 255]),
+            _ => image::Rgba([250, 250, 252, 255]),
+        });
+        assert_ne!(Stitch::new(wide((0, 0))).add(wide((36, 116))), Some(116));
     }
 
     /// A wide page scrolled right and back past the start with Shift: joined exactly.
