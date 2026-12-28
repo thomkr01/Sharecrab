@@ -1001,6 +1001,8 @@ pub(crate) mod tests {
             let lost = pictures.iter().zip(0i64..).any(|(px, t)| g.push(px, t * 1_000_000).is_err());
             g.most = room_after;
             let n = g.finish(&out, 60_000_000, true);
+            // (Nothing is left of the pictures that the temporary file didn't take.)
+            assert!(n.is_err() || most == u64::MAX || n == Ok(g.frames.len() as u64));
             (n, g.cut.is_some() || lost)
         };
         // 57,600 bytes for a picture in the temporary file, and about half of that in the GIF.
