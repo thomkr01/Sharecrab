@@ -1830,7 +1830,7 @@ mod tests {
         let mut plain = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 90).encode_image(&img).unwrap();
         assert!(jpeg_bytes(&img, 90).unwrap().len() < plain.len());
-        assert!(jpeg_bytes(&RgbaImage::new(1, 65536), 90).unwrap_err().contains("65535"));
+        assert!(jpeg_bytes(&RgbaImage::new(1, 65501), 90).unwrap_err().contains("65500"));
     }
 
     /// Windows' own reader, which its Photos and Paint use, shows the same picture.

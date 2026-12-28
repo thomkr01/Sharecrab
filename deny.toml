@@ -71,8 +71,6 @@ exceptions = [
     { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
     # A list of certificates, not code.
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
-    # The licence of the Independent JPEG Group: a credit, as for MIT.
-    { crate = "jpeg-encoder", allow = ["IJG"] },
 ]
 
 # Only crates.io and these five addresses, each pinned to an exact commit.

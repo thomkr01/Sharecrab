@@ -1158,7 +1158,7 @@ mod tests {
     fn the_longest_picture_opens_again() {
         let dir = std::env::temp_dir().join(format!("sharecrab-longest-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (ext, longest) in [("webp", 16_383), ("jpg", 65_535), ("gif", 65_535), ("bmp", 65_535), ("png", 1_000_000)] {
+        for (ext, longest) in [("webp", 16_383), ("jpg", 65_500), ("gif", 65_535), ("bmp", 65_535), ("png", 1_000_000)] {
             let file = dir.join(format!("a.{ext}"));
             for (w, h) in [(longest, 1), (1, longest)] {
                 save(&pic(w, h), &file, 90).unwrap();

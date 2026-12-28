@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (619)
+## Libraries (618)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -246,7 +246,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [jiff-core](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | 0.7.1 | (MIT OR Apache-2.0) AND IJG | Copyright (c) 2021 Volker Ströbel |
 | [jxl](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
 | [jxl_macros](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
 | [jxl_simd](https://github.com/libjxl/jxl-rs) | 0.8.0 | BSD-3-Clause | Copyright (c) the JPEG XL Project Authors |
@@ -632,6 +631,8 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 
 The VP9 encoder also holds code from libvpx (BSD-3-Clause) and from libaom, dav1d, SVT-AV1 and rav1e (BSD-2-Clause). Their copyright lines and licences are in [THIRD_PARTY.md](https://github.com/thomkr01/rusty_vp9/blob/main/THIRD_PARTY.md).
 
+The JPEG writer uses a table of numbers from [jpegli](https://github.com/google/jpegli), changed. Copyright (c) the JPEG XL Project Authors, [BSD-3-Clause](#bsd-3-clause).
+
 ## Models
 
 The text reader uses two models and a letter list from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR): PP-OCRv6 tiny (it finds the lines) and PP-OCRv6 small (it reads a line).
@@ -747,10 +748,6 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
-
-### IJG
-
-This software is based in part on the work of the Independent JPEG Group.
 
 ### ISC
 

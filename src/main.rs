@@ -110,7 +110,7 @@ mod hosts;
 mod icons;
 mod imgtools;
 mod inspect;
-mod jpegcodes;
+mod jpegfile;
 mod keptedits;
 mod keeper;
 #[cfg(any(windows, test))]

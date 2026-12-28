@@ -72,14 +72,11 @@ fn same(a: &str, b: &str) -> bool {
 
 // ---------------------------------------------------------------- helpers
 
-/// The quality a JPEG was saved at, read back from its luminance table (the usual IJG scaling
-/// that both ShareX's and Sharecrab's encoders use).
+/// The quality a JPEG was saved at, read back from its luminance table: Sharecrab's own, or the usual IJG scaling
+/// that ShareX's encoder uses.
 pub fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
     const STD: [u16; 64] = [
         16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
-    ];
-    const ZZ: [usize; 64] = [
-        0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
     ];
     // The first quantisation table (luminance), 8-bit, in zig-zag order.
     let mut i = 2;
@@ -96,7 +93,7 @@ pub fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
             }
             let mut t = [0u16; 64];
             for (k, v) in body.get(1..65)?.iter().enumerate() {
-                t[ZZ[k]] = *v as u16;
+                t[crate::jpegfile::ORDER[k]] = *v as u16;
             }
             break t;
         }
@@ -108,7 +105,9 @@ pub fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
     (1..=100u32)
         .min_by_key(|q| {
             let scale = if *q < 50 { 5000 / q } else { 200 - 2 * q };
-            STD.iter().zip(table.iter()).map(|(s, t)| (((*s as u32 * scale + 50) / 100).clamp(1, 255) as i64 - *t as i64).abs()).sum::<i64>()
+            let usual = STD.map(|s| ((s as u32 * scale + 50) / 100).clamp(1, 255) as u8);
+            let away = |steps: [u8; 64]| steps.iter().zip(&table).map(|(s, t)| t.abs_diff(*s as u16) as u32).sum::<u32>();
+            away(usual).min(away(crate::jpegfile::steps(*q as u8)[0]))
         })
         .map(|q| q as u8)
 }
