@@ -230,7 +230,7 @@ impl CutList {
         if at - p.from < SHORT || p.to - at < SHORT {
             return false;
         }
-        self.change(|s| {
+        self.step(|s| {
             s.pieces[i].to = at;
             s.pieces.insert(i + 1, Piece { from: at, ..p });
         });
@@ -240,7 +240,7 @@ impl CutList {
     /// Take a piece out; the rest closes up. Not when nothing worth saving would be left.
     pub fn delete(&mut self, index: usize) -> bool {
         let Some(without) = self.without(index) else { return false };
-        self.change(|s| *s = without);
+        self.step(|s| *s = without);
         true
     }
 
@@ -263,7 +263,7 @@ impl CutList {
         if index >= self.now.pieces.len() || track >= self.now.rows.len().min(32) {
             return false;
         }
-        self.change(|s| s.pieces[index].silent ^= 1 << track);
+        self.step(|s| s.pieces[index].silent ^= 1 << track);
         true
     }
 
@@ -341,6 +341,14 @@ impl CutList {
         after.is_some()
     }
 
+    /// A step of its own, also while something is dragged.
+    fn step(&mut self, change: impl FnOnce(&mut State)) {
+        let drags = self.held.is_some();
+        self.let_go();
+        self.change(change);
+        self.held = drags.then(|| self.now.clone());
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut State)) {
         let before = self.held.is_none().then(|| self.now.clone());
         change(&mut self.now);
@@ -357,6 +365,17 @@ mod tests {
 
     fn times(l: &CutList) -> Vec<(f64, f64)> {
         l.kept().iter().map(|p| (p.from, p.to)).collect()
+    }
+
+    #[test]
+    fn a_split_during_a_drag_is_a_step_of_its_own() {
+        let mut l = CutList::new(10., 0);
+        l.hold();
+        l.trim_start(1.);
+        assert!(l.split(5.));
+        l.let_go();
+        assert!(l.undo());
+        assert_eq!((times(&l), l.pieces().len()), (vec![(1., 10.)], 1));
     }
 
     #[test]

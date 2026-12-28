@@ -138,6 +138,8 @@ impl Viewer {
             plain_colours: crate::settings::Settings::kept_plain_gifs(),
             look: Default::default(),
         };
+        // (A handle can still be held.)
+        edit.list.let_go();
         edit.saving = true;
         edit.look = how.look.clone();
         edit.look.saved(0, 1);
