@@ -408,6 +408,7 @@ pub fn spawn(shared: Arc<Shared>) {
         replay::finish(&shared);
         recording::finish(&shared);
         drop(icon);
+        IN_TRAY.store(false, Ordering::SeqCst);
         // Where the toolbar was, for next time.
         if let (Some(place), Ok(mut s)) = (toolbar_place(), shared.settings.lock()) {
             s.toolbar_place = Some(place);

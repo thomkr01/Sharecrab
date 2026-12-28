@@ -21,7 +21,7 @@ impl App {
     /// The window's close button. Returns whether the window really goes.
     pub(super) fn closing(&mut self, cx: &mut Context<Self>) -> bool {
         // (Closing the test build ends it: the hotkeys are the installed one's again.)
-        if !cfg!(debug_assertions) && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::works_unseen() {
+        if !cfg!(debug_assertions) && !self.quitting && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::works_unseen() {
             // The tray menu has Exit.
             self.hide_to_tray(cx);
             // Closed with X: it opens in the middle of the screen next time.
