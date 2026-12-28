@@ -789,10 +789,14 @@ pub struct Previous {
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
 /// `again`: only the custom folder is looked at, whose drive wasn't there before.
 pub fn import_previous(again: bool) -> Previous {
-    let Some(base) = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir()) else {
+    // (When the folder was moved, captures from before are still in the old one.)
+    let own = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir());
+    let moved = crate::sharex_import::find_local().filter(|p| Some(p) != own.as_ref());
+    let bases: Vec<PathBuf> = moved.into_iter().chain(own).collect();
+    let Some(base) = bases.first() else {
         return Previous::default();
     };
-    let (mut roots, mut away) = (vec![base.join("Screenshots")], false);
+    let (mut roots, mut away) = (bases.iter().map(|b| b.join("Screenshots")).collect::<Vec<_>>(), false);
     roots.retain(|r| !again && r.exists());
     if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {

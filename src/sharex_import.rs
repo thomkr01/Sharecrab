@@ -471,8 +471,8 @@ fn unreadable(file: &str, why: &str) -> String {
     format!("{file} can't be read: {why}")
 }
 
-/// ShareX's personal folder on this PC: PersonalPath.cfg beside ShareX, portable mode, or
-/// Documents\ShareX.
+/// ShareX's personal folder on this PC: the one PersonalPath.cfg names, beside ShareX or in Documents\ShareX,
+/// portable mode, or Documents\ShareX itself.
 pub fn find_local() -> Option<PathBuf> {
     let mut installs = Vec::new();
     for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
@@ -482,22 +482,27 @@ pub fn find_local() -> Option<PathBuf> {
             installs.push(base.join("Programs").join("ShareX"));
         }
     }
+    let own: Vec<PathBuf> = crate::settings::documents_dirs().into_iter().map(|d| d.join("ShareX")).collect();
     for dir in &installs {
-        if let Ok(cfg) = std::fs::read_to_string(dir.join("PersonalPath.cfg")) {
-            let line = cfg.lines().next().unwrap_or("").trim().trim_start_matches('\u{feff}').to_string();
-            if !line.is_empty() {
-                let expanded = expand_env(&line);
-                let p = if Path::new(&expanded).is_absolute() { PathBuf::from(expanded) } else { dir.join(expanded) };
-                if p.join("ApplicationConfig.json").is_file() {
-                    return Some(p);
-                }
-            }
+        if let Some(p) = named_in(dir, dir) {
+            return Some(p);
         }
         if dir.join("Portable").exists() && dir.join("ShareX").join("ApplicationConfig.json").is_file() {
             return Some(dir.join("ShareX"));
         }
     }
-    crate::settings::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|p| p.join("ApplicationConfig.json").is_file())
+    // (Its settings page writes it there. What is beside it then is from before the move.)
+    let moved = own.iter().find_map(|dir| installs.iter().find_map(|program| named_in(dir, program)));
+    moved.or_else(|| own.into_iter().find(|p| p.join("ApplicationConfig.json").is_file()))
+}
+
+/// The folder that the PersonalPath.cfg in `dir` names, when ShareX has its settings in it. (One without a drive is
+/// beside the program.)
+fn named_in(dir: &Path, program: &Path) -> Option<PathBuf> {
+    let cfg = std::fs::read_to_string(dir.join("PersonalPath.cfg")).ok()?;
+    let line = cfg.lines().next()?.trim_start_matches('\u{feff}').trim();
+    let folder = program.join(Some(expand_env(line)).filter(|l| !l.is_empty())?);
+    folder.join("ApplicationConfig.json").is_file().then_some(folder)
 }
 
 /// Replace %NAME% with environment values (unknown names stay as they are).
