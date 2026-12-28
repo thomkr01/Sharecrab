@@ -136,14 +136,17 @@ pub fn collect(pages: usize, mut build: impl FnMut(usize)) -> Vec<Entry> {
 /// What has every word typed, small letters and accents alike as in the gallery's search: titles first, then descriptions, then the pages (name and
 /// words) none of whose settings matched.
 pub fn find(typed: &str, pages: &[(&str, &str)], entries: &[Entry]) -> Vec<Hit> {
+    // (Either way to write it finds it.)
+    let turned = |text: &str| text.replace("colour", "color").replace("grey", "gray").replace("centre", "center").replace("licence", "license");
     let typed = simple(typed);
-    let words: Vec<&str> = typed.split_whitespace().collect();
+    let words: Vec<(&str, String)> = typed.split_whitespace().map(|w| (w, turned(w))).collect();
     if words.is_empty() {
         return Vec::new();
     }
     let all = |text: String| {
         let text = simple(&text);
-        words.iter().all(|w| text.contains(w))
+        let other = turned(&text);
+        words.iter().all(|(w, turned)| text.contains(w) || other.contains(turned))
     };
     let titles: Vec<usize> = (0..entries.len()).filter(|&i| all(entries[i].title.clone())).collect();
     let subs: Vec<usize> = (0..entries.len()).filter(|&i| !titles.contains(&i) && all(format!("{} {}", entries[i].title, entries[i].sub))).collect();
@@ -186,6 +189,10 @@ mod tests {
         assert_eq!(find("desktop sound", &pages, &entries), [Hit::Setting(0)]);
         assert_eq!(find("desktop glass", &pages, &entries), []);
         assert_eq!(find("  ", &pages, &entries), []);
+        // Both ways to write it, and each beginning of them.
+        for typed in ["col", "colou", "colour", "color", "grey"] {
+            assert_eq!(find(typed, &[], &[entry(0, "Colour-blind friendly", "In gray")]), [Hit::Setting(0)], "{typed}");
+        }
     }
 
     #[test]
