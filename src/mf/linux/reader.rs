@@ -596,7 +596,8 @@ fn said(look: Look, colour: Option<nanocodec::common::ColourInfo>) -> Look {
 }
 
 enum Voice {
-    Aac(Box<AacDecoder>),
+    /// With its speakers, where they aren't the usual ones of so many (`downmix`).
+    Aac(Box<AacDecoder>, u32),
     Opus { decoder: Box<OpusMSDecoder>, channels: usize },
     Other(Box<dyn AudioDecoder>),
 }
@@ -634,7 +635,13 @@ impl Sound {
             // tones are missing; others aren't read.
             let plain = rusty_aac::config::parse(head).ok().filter(|c| c.object_type <= 4)?;
             let plain = StreamConfig { sbr: false, sbr_explicitly_absent: true, ps: false, ext_sample_rate: plain.sample_rate, ext_rate_signalled: false, ..plain };
-            Voice::Aac(Box::new(AacDecoder::with_stream_config(plain)))
+            // (With a speaker in the middle of the back.)
+            let speakers = match plain.channel_config {
+                4 => 0x107,
+                11 => 0x13F,
+                _ => 0,
+            };
+            Voice::Aac(Box::new(AacDecoder::with_stream_config(plain)), speakers)
         } else {
             Voice::Other(symphonia::default::get_codecs().make_audio_decoder(says, &Default::default()).ok()?)
         };
@@ -658,9 +665,9 @@ impl Sound {
                 }
                 ((RATE, *channels, 0), out)
             }
-            Voice::Aac(decoder) => {
+            Voice::Aac(decoder, speakers) => {
                 let made = decoder.decode(&p.data, None).ok()?;
-                ((made.sample_rate, usize::from(made.channels), 0), made.samples)
+                ((made.sample_rate, usize::from(made.channels), *speakers), made.samples)
             }
             Voice::Other(decoder) => {
                 let packet = Coded::new(0, Timestamp::new(0), Duration::new(0), p.data);
