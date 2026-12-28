@@ -203,9 +203,9 @@ impl App {
                 let _ = std::fs::create_dir_all(&d);
                 tasks::open_path(&d);
             }),
-            line(cx, "Open settings file", |app, _| {
-                app.shared.settings().save();
-                tasks::show_in_folder(&Settings::path());
+            line(cx, "Open settings file", |app, cx| {
+                let shared = app.shared.clone();
+                in_background(cx, move || Some(shared.save()), |_, (), _| tasks::show_in_folder(&Settings::path()));
             }),
             Mi::Line,
             line(cx, "Copy a debug report", |app, _| {

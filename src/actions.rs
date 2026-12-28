@@ -248,13 +248,12 @@ pub fn toggle_toolbar(shared: &Arc<Shared>, _: bool) {
     let s = shared.settings();
     let (open, was) = (native::toolbar_open(), native::toolbar_place());
     native::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
-    if let Ok(mut st) = shared.settings.lock() {
-        st.toolbar_open = !open;
+    shared.change(|s| {
+        s.toolbar_open = !open;
         if was.is_some() {
-            st.toolbar_place = was;
+            s.toolbar_place = was;
         }
-        st.save();
-    }
+    });
 }
 
 pub fn toggle_top_most(shared: &Arc<Shared>, _: bool) {

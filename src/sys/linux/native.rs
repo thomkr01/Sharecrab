@@ -254,10 +254,7 @@ fn started_again(args: &[std::ffi::OsString]) {
         }
     } else if let Some(format) = args.iter().position(|a| a == EDITOR_FORMAT).and_then(|i| args.get(i + 1)) {
         if let Some(shared) = SHARED.get() {
-            if let Ok(mut s) = shared.settings.lock() {
-                s.editor_format = format.clone();
-            }
-            shared.settings().save();
+            shared.change(|s| s.editor_format = format.clone());
         }
     } else if let Some(window) = args.iter().position(|a| a == CLOSE_WINDOW).and_then(|i| args.get(i + 1)) {
         if let Ok(window) = window.parse() {
@@ -410,9 +407,8 @@ pub fn spawn(shared: Arc<Shared>) {
         drop(icon);
         IN_TRAY.store(false, Ordering::SeqCst);
         // Where the toolbar was, for next time.
-        if let (Some(place), Ok(mut s)) = (toolbar_place(), shared.settings.lock()) {
-            s.toolbar_place = Some(place);
-            s.save();
+        if let Some(place) = toolbar_place() {
+            shared.change(|s| s.toolbar_place = Some(place));
         }
         RUNNING.store(false, Ordering::SeqCst);
     });

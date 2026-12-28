@@ -45,7 +45,7 @@ impl App {
         self.unwritten = None;
         let shared = self.shared.clone();
         if self.quitting {
-            return shared.settings().save();
+            return shared.save();
         }
         shared.settings().tell_all();
         if WAITS.swap(true, Ordering::SeqCst) {
@@ -54,12 +54,7 @@ impl App {
         faults::background(cx.background_executor(), Code::Background, move || {
             let _only = WRITES.lock();
             WAITS.store(false, Ordering::SeqCst);
-            // (Its turn is taken under the lock: replay can go off by itself, and an older copy would switch it on
-            // again in the file.)
-            let now = shared.settings.lock().ok().map(|s| (s.clone(), settings::turn()));
-            if let Some((now, turn)) = now {
-                now.save_at(turn);
-            }
+            shared.save();
         })
         .detach();
     }

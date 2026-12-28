@@ -276,11 +276,7 @@ impl Host {
 
 /// The person said no to the desktop: the setting goes off too, and they are told why.
 pub fn off(shared: &Shared, why: String) {
-    if let Ok(mut s) = shared.settings.lock() {
-        s.replay = false;
-        // (Under the lock: else an older copy could be written after it.)
-        s.save();
-    }
+    shared.change(|s| s.replay = false);
     shared.send(Event::Failed(why));
 }
 
@@ -301,12 +297,12 @@ pub fn save(shared: &Arc<Shared>, saver: Option<Savers>, front: fn() -> NameInfo
 
 /// The tray menu's switch: only the setting. (`free`: see `Settings::set_replay`.)
 pub fn switch(shared: &Shared, on: bool, free: fn(&Hotkey) -> bool) {
-    let on = {
-        let Ok(mut s) = shared.settings.lock() else { return };
+    let mut now = false;
+    shared.change(|s| {
         s.set_replay(on, free);
-        s.save();
-        s.replay
-    };
+        now = s.replay;
+    });
+    let on = now;
     shared.send(Event::Status(if on { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
 }
 

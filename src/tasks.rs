@@ -208,6 +208,23 @@ impl Shared {
     pub fn settings(&self) -> Settings {
         self.settings.lock().map(|s| s.clone()).unwrap_or_default()
     }
+
+    /// Write the settings as they are now. Their drive can be slow: the lock isn't held for so long, as each
+    /// drawing of the window asks for them. (The turn is taken under it: an older copy would stay in the file.)
+    pub fn save(&self) {
+        let now = self.settings.lock().ok().map(|s| (s.clone(), crate::settings::turn()));
+        if let Some((now, turn)) = now {
+            now.save_at(turn);
+        }
+    }
+
+    /// Change the settings elsewhere than in the window (`App::edit`), and write them.
+    pub fn change(&self, f: impl FnOnce(&mut Settings)) {
+        if let Ok(mut s) = self.settings.lock() {
+            f(&mut s);
+        }
+        self.save();
+    }
 }
 
 /// Encode with the chosen format. When

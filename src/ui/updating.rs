@@ -97,12 +97,7 @@ impl App {
         let version = v.clone();
         in_background(cx, move || Some(crate::updates::apply_pending(&version, true)), move |app, setup, _| {
             // Not tried again by itself.
-            let failed = |shared: &tasks::Shared, v: String| {
-                if let Ok(mut s) = shared.settings.lock() {
-                    s.update_failed = Some(v);
-                    s.save();
-                }
-            };
+            let failed = |shared: &tasks::Shared, v: String| shared.change(|s| s.update_failed = Some(v));
             match setup {
                 Ok(mut setup) => {
                     crate::applog::line(&format!("Updating by itself to {v}"));
@@ -149,7 +144,8 @@ impl App {
             return;
         }
         let Some(v) = self.shared.settings.lock().ok().and_then(|mut s| s.update_installed.take()) else { return };
-        self.shared.settings().save();
+        let shared = self.shared.clone();
+        crate::working::spawn_as(Code::Lists, move || shared.save());
         // (The setup may have been stopped before it was done.)
         if !crate::updates::newer(&v, &crate::updates::shown_version()) {
             self.installed_note = Some(v);

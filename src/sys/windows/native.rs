@@ -678,10 +678,7 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     run(action, false);
                 }
             } else {
-                if let Ok(mut s) = shared.settings.lock() {
-                    s.editor_format = text.to_string_lossy().into_owned();
-                }
-                shared.settings().save();
+                shared.change(|s| s.editor_format = text.to_string_lossy().into_owned());
             }
             1
         }
@@ -747,10 +744,7 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if let Some(place) = crate::screens::toolbar_place() {
                 HOST.with(|h| {
                     if let Some(host) = h.borrow().as_ref() {
-                        if let Ok(mut s) = host.shared.settings.lock() {
-                            s.toolbar_place = Some(place);
-                            s.save();
-                        }
+                        host.shared.change(|s| s.toolbar_place = Some(place));
                     }
                 });
             }
@@ -3606,11 +3600,10 @@ pub mod adminkeys {
     /// Keep how setting it up went: where it isn't, the setting is off.
     fn set_up_or_off(ok: bool) {
         let Some(shared) = SHARED.get() else { return };
-        if let Ok(mut s) = shared.settings.lock() {
+        shared.change(|s| {
             s.admin_keys_asked = false;
             s.admin_keys &= ok;
-            s.save();
-        }
+        });
         crate::applog::line(if ok { "The key helper for administrator programs is set up." } else { "The key helper for administrator programs is not set up, so its setting is off." });
         crate::native::reload_hotkeys();
     }
