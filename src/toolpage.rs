@@ -19,9 +19,10 @@ use crate::locks::Mutex;
 use crate::settings::Settings;
 use crate::style::*;
 use crate::thumbs::Thumbs;
-use crate::ui::{action_row, ask, card_below, card_box, card_head, file_line, human_size, preview, App, Picking};
+use crate::ui::{action_row, ask, card_below, card_box, card_head, file_line, human_size, in_background, preview, App, Picking};
 use choices::Choices;
 use gpui::{div, prelude::*, px, AnyElement, App as Cx, Context, Div, Window};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use table::{Cards, Does, Ending, Saves, Takes};
@@ -48,7 +49,11 @@ pub struct ToolPage {
     /// The gallery in place of the page, to pick from.
     pub picking: Option<Picking>,
     /// Size and measures of the files shown, and the kind of file a part of a video is saved as, read once.
-    known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>, &'static str)>,
+    known: HashMap<PathBuf, Known>,
+    /// What the file that is made will be called.
+    named: HashMap<Name, String>,
+    /// What was asked for of both. (A file itself has a `Name` without words.)
+    asked: HashSet<Name>,
     with: Choices,
     /// The small model for backgrounds is being downloaded.
     downloading: bool,
@@ -63,6 +68,8 @@ impl Default for ToolPage {
             files: Vec::new(),
             picking: None,
             known: Default::default(),
+            named: Default::default(),
+            asked: Default::default(),
             with: Choices::default(),
             downloading: false,
             here: here::Kept::default(),
@@ -71,11 +78,32 @@ impl Default for ToolPage {
     }
 }
 
+/// What the page says of a file.
+struct Known {
+    bytes: u64,
+    size: Option<(u32, u32)>,
+    /// The ending of a part of it.
+    part: &'static str,
+}
+
+impl Known {
+    fn of(file: &Path) -> Known {
+        Known { bytes: std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), size: it::size(file), part: crate::vidtools::part_ext(file) }
+    }
+}
+
+/// A file, what is made of it, and the ending of that.
+type Name = (PathBuf, &'static str, &'static str);
+
 impl ToolPage {
     /// The page: the chosen tool, its files, its choices, the button and the results.
     pub fn show(&mut self, s: &Settings, wake: &Wake, thumbs: &mut Thumbs, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
         // The page itself is up: a picker left open for another tool is gone.
         self.picking = None;
+        if self.done.lock().is_ok_and(|d| d.fresh) {
+            self.look_again();
+        }
+        self.ask_drive(cx);
         let mut page = col().w_full().child(self.tool_card(cx));
         if !self.tool.no_files() {
             page = page.child(self.file_card(thumbs, window.scale_factor(), cx));
@@ -188,32 +216,60 @@ impl ToolPage {
         }
     }
 
+    /// What the page says of the files and of the name, beside the window: their drive can be slow or away.
+    pub fn ask_drive(&mut self, cx: &mut Context<App>) {
+        // (The files stay for the next tool.)
+        if self.tool.no_files() {
+            return;
+        }
+        if self.tool.facts().takes != Takes::Folder {
+            let new: Vec<PathBuf> = self.files.iter().take(PICTURED).filter(|f| self.asked.insert((f.to_path_buf(), "", ""))).cloned().collect();
+            if !new.is_empty() {
+                let look = move || Some(new.into_iter().map(|f| { let known = Known::of(&f); (f, known) }).collect::<Vec<_>>());
+                in_background(cx, look, |app, known, _| app.tool_page.known.extend(known));
+            }
+        }
+        if let Some(name) = self.one_name().filter(|n| self.asked.insert(n.clone())) {
+            let look = move || Some((file_name(&it::beside(&name.0, name.1, name.2)), name));
+            in_background(cx, look, |app, (named, name), _| _ = app.tool_page.named.insert(name, named));
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn asks(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     /// "1:24 · 1920 × 1080 · 38.2 MB", as far as known.
-    fn facts(&mut self, file: &Path, thumbs: &Thumbs) -> String {
-        if file.is_dir() {
+    fn facts(&self, file: &Path, thumbs: &Thumbs) -> String {
+        if self.tool.facts().takes == Takes::Folder {
             return file.display().to_string();
         }
-        let (bytes, size, _) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), it::size(file), crate::vidtools::part_ext(file)));
+        let known = self.known.get(file);
         let video = thumbs.facts(&file.to_string_lossy());
-        let size = video.map(|v| (v.width, v.height)).or(size);
-        let parts = [video.filter(|v| v.seconds > 0.0).map(|v| v.length()), size.map(|(w, h)| format!("{w} \u{00D7} {h}")), Some(human_size(bytes))];
+        let size = video.map(|v| (v.width, v.height)).or(known.and_then(|k| k.size));
+        let parts = [video.filter(|v| v.seconds > 0.0).map(|v| v.length()), size.map(|(w, h)| format!("{w} \u{00D7} {h}")), known.map(|k| human_size(k.bytes))];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{00B7} ")
+    }
+
+    /// The one file that the tool makes, as far as known.
+    fn one_name(&self) -> Option<Name> {
+        let first = self.files.first()?;
+        let Saves::One(what, ending) = self.tool.facts().saves else { return None };
+        let ext = match ending {
+            Ending::Always(ext) => ext,
+            Ending::Part => self.known.get(first)?.part,
+            Ending::Chosen(ext) => ext(&self.with),
+        };
+        Some((first.clone(), what, ext))
     }
 
     /// What the button is about to save.
     fn saves(&self) -> Option<String> {
-        let first = self.files.first()?;
-        let (what, ending) = match self.tool.facts().saves {
-            Saves::Nothing => return None,
-            Saves::Files => return Some("Saves new files beside the originals.".into()),
-            Saves::One(what, ending) => (what, ending),
-        };
-        let ext = match ending {
-            Ending::Always(ext) => ext,
-            Ending::Part => self.known.get(first)?.2,
-            Ending::Chosen(ext) => ext(&self.with),
-        };
-        Some(format!("Saves \u{201C}{}\u{201D} beside the original.", file_name(&it::beside(first, what, ext))))
+        if let (Saves::Files, Some(_)) = (self.tool.facts().saves, self.files.first()) {
+            return Some("Saves new files beside the originals.".into());
+        }
+        Some(format!("Saves \u{201C}{}\u{201D} beside the original.", self.named.get(&self.one_name()?)?))
     }
 
     /// The button that asks for the files (or the folder) on the disk.
@@ -247,9 +303,9 @@ impl ToolPage {
         }
     }
 
-    /// Files can have changed since they were shown.
+    /// Files can have changed since they were shown. (What is known stays on the page until it's looked up.)
     pub fn look_again(&mut self) {
-        self.known.clear();
+        self.asked.clear();
     }
 
     /// Files let go on the page. Returns what to say when the tool can't work on some: those are left out.
@@ -275,7 +331,7 @@ impl ToolPage {
     pub fn set_files(&mut self, files: Vec<PathBuf>) {
         self.files = files;
         self.picking = None;
-        self.known.clear();
+        self.look_again();
         self.keep_one();
     }
 

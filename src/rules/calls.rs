@@ -252,7 +252,7 @@ const RULES: &[Rule] = &[
         counts: |u| !u.apart && !u.awaited,
         of: windows,
         known: &[
-            ("toolpage.rs", 2, "how large a chosen file is, looked up once"),
+            ("toolpage.rs", 1, "how large a chosen file is, looked up once"),
             ("toolpage/table.rs", 1, "a file that is dropped on a tool"),
             ("ui/capture_review.rs", 1, "only tried when it is asked for, before there is a window"),
             ("ui/dialogs/sharing.rs", 1, "a QR code: some points made larger"),

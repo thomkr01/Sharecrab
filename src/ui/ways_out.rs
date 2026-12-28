@@ -533,6 +533,19 @@ fn another_folder_is_told_at_once_when_the_editor_stays() {
 }
 
 #[test]
+fn a_tool_without_files_reads_none() {
+    in_a_window(|app, cx| {
+        app.tool_page.set_files(vec![PathBuf::from("/nowhere/a.png")]);
+        app.tool_page.set_tool(crate::toolpage::Tool::Network);
+        app.tool_page.ask_drive(cx);
+        assert!(!app.tool_page.asks());
+        app.tool_page.set_tool(crate::toolpage::Tool::Resize);
+        app.tool_page.ask_drive(cx);
+        assert!(app.tool_page.asks());
+    });
+}
+
+#[test]
 fn a_said_line_waits_once_for_the_next_start() {
     if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_said_line_waits_once_for_the_next_start").is_none() {
         return;
