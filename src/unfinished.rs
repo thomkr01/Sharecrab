@@ -35,25 +35,6 @@ pub struct About {
     pub no_room: u32,
 }
 
-impl About {
-    /// It was to have an exact copy, and there is none.
-    pub fn lacks_copy(&self) -> bool {
-        // (A screenshot can have its name, and it's beside that one then.)
-        let video = Path::new(&self.path);
-        let (dir, base) = (video.parent().unwrap_or(Path::new("")), video.file_stem().unwrap_or_default().to_string_lossy());
-        let named = |n: usize, ext: &str| crate::naming::named(dir, &base, &if n == 0 { String::new() } else { format!(" ({n})") }, ext);
-        // (Beside another recording with its number it is the copy of that one.)
-        let others = |n: usize| n > 0 && [crate::movie::RECORDED, "gif"].iter().any(|ext| named(n, ext).exists());
-        self.exact && !(0..100).any(|n| moves(&named(n, "webp")) && !others(n))
-    }
-}
-
-/// Whether a WebP is an animation, as an exact copy is.
-fn moves(webp: &Path) -> bool {
-    let mut head = [0; 21];
-    File::open(webp).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head[12..16] == *b"VP8X" && head[20] & 2 != 0
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Gif {
     /// The temporary file with its pictures.
@@ -160,18 +141,24 @@ fn look(path: &Path) -> io::Result<Found> {
     let mut text = Vec::new();
     (&file).take(1 << 16).read_to_end(&mut text)?;
     let note = || Note { file: None, path: path.to_path_buf(), kept: None, thrown: false };
-    let Ok(about) = serde_json::from_slice::<About>(&text) else {
+    let Ok(mut about) = serde_json::from_slice::<About>(&text) else {
         if old(BEING_WRITTEN) {
             drop(note());
         }
         return Ok(Found::Later);
     };
-    about.copys.as_ref().map(std::fs::remove_file);
     let film = Path::new(&about.path);
     let kept = about.gif.as_ref().map(|gif| Path::new(&gif.kept)).filter(|kept| kept.is_file());
     // (The folder of its month goes when it's empty, as after the pictures were moved to another drive.)
     let again = |folder| kept.is_some() && crate::os::files::drive_there(film) && std::fs::create_dir_all(folder).is_ok();
     let there = film.parent().is_some_and(|folder| folder.is_dir() || again(folder));
+    // (The pictures of a copy go when it's in its place: it isn't when they are still here.)
+    if there || old(WAITS) {
+        about.exact &= match about.copys.take() {
+            Some(copys) => std::fs::remove_file(copys).is_ok(),
+            None => about.gif.is_none() || kept.is_some(),
+        };
+    }
     if there && about.tried <= TRIES && (film.is_file() || kept.is_some()) {
         return Ok(Found::BrokeOff(about, note(), file));
     }
@@ -516,6 +503,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Its pictures go when an exact copy is in its place.
+    #[test]
+    fn a_missing_exact_copy_is_known() {
+        let dir = own_folder("lacks");
+        let (film, copys) = (dir.join("film.mp4"), dir.join("pictures.tmp"));
+        std::fs::write(&film, b"film").unwrap();
+        for lacks in [true, false] {
+            if lacks {
+                std::fs::write(&copys, b"pictures").unwrap();
+            }
+            let about = About { path: film.to_string_lossy().into_owned(), exact: true, copys: Some(copys.to_string_lossy().into_owned()), ..Default::default() };
+            let runs = note_in(&dir.join("notes"), &about).unwrap();
+            let note = runs.path.clone();
+            std::mem::ManuallyDrop::new(runs).file = None;
+            let Found::BrokeOff(about, ..) = settled(&note) else { panic!() };
+            assert!(about.exact == lacks && about.copys.is_none() && !copys.exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A drive that stays full: after so many starts the person is told, once, and the pictures stay.
     #[test]
     fn a_gif_does_not_wait_for_room_for_ever() {
@@ -840,32 +847,4 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
-}
-
-#[test]
-fn a_missing_exact_copy_is_known() {
-    let path = std::env::temp_dir().join(format!("sharecrab-lacks-{:x}.mp4", crate::naming::random_u64()));
-    let mut about = About { path: path.to_string_lossy().into_owned(), exact: true, ..Default::default() };
-    assert!(about.lacks_copy());
-    // A screenshot of that name isn't one. Then the copy is beside it.
-    let base = path.file_stem().unwrap().to_string_lossy();
-    let second = path.with_file_name(format!("{base} (1).webp"));
-    std::fs::write(path.with_extension("webp"), b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0").unwrap();
-    assert!(about.lacks_copy());
-    std::fs::write(&second, b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0").unwrap();
-    assert!(!about.lacks_copy());
-    // (The screenshot can be gone since.)
-    std::fs::remove_file(path.with_extension("webp")).unwrap();
-    assert!(!about.lacks_copy());
-    // (Beside another recording with that number it is the copy of that one.)
-    let other = path.with_file_name(format!("{base} (1).{}", crate::movie::RECORDED));
-    std::fs::write(&other, b"another recording").unwrap();
-    assert!(about.lacks_copy());
-    std::fs::remove_file(other).unwrap();
-    std::fs::remove_file(second).unwrap();
-    // The note of a version that didn't write it says nothing about it.
-    let mut old = serde_json::to_value(&about).unwrap();
-    old.as_object_mut().unwrap().remove("exact");
-    about = serde_json::from_value(old).unwrap();
-    assert!(!about.lacks_copy());
 }

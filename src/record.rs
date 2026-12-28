@@ -310,7 +310,7 @@ const FROM_SCREEN: &str = "Screen recording";
 /// person doesn't expect them any more.)
 pub fn finish_broken_off(shared: &Shared) {
     unfinished::finish_all(|about, when| {
-        let (lacks_copy, path) = (about.lacks_copy(), PathBuf::from(&about.path));
+        let (lacks_copy, path) = (about.exact, PathBuf::from(&about.path));
         // (It could have come to its end, and only its note was left.)
         if !history::load().iter().any(|i| i.path == about.path) {
             let kind = if about.gif.is_some() { Kind::Gif } else { Kind::Video };
