@@ -240,9 +240,15 @@ impl Shared {
 /// Adapted from ShareX (TaskHelpers.PrepareImage), changed for Rust.
 pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), String> {
     let mut buf = Vec::new();
+    let limit = s.auto_jpeg_kb as u64 * 1000;
     let ext = match s.image_format {
         ImageFormat::Png => {
             png_bytes(img, s.fast_png, &mut buf)?;
+            // (It doesn't become a JPEG only because it was saved the quick way.)
+            if s.fast_png && s.auto_jpeg && buf.len() as u64 > limit {
+                buf.clear();
+                png_bytes(img, false, &mut buf)?;
+            }
             "png"
         }
         ImageFormat::Jpeg => {
@@ -253,7 +259,6 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
             "webp"
         }
     };
-    let limit = s.auto_jpeg_kb as u64 * 1000;
     if s.auto_jpeg && buf.len() as u64 > limit {
         let jpg = if s.auto_jpeg_quality {
             jpeg_auto_quality(img, limit)?
@@ -1076,7 +1081,9 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         tell_codes();
         return true;
     }
-    let Some((bytes, ext)) = encode_somehow(&img, &s) else {
+    // Squeezed soon after it's saved, it needs no time for that now. (An upload would take the larger file.)
+    let quick = Settings { fast_png: s.fast_png || s.shrink_png && st.save && !st.upload, ..s.clone() };
+    let Some((bytes, ext)) = encode_somehow(&img, &quick) else {
         tell_codes();
         return false;
     };
@@ -1878,6 +1885,14 @@ mod tests {
         // Small pictures stay as they are.
         s.image_format = ImageFormat::Png;
         assert_eq!(encode(&noise(8, 8), &s).unwrap().1, "png");
+        // Nor does one become a JPEG because it's saved the quick way, which takes more room.
+        let img = crate::testimage::make();
+        let size = |fast_png| encode(&img, &Settings { fast_png, ..Settings::default() }).unwrap().0.len();
+        let fits = size(false).div_ceil(1000);
+        assert!(size(true) > fits * 1000);
+        for (auto_jpeg_kb, kind) in [(fits, "png"), (fits - 1, "jpg")] {
+            assert_eq!(encode(&img, &Settings { fast_png: true, auto_jpeg_kb: auto_jpeg_kb as u32, ..s.clone() }).unwrap().1, kind);
+        }
     }
 
     #[test]

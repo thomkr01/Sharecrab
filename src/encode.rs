@@ -1,15 +1,16 @@
 //! A picture as a PNG or a JPEG.
 
 use crate::cores;
+use crate::pngfile::How;
 use image::RgbaImage;
 
 /// Fewer bytes of pixels than these aren't worth a strip of a JPEG.
 const STRIP: usize = 256 << 10;
 
-/// Lossless either way. With `fast` it squeezes less: about 70 % of the time for files that
-/// are about 5 % bigger, the very same pixels.
+/// Lossless either way. With `fast` it squeezes less: about a third of the time for files that
+/// are 10 to 60 % bigger, the very same pixels.
 pub fn png_bytes(img: &RgbaImage, fast: bool, buf: &mut Vec<u8>) -> Result<(), String> {
-    crate::pngfile::write(img, if fast { 2 } else { 6 }, buf)
+    crate::pngfile::write(img, if fast { How::Quick } else { How::Small }, buf)
 }
 
 /// Every JPEG is made here, without see-through parts. Colour keeps its full resolution (4:4:4)

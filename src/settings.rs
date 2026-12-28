@@ -259,7 +259,7 @@ pub struct Settings {
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
     pub auto_jpeg: bool,
-    /// Save PNGs with less squeezing: the same pixels, about 5 % bigger, a third faster.
+    /// Save PNGs with less squeezing: the same pixels, 10 to 60 % bigger, in a third of the time.
     pub fast_png: bool,
     /// The switch to "always lossless" (auto JPEG off) was made once for settings saved before it.
     /// Missing from an older file means false (not the new-settings value).

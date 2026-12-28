@@ -5,6 +5,8 @@
 use flate2::{Compress, Compression, FlushCompress, Status};
 use image::RgbaImage;
 
+mod quick;
+
 /// So many bytes of rows make a block.
 const BLOCK: usize = 512 << 10;
 
@@ -14,44 +16,56 @@ const LOOKS_BACK: usize = 32 << 10;
 /// The number that says how a row is stored: each value as its distance to a guess from its neighbours.
 const PAETH: u8 = 4;
 
+/// How much time goes into a small file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum How {
+    /// The least there is: for the clipboard, and for a file that is made smaller afterwards.
+    Quick,
+    Small,
+}
+
 /// Add the picture as a PNG file to `to`, with all its pixels. Without see-through parts, as in every
-/// screenshot, it's stored as RGB: a quarter less to pack. `level`: 1 is the fastest, 9 the smallest.
+/// screenshot, it's stored as RGB: a quarter less to pack.
 /// (To try all ways to store each row took half as long again, for files 0.3 % smaller.)
-pub fn write(img: &RgbaImage, level: u32, to: &mut Vec<u8>) -> Result<(), String> {
+pub fn write(img: &RgbaImage, how: How, to: &mut Vec<u8>) -> Result<(), String> {
     let (wide, high) = (img.width() as usize, img.height() as usize);
     if wide == 0 || high == 0 {
         return Err("there is no picture".into());
     }
     let kind = if opaque(img) { 3 } else { 4 };
     let row = wide * kind + 1;
-    let (each, before) = ((BLOCK / row).max(1), LOOKS_BACK.div_ceil(row));
+    let (each, before) = ((BLOCK / row).max(1), if how == How::Small { LOOKS_BACK.div_ceil(row) } else { 0 });
     let count = high.div_ceil(each);
-    let blocks = crate::cores::jobs(crate::cores::usable(crate::cores::MOST), count, || Packer::new(img, kind, level), |packer, n| {
+    let blocks = crate::cores::jobs(crate::cores::usable(crate::cores::MOST), count, || Packer::new(img, kind, how), |packer, n| {
         let first = n * each;
         packer.block(first.saturating_sub(before), first, (first + each).min(high), n + 1 == count)
     });
     let blocks = blocks.into_iter().collect::<Result<Vec<_>, _>>()?;
 
-    to.reserve(blocks.iter().map(|b| b.packed.len() + 12).sum::<usize>() + 64);
+    to.reserve(blocks.iter().map(|b| b.packed.len()).sum::<usize>() + 128);
     to.extend(b"\x89PNG\r\n\x1a\n");
     let mut head = [img.width(), img.height()].map(u32::to_be_bytes).concat();
     // (8 bits for each value; the last three are the only ones there are, and "not interlaced".)
     head.extend([8, if kind == 3 { 2 } else { 6 }, 0, 0, 0]);
     chunk(to, b"IHDR", &[&head]);
     let mut sum = simd_adler32::Adler32::new().finish();
-    for (n, block) in blocks.iter().enumerate() {
+    for block in &blocks {
         sum = joined(sum, block.sum, block.long);
-        let start: &[u8] = if n == 0 { &[0x78, 0x9C] } else { &[] };
-        let end = sum.to_be_bytes();
-        chunk(to, b"IDAT", &[start, &block.packed, if n + 1 == count { &end } else { &[] }]);
+        to.extend_from_slice(&block.packed);
     }
+    // (The check sum of all rows is known only now.)
+    chunk(to, b"IDAT", &[&sum.to_be_bytes()]);
     chunk(to, b"IEND", &[]);
     Ok(())
 }
 
 /// Nothing in the picture is see-through.
 pub fn opaque(img: &RgbaImage) -> bool {
-    img.as_raw().chunks(1 << 14).all(|some| some.chunks_exact(4).fold(255, |all, p| all & p[3]) == 255)
+    let all = |part: &[u8]| part.chunks(1 << 14).all(|some| some.chunks_exact(4).fold(255, |all, p| all & p[3]) == 255);
+    // (Some megabytes are looked at sooner than a thread starts.)
+    let px = img.as_raw();
+    let parts = crate::cores::usable((px.len() >> 22).min(crate::cores::MOST));
+    crate::cores::each(parts, &px.chunks((px.len().div_ceil(parts)).next_multiple_of(4).max(4)).collect::<Vec<_>>(), |part| all(part)).iter().all(|part| *part)
 }
 
 /// The mark that a PNG begins with, and its first part, the header.
@@ -82,6 +96,7 @@ pub fn chunk(to: &mut Vec<u8>, name: &[u8; 4], parts: &[&[u8]]) {
 }
 
 struct Block {
+    /// The whole part of the file that it is in.
     packed: Vec<u8>,
     /// The check sum of its rows, and how many bytes they are.
     sum: u32,
@@ -92,7 +107,11 @@ struct Block {
 struct Packer<'a> {
     img: &'a RgbaImage,
     kind: usize,
-    deflate: Compress,
+    /// None: the quick way.
+    deflate: Option<Compress>,
+    quick: quick::Quick,
+    /// What was packed last.
+    packed: Vec<u8>,
     /// Rows as they are stored, the row that is made, and the one above it.
     rows: Vec<u8>,
     now: Vec<u8>,
@@ -100,33 +119,32 @@ struct Packer<'a> {
 }
 
 impl Packer<'_> {
-    fn new(img: &RgbaImage, kind: usize, level: u32) -> Packer<'_> {
-        Packer { img, kind, deflate: Compress::new(Compression::new(level), false), rows: Vec::new(), now: Vec::new(), above: Vec::new() }
+    fn new(img: &RgbaImage, kind: usize, how: How) -> Packer<'_> {
+        let deflate = (how == How::Small).then(|| Compress::new(Compression::new(6), false));
+        Packer { img, kind, deflate, quick: Default::default(), packed: Vec::new(), rows: Vec::new(), now: Vec::new(), above: Vec::new() }
     }
 
     /// The rows from `first` to `end`, packed. Those from `before` on are only looked back at.
     fn block(&mut self, before: usize, first: usize, end: usize, last: bool) -> Result<Block, String> {
-        self.deflate.reset();
+        if let Some(deflate) = &mut self.deflate {
+            deflate.reset();
+        }
         if before < first {
             self.store(before, first);
             let known = &self.rows[self.rows.len().saturating_sub(LOOKS_BACK)..];
-            self.deflate.set_dictionary(known).map_err(|e| e.to_string())?;
+            self.deflate.as_mut().map_or(Ok(0), |deflate| deflate.set_dictionary(known)).map_err(|e| e.to_string())?;
         }
         self.store(first, end);
-        let mut packed = Vec::with_capacity(self.rows.len() / 8 + 1024);
-        // (Each block but the last ends at a whole byte, so the next one can go right behind it.)
-        let how = if last { FlushCompress::Finish } else { FlushCompress::Sync };
-        loop {
-            let taken = self.deflate.total_in() as usize;
-            let left = self.rows.get(taken..).unwrap_or_default();
-            let state = self.deflate.compress_vec(left, &mut packed, how).map_err(|e| e.to_string())?;
-            let all = self.deflate.total_in() as usize == self.rows.len();
-            if if last { state == Status::StreamEnd } else { all && packed.len() < packed.capacity() } {
-                break;
+        let packed = match &mut self.deflate {
+            Some(deflate) => {
+                pack(deflate, &self.rows, last, &mut self.packed)?;
+                &self.packed
             }
-            packed.reserve(self.rows.len() / 4 + 1024);
-        }
-        Ok(Block { packed, sum: simd_adler32::adler32(&self.rows.as_slice()), long: self.rows.len() })
+            None => self.quick.pack(&self.rows, last),
+        };
+        let mut part = Vec::with_capacity(packed.len() + 14);
+        chunk(&mut part, b"IDAT", &[if first == 0 { &[0x78, 0x9C] } else { &[] }, packed]);
+        Ok(Block { packed: part, sum: simd_adler32::adler32(&self.rows.as_slice()), long: self.rows.len() })
     }
 
     /// Put these rows into `rows` as a PNG stores them.
@@ -155,6 +173,23 @@ impl Packer<'_> {
             }
             std::mem::swap(&mut self.now, &mut self.above);
         }
+    }
+}
+
+/// Packs some rows into `packed`.
+fn pack(deflate: &mut Compress, rows: &[u8], last: bool, packed: &mut Vec<u8>) -> Result<(), String> {
+    packed.clear();
+    packed.reserve(rows.len() / 8 + 1024);
+    // (Each block but the last ends at a whole byte, so the next one can go right behind it.)
+    let how = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+    loop {
+        let left = rows.get(deflate.total_in() as usize..).unwrap_or_default();
+        let state = deflate.compress_vec(left, packed, how).map_err(|e| e.to_string())?;
+        let all = deflate.total_in() as usize == rows.len();
+        if if last { state == Status::StreamEnd } else { all && packed.len() < packed.capacity() } {
+            return Ok(());
+        }
+        packed.reserve(rows.len() / 4 + 1024);
     }
 }
 
@@ -195,9 +230,9 @@ fn joined(first: u32, then: u32, long: usize) -> u32 {
 mod tests {
     use super::*;
 
-    fn file(img: &RgbaImage, level: u32) -> Vec<u8> {
+    fn file(img: &RgbaImage, how: How) -> Vec<u8> {
         let mut to = Vec::new();
-        write(img, level, &mut to).unwrap();
+        write(img, how, &mut to).unwrap();
         to
     }
 
@@ -239,10 +274,10 @@ mod tests {
         for (w, h) in sizes {
             for kind in 0..5 {
                 let img = picture(kind, w, h);
-                for level in [2, 6] {
-                    let png = file(&img, level);
+                for how in [How::Quick, How::Small] {
+                    let png = file(&img, how);
                     let (back, colours) = read(&png);
-                    assert!(back == img, "{w}×{h}, kind {kind}, level {level}");
+                    assert!(back == img, "{w}×{h}, kind {kind}, {how:?}");
                     assert_eq!(colours, if kind == 4 { png::ColorType::Rgba } else { png::ColorType::Rgb });
                     assert!(image::load_from_memory(&png).unwrap().to_rgba8() == img);
                 }
@@ -258,15 +293,15 @@ mod tests {
             let mut one_go = Vec::new();
             let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
             rgb.write_with_encoder(PngEncoder::new_with_quality(&mut one_go, CompressionType::Default, FilterType::Paeth)).unwrap();
-            let ours = file(&img, 6).len();
+            let ours = file(&img, How::Small).len();
             assert!(ours <= one_go.len() + one_go.len() / 100 + 2000, "{ours} bytes, and {} in one go", one_go.len());
         }
     }
 
     #[test]
     fn no_picture_is_an_error() {
-        assert!(write(&RgbaImage::new(0, 5), 6, &mut Vec::new()).is_err());
-        assert!(write(&RgbaImage::new(5, 0), 6, &mut Vec::new()).is_err());
+        assert!(write(&RgbaImage::new(0, 5), How::Small, &mut Vec::new()).is_err());
+        assert!(write(&RgbaImage::new(5, 0), How::Quick, &mut Vec::new()).is_err());
     }
 
     #[test]

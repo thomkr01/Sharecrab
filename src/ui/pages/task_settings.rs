@@ -222,7 +222,7 @@ impl App {
                 div()
                     .child(card("\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", format))
                     .child(toggle(cx, "shrink-png", "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", s.shrink_png, |s, v| s.shrink_png = v))
-                    .child(toggle(cx, "fast-png", "\u{E945}", "Save PNGs faster", "Same picture, files about 5 % bigger, saved in about 70 % of the time.", s.fast_png, |s, v| s.fast_png = v))
+                    .child(toggle(cx, "fast-png", "\u{E945}", "Save PNGs faster", "The same picture in about a third of the time. The files are 10 to 60 % bigger. (Captures that are made smaller after they are saved, and not uploaded, are saved this way first anyway.)", s.fast_png, |s, v| s.fast_png = v))
                     .child(card("\u{E790}", "JPEG quality", "For JPEG pictures; higher keeps more detail.", side(quality)))
                     .child(card("\u{E8B7}", "Big screenshots as JPEG", &jpeg_sub, row().child(big).child(switch("auto-jpeg", s.auto_jpeg, App::put(cx, |s, v| s.auto_jpeg = v)))))
                     .children(s.auto_jpeg.then(|| toggle(cx, "auto-jpeg-quality", "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", s.auto_jpeg_quality, |s, v| s.auto_jpeg_quality = v)))
