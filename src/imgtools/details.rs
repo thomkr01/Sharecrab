@@ -46,18 +46,56 @@ pub(super) fn png_text(kind: &[u8], body: &[u8]) -> Option<(String, String)> {
 pub(super) fn other_texts(data: &[u8]) -> Vec<(String, String)> {
     let text = |name: &str, bytes: &[u8]| (name.to_string(), start(String::from_utf8_lossy(bytes).trim_end_matches('\0').chars(), LONG));
     let find = |what: &[u8], from: usize| memchr::memmem::find(&data[from..], what).map(|at| from + at);
-    let adobe = find(b"<x:xmpmeta", 0).and_then(|from| Some(&data[from..find(b"</x:xmpmeta>", from)? + 12]));
+    let between = |start: &[u8], end: &[u8]| find(start, 0).and_then(|from| Some(&data[from..find(end, from)? + end.len()]));
+    // (Its outer part may be left out.)
+    let adobe = between(b"<x:xmpmeta", b"</x:xmpmeta>").or_else(|| between(b"<rdf:RDF", b"</rdf:RDF>"));
     let mut texts: Vec<_> = adobe.map(|xmp| text("XMP", xmp)).into_iter().collect();
     // (The parts of a JPEG up to its picture.)
     let mut i = 2;
     while let Some([0xFF, kind, a, b]) = data.get(i..i + 4).filter(|part| data.starts_with(&[0xFF, 0xD8]) && part[1] != 0xDA) {
+        if *kind == 0xFF {
+            // (A part can begin with more than one of these.)
+            i += 1;
+            continue;
+        }
         let end = i + 2 + u16::from_be_bytes([*a, *b]) as usize;
         if *kind == 0xFE {
             texts.extend(data.get(i + 4..end).map(|comment| text("Comment", comment)));
         }
         i = end;
     }
+    texts.extend(gif_comments(data).unwrap_or_default().iter().map(|comment| text("Comment", comment)));
     texts
+}
+
+/// The comments between the pictures of a GIF. None: it isn't one. (One that is cut off has those before its end.)
+fn gif_comments(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let colours = |flags: u8| if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7) + 1) };
+    // The parts from here on, each with its length before it, and what comes after them.
+    let parts = |mut at: usize| {
+        let mut all = Vec::new();
+        while let Some(&len) = data.get(at).filter(|len| **len > 0) {
+            all.extend_from_slice(data.get(at + 1..at + 1 + usize::from(len)).unwrap_or_default());
+            at += 1 + usize::from(len);
+        }
+        (all, at + 1)
+    };
+    let mut comments = Vec::new();
+    let mut at = 13 + colours(*data.get(10).filter(|_| data.starts_with(b"GIF8"))?);
+    loop {
+        at = match (data.get(at), data.get(at + 1)) {
+            (Some(0x21), Some(kind)) => {
+                let (all, next) = parts(at + 2);
+                comments.extend((*kind == 0xFE).then_some(all));
+                next
+            }
+            (Some(0x2C), _) => match data.get(at + 9) {
+                Some(flags) => parts(at + 11 + colours(*flags)).1,
+                None => return Some(comments),
+            },
+            _ => return Some(comments),
+        };
+    }
 }
 
 /// What a file says about itself: size, dates, picture size, texts, camera data.

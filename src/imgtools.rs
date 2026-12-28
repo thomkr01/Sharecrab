@@ -943,7 +943,6 @@ mod tests {
         assert!(warm.get_pixel(8, 0)[0] > img.get_pixel(8, 0)[0] && warm.get_pixel(8, 0)[2] < img.get_pixel(8, 0)[2]);
     }
 
-    /// In parts on all cores it's the very picture that the library makes at once.
     #[test]
     fn an_icon_fills_its_square() {
         let ico = icon(&RgbaImage::from_pixel(97, 97, Rgba([9, 9, 9, 255])), &[16]).unwrap();
@@ -969,9 +968,16 @@ mod tests {
         assert!(text(b"tEXt", b"XML\0", long.as_bytes()).1.ends_with("Kari"));
         let jpeg = [&b"\xff\xd8\xff\xe0\0\x04ab\xff\xfe\0\x06Boat\xff\xe1\0\x20<x:xmpmeta>"[..], b"Kari</x:xmpmeta>\xff\xda\0\x02"].concat();
         assert_eq!(super::details::other_texts(&jpeg), [is("XMP", "<x:xmpmeta>Kari</x:xmpmeta>"), is("Comment", "Boat")]);
+        assert_eq!(super::details::other_texts(b"\xff\xd8\xff\xff\xfe\0\x06Boat\xff\xda\0\x02"), [is("Comment", "Boat")]);
+        assert_eq!(super::details::other_texts(b"<rdf:RDF>Kari</rdf:RDF>"), [is("XMP", "<rdf:RDF>Kari</rdf:RDF>")]);
+        // A GIF of one picture with a colour table (which holds the mark of a comment), and a comment in two parts.
+        let gif = b"GIF89a\x01\0\x01\0\x80\0\0\x21\xfe\x01\x02\x03\x04\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x21\xfe\x02Ka\x02ri\0\x3b";
+        assert_eq!(super::details::other_texts(gif), [is("Comment", "Kari")]);
+        assert!((0..gif.len()).all(|n| super::details::other_texts(&gif[..n]).len() <= 1));
         assert!(super::details::png_text(b"iTXt", b"Author\0").is_none() && super::details::png_text(b"IDAT", b"a\0b").is_none());
     }
 
+    /// In parts on all cores it's the very picture that the library makes at once.
     #[test]
     fn sharpens_as_the_library_does() {
         let img = RgbaImage::from_fn(700, 611, |x, y| Rgba([(x * x / 7 + y * 31) as u8, (x * 13 ^ y * 29) as u8, (y * y) as u8, 255]));
