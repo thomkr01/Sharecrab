@@ -137,7 +137,7 @@ pub fn collect(pages: usize, mut build: impl FnMut(usize)) -> Vec<Entry> {
 /// words) none of whose settings matched.
 pub fn find(typed: &str, pages: &[(&str, &str)], entries: &[Entry]) -> Vec<Hit> {
     // (Either way to write it finds it.)
-    let turned = |text: &str| text.replace("colour", "color").replace("grey", "gray").replace("centre", "center").replace("licence", "license");
+    let turned = |text: &str| text.replace("colour", "color").replace("grey", "gray").replace("centre", "center").replace("licence", "license").replace("analys", "analyz");
     let typed = simple(typed);
     let words: Vec<(&str, String)> = typed.split_whitespace().map(|w| (w, turned(w))).collect();
     if words.is_empty() {
@@ -193,6 +193,7 @@ mod tests {
         for typed in ["col", "colou", "colour", "color", "grey"] {
             assert_eq!(find(typed, &[], &[entry(0, "Colour-blind friendly", "In gray")]), [Hit::Setting(0)], "{typed}");
         }
+        assert_eq!(find("analyze", &[], &[entry(0, "Analyse a part of the screen (AI)", "")]), [Hit::Setting(0)]);
     }
 
     #[test]
