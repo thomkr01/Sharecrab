@@ -433,7 +433,7 @@ const RULES: &[Rule] = &[
 const HOTKEYS_WAIT: &[(&str, usize, &str)] = &[
     ("actions.rs", 3, "short: until a menu or window of ours is off the screen"),
     ("sys/linux/native.rs", 7, "its own wait for the next hotkey, the end of the program, and short ones until something is on the screen or off it"),
-    ("sys/windows/native.rs", 12, "threads and programs of their own in this file, the end of the program, and short ones until something is on the screen or off it"),
+    ("sys/windows/native.rs", 13, "threads and programs of their own in this file, the end of the program, and short ones until something is on the screen or off it"),
 ];
 
 fn found<'a>(rule: &'a Rule, uses: &'a [Use]) -> impl Iterator<Item = &'a Use> {

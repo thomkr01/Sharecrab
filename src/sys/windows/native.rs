@@ -580,17 +580,18 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if !first_press(idx, pressed_at(msg, lp, GetMessageTime())) {
                 return 0;
             }
-            let action = HOST.with(|h| {
-                h.borrow().as_ref().and_then(|host| {
-                    host.shared.settings().hotkeys.get(idx.wrapping_sub(1)).map(|k| k.action)
-                })
-            });
-            if let Some(a) = action {
-                act_after_menu(a);
+            let hotkey = HOST.with(|h| h.borrow().as_ref().and_then(|host| host.shared.settings().hotkeys.get(idx.wrapping_sub(1)).cloned()));
+            if let Some(hk) = hotkey {
+                // (The early picture was made for a hotkey with that modifier.)
+                if !(hk.ctrl || hk.alt || hk.shift || hk.win) {
+                    forget_early();
+                }
+                act_after_menu(hk.action);
             }
             0
         }
         WM_RUN => {
+            forget_early();
             match action_of(wp) {
                 Some(a) if lp != 0 => act(a, true),
                 Some(a) => act_after_menu(a),
@@ -599,6 +600,7 @@ unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_RUN_WINDOW => {
+            forget_early();
             capture_window(wp as HWND);
             0
         }
@@ -1422,12 +1424,15 @@ pub(super) fn key_seen(key: u32, down: bool) {
     if modifier_bit(key) & EARLY_KEYS.load(Ordering::SeqCst) == 0 {
         return;
     }
+    // Alt and the Windows key close a menu, so the key waits until the picture is there. The others leave it open:
+    // whoever types in the search of Start waits only until this has begun, and a capture for its end.
+    let closes = modifier_bit(key) & (M_ALT | M_WIN) != 0;
+    // (Windows takes the hook away from a program that lets it wait too long.)
+    const LONGEST: std::time::Duration = std::time::Duration::from_millis(200);
     // Only the first press, not the key repeating while held.
-    if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && unsafe { menu_or_flyout_open() } {
+    let first = down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst);
+    if first && unsafe { menu_or_flyout_open() } {
         let (tell, taken) = std::sync::mpsc::channel();
-        // Alt and the Windows key close a menu, so the key waits until the picture is there. The others leave it open:
-        // whoever types in the search of Start waits only until this has begun, and a capture for its end.
-        let closes = modifier_bit(key) & (M_ALT | M_WIN) != 0;
         std::thread::spawn(move || {
             let at = {
                 let mut early = EARLY.lock().unwrap_or_else(|e| e.into_inner());
@@ -1449,8 +1454,16 @@ pub(super) fn key_seen(key: u32, down: bool) {
                 }
             }
         });
-        // (Windows takes the hook away from a program that lets it wait too long.)
-        let _ = taken.recv_timeout(std::time::Duration::from_millis(200));
+        let _ = taken.recv_timeout(LONGEST);
+    } else if first {
+        // (An older one shows a menu of before.)
+        let _ = EARLY.try_lock().map(|mut early| *early = None);
+    } else if down && closes {
+        // Pressed after another one, whose picture can still be on its way.
+        let begun = std::time::Instant::now();
+        while matches!(EARLY.try_lock(), Err(std::sync::TryLockError::WouldBlock)) && begun.elapsed() < LONGEST {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     } else if !down {
         MODIFIER_DOWN.store(false, Ordering::SeqCst);
     }
