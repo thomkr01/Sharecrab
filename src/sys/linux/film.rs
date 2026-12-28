@@ -278,7 +278,8 @@ fn ready() -> MutexGuard<'static, Option<(Rect, Pointer, Films)>> {
 /// How often lost screens are looked for again (one was unplugged, or changed its size).
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 
-/// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
+/// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind). True: the window was
+/// closed before there was a picture of it.
 #[allow(clippy::too_many_arguments)]
 pub fn capture_loop(
     area: Rect,
@@ -292,7 +293,7 @@ pub fn capture_loop(
     free: Receiver<Vec<u8>>,
     clock: Arc<RecClock>,
     extras: Extras,
-) {
+) -> bool {
     let (w, h) = (area.w as usize, area.h as usize);
     let pointer = Pointer { drawn: cursor, told: extras.highlight };
     let (mut cam_was, mut ring_was, mut ring_drawn) = (0u64, None, None);
@@ -323,7 +324,7 @@ pub fn capture_loop(
     // The films that gave an error. They still know why.
     let mut broken = None;
     // What the person has to know about its end.
-    let mut says = None;
+    let (mut says, mut gone) = (None, false);
     while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
         // (Stopped meanwhile: what comes up then isn't to be in it.)
@@ -360,11 +361,13 @@ pub fn capture_loop(
             }
             None => {}
         }
-        if films.is_none() && (film::is_asked_for() || wanted.iter().any(|part| matches!(part.of, Of::Chosen))) {
+        let closed = |part: &Part| matches!(&part.of, Of::Window(w, _) if last_time < 0 && unseen(w));
+        if films.is_none() && (film::is_asked_for() || wanted.iter().any(|part| matches!(part.of, Of::Chosen) || closed(part))) {
             // The person or the desktop ended it, and the person isn't asked again.
             let window = wanted.iter().any(|part| !matches!(part.of, Of::Screen(_)));
             let what = if window { "The window was closed or is no longer shared" } else { "The screen is no longer shared" };
-            says = Some(format!("{what}, so the recording ended there. It is being saved."));
+            gone = window && last_time < 0;
+            says = (!gone).then(|| format!("{what}, so the recording ended there. It is being saved."));
             break;
         }
         if held(&clock, &stop, last_time >= 0) {
@@ -416,9 +419,10 @@ pub fn capture_loop(
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        // (It closed since `window_gone` looked: the encoder takes its time to start.)
-        if last_time < 0 && films.as_ref().and_then(|f| f.in_place_of.as_ref()).is_some_and(unseen) {
-            says = Some(crate::record::GONE.into());
+        // (It closed since `window_gone` looked: the encoder takes its time to start. A film of the window itself can
+        // still have its last picture.)
+        if last_time < 0 && films.as_ref().is_some_and(|f| f.hidden() || f.in_place_of.as_ref().is_some_and(unseen)) {
+            gone = true;
             break;
         }
         seen.clone_from(&buf);
@@ -460,6 +464,7 @@ pub fn capture_loop(
         says if by_person => replay::off_too(says),
         says => says.into_iter().for_each(crate::faults::say),
     }
+    gone
 }
 
 fn told<T>(got: Result<T, Error>) -> Option<T> {

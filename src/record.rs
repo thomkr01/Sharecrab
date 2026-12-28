@@ -488,6 +488,15 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                     faults::report(Code::RecordSound, why);
                 }
             }
+            Err(e) if e == GONE => {
+                // (The sounds have begun, and the exact copy only says that it has no picture either.)
+                let _ = exact_job.lock().ok().and_then(|mut job| job.take()).map(|job| job.join());
+                for file in [&rec.begun].into_iter().chain(&rec.sounds) {
+                    let _ = gone(file);
+                }
+                shared.send(Event::Failed(e));
+                return;
+            }
             Err(e) => {
                 // (No start can finish a video without a picture.)
                 let note = note.filter(|_| rec.gif || !unfinished::is_nothing(&rec.begun));
@@ -669,6 +678,31 @@ fn a_video_that_could_not_be_finished_keeps_its_note() {
     assert_eq!(left(), 1);
     unfinished::forget_in(&notes, &target);
     assert_eq!(left(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Its window closed before there was a picture: that is said once, and nothing of it stays.
+#[test]
+fn a_window_that_closed_at_the_start_is_told_once() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-closed-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (target, notes) = (dir.join("clip.mp4"), dir.join("notes"));
+    let picture = crate::mp4file::Holds::Video { coded: b"avc1", config: Vec::new(), size: (64, 64) };
+    drop(crate::mp4file::Mp4::live(std::fs::File::create(&target).unwrap(), vec![picture], crate::mp4file::PART).unwrap());
+    let (tx, told) = std::sync::mpsc::channel();
+    let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+    let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), ..Default::default() }).ok();
+    let sound = dir.join("clip (microphone).wav");
+    std::fs::write(&sound, b"no sound yet").unwrap();
+    let mut rec = broken(&target, vec![sound.clone()], note);
+    rec.native.capture = Some(std::thread::spawn(|| true));
+    let copy = rec.native.exact_job();
+    *copy.lock().unwrap() = Some(std::thread::spawn(|| Err("nothing was recorded".into())));
+    stop(shared, rec).join().unwrap();
+    let told: Vec<_> = told.try_iter().filter_map(|e| if let Event::Failed(says) = e { Some(says) } else { None }).collect();
+    assert_eq!(told, [GONE]);
+    assert!(copy.lock().unwrap().is_none());
+    assert_eq!((std::fs::read_dir(&notes).unwrap().count(), target.exists(), sound.exists()), (0, false, false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

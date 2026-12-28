@@ -187,7 +187,8 @@ pub struct NativeRec {
     /// Throw the recording away: no time is spent on finishing it.
     discard: Arc<AtomicBool>,
     pub clock: Arc<RecClock>,
-    capture: Option<JoinHandle<()>>,
+    /// True: the window was closed before there was a picture of it.
+    pub capture: Option<JoinHandle<bool>>,
     pub encoder: Option<JoinHandle<Result<Written, String>>>,
     dropped: Arc<AtomicU64>,
     #[cfg(windows)]
@@ -268,12 +269,13 @@ impl NativeRec {
     /// Stop and wait for the file to be finished.
     pub fn finish(mut self) -> Result<Done, String> {
         self.film_no_more();
-        let broke = self.capture.take().is_some_and(|c| c.join().is_err());
+        let filmed = self.capture.take().map(|c| c.join());
+        let why = |e| if matches!(filmed, Some(Ok(true))) { crate::record::GONE.into() } else { e };
         let (frames, mut cut, silent) = match self.encoder.take() {
-            Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
+            Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into())).map_err(why)?,
             None => (0, None, None),
         };
-        if broke {
+        if matches!(filmed, Some(Err(_))) {
             cut.get_or_insert_with(|| "the screen's pictures stopped unexpectedly".into());
         }
         Ok(Done {
@@ -1743,7 +1745,7 @@ fn capture_loop(
     free: Receiver<Vec<u8>>,
     clock: Arc<RecClock>,
     extras: Extras,
-) {
+) -> bool {
     let (w, h) = (area.w as usize, area.h as usize);
     let len = w * h * 4;
     let mut cam_seq = 0u64;
@@ -1757,7 +1759,7 @@ fn capture_loop(
     // (GDI) otherwise, and as a fallback.
     let mut dupe = Duplicator::open(area, extras.window, false).map(ready);
     if dupe.is_none() && extras.window.is_some_and(|w| !w.shown()) {
-        return;
+        return true;
     }
     extras.tell_covered(dupe.as_ref());
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
@@ -1904,6 +1906,7 @@ fn capture_loop(
     // the encoder to finish.
     let end = clock.end().max(last_time + 1);
     let _ = frames.send(Frame { px: Vec::new(), time: end });
+    last_time < 0 && extras.window.is_some_and(|w| !w.shown())
 }
 
 #[allow(clippy::too_many_arguments)]
