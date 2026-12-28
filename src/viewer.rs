@@ -163,6 +163,8 @@ pub struct Viewer {
     focus: gpui::FocusHandle,
     /// What the editor saved in last.
     format: Format,
+    /// The sound was switched off, for the next video too.
+    muted: bool,
 }
 
 impl Viewer {
@@ -175,7 +177,7 @@ impl Viewer {
         // (Until the window is laid out.)
         let (all, k) = (window.viewport_size(), window.scale_factor());
         let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, message: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
+        let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, alarm: None, media: Media::Note(String::new()), look: Zoomed::filling(), pressed: Default::default(), pictures: Default::default(), asking: false, says: None, message: None, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL, muted: false };
         viewer.load(window, cx);
         viewer
     }
@@ -216,7 +218,8 @@ impl Viewer {
         let media = if !there {
             Media::Note("This file was moved or deleted".into())
         } else if plays(&path) {
-            let video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
+            let mut video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
+            video.muted = self.muted;
             if !is_gif(&path) {
                 let length = video.length.clone();
                 faults::spawn(Code::Action, move || crate::vidtools::length(&path).map(|t| length.set(t)));
@@ -466,7 +469,10 @@ impl Viewer {
         match (act, &mut self.media) {
             _ if self.edit.is_some() => self.edit_action(act),
             (Act::PlayPause, Media::Video(video)) => video.play_pause(),
-            (Act::Mute, Media::Video(video)) => video.mute(),
+            (Act::Mute, Media::Video(video)) => {
+                video.mute();
+                self.muted = video.muted;
+            }
             (Act::Back, Media::Video(video)) => video.skip(-10.),
             (Act::Forward, Media::Video(video)) => video.skip(10.),
             (Act::PlayPause | Act::Mute | Act::Back | Act::Forward, _) => {}

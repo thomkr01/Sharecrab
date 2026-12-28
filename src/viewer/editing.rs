@@ -265,7 +265,10 @@ impl Viewer {
         }
         match act {
             Act::PlayPause => self.edit_play(),
-            Act::Mute => video.mute(),
+            Act::Mute => {
+                video.mute();
+                self.muted = video.muted;
+            }
             Act::Split => edit.split(),
             Act::Delete => {
                 let gone = edit.selected.is_some_and(|s| s.1.is_none());
