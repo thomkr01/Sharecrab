@@ -350,7 +350,11 @@ pub fn capture_loop(
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let Some(films_now) = films.as_mut().filter(|_| any) else { continue };
+        // (A picture that stays for many hours breaks the file off: without a film the last one goes out once more.)
+        let once_more = !any && !seen.is_empty() && last_taken.is_some_and(|at| at.elapsed() >= Duration::from_secs(3600));
+        if !once_more && !(any && films.is_some()) {
+            continue;
+        }
         // A buffer to fill: one the encoder handed back, or a new one while there are few.
         let mut buf = match spare.take().ok_or(()).or_else(|()| free.try_recv()) {
             Ok(b) => b,
@@ -363,7 +367,9 @@ pub fn capture_loop(
                 continue;
             }
         };
-        if let Err(e) = films_now.read(&mut buf, w) {
+        if once_more {
+            buf.clone_from(&seen);
+        } else if let Some((films_now, Err(e))) = films.as_mut().map(|films| { let read = films.read(&mut buf, w); (films, read) }) {
             lost(&e);
             follow(films_now);
             (broken, any, tried) = (films.take(), false, Instant::now());

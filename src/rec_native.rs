@@ -1801,7 +1801,10 @@ fn capture_loop(
             }
         }
         driver_gave |= filled;
-        let stands = only_driver && driver_gave && (gone.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) || crate::os::pc::asks_for_administrator());
+        // (A picture that stays for hours breaks the file off. The older way is refused while the PC is locked, and gives
+        // the last one once more.)
+        let lately = last_taken.is_none_or(|at| at.elapsed() < Duration::from_secs(3600));
+        let stands = only_driver && driver_gave && lately && (gone.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) || crate::os::pc::asks_for_administrator());
         if !filled && (game || !window) && !stands {
             // Nothing from the driver (yet): the older way rather than nothing. (Once the driver gave a picture of a
             // game or an HDR screen, that one stands for a moment, and as long as Windows asks for an administrator.)
