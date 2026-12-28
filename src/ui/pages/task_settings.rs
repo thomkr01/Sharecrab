@@ -5,6 +5,12 @@ use super::*;
 /// The analysis service's key while it's typed.
 pub(super) static AI_KEY: crate::locks::Mutex<String> = crate::locks::Mutex::new(String::new());
 
+/// The action that `was` in this row, wherever it stands by now. (Two new ones are equal.)
+fn same_action<'a>(all: &'a mut [settings::ExternalAction], row: usize, was: &settings::ExternalAction) -> Option<&'a mut settings::ExternalAction> {
+    let at = if all.get(row) == Some(was) { Some(row) } else { all.iter().position(|a| a == was) };
+    all.get_mut(at?)
+}
+
 /// How captures are taken.
 pub(super) fn capture_part(s: &Settings, here: &crate::hardware::Here, cx: &mut Context<App>) -> Div {
     let delay = num("delay", s.capture_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.capture_delay_secs = v as f32)).step(0.1).suffix(" s").boxed();
@@ -106,7 +112,7 @@ pub(super) fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
             let was = was.clone();
             ask(cx, question, move |app, f, cx| {
                 app.edit(cx, |s| {
-                    if let Some(a) = s.actions.iter_mut().find(|a| **a == was) {
+                    if let Some(a) = same_action(&mut s.actions, i, &was) {
                         a.program = f.display().to_string();
                     }
                 });
@@ -302,4 +308,16 @@ impl App {
             _ => recording_part(s, &self.here, &self.shared.wake, cx),
         }
     }
+}
+
+#[test]
+fn the_right_one_of_two_equal_actions_changes() {
+    let same = settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false };
+    let mut all = [same.clone(), same.clone()];
+    same_action(&mut all, 1, &same).unwrap().name = "second".into();
+    assert_eq!(all.each_ref().map(|a| a.name.as_str()), ["", "second"]);
+    // (One before it went meanwhile.)
+    all.swap(0, 1);
+    let second = all[0].clone();
+    assert_eq!(same_action(&mut all, 1, &second), Some(&mut second.clone()));
 }
