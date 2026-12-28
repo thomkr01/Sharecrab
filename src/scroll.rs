@@ -12,6 +12,8 @@ mod floating;
 use image::RgbaImage;
 
 const PARTS: usize = 16;
+/// So many rows at the lower edge of a picture are taken from the next one, if that has them.
+const EDGE: usize = 48;
 
 /// A row: a number for each part across (equal parts, equal numbers) and which parts have detail.
 #[derive(Clone, PartialEq)]
@@ -685,6 +687,8 @@ impl Stitch {
         } else if self.position > self.below as i32 {
             let extra = self.position as u32 - self.below;
             self.below += extra;
+            // (What lay on the page at the edge, like a browser's note of where a link goes, isn't there any more.)
+            let bottom = bottom.max(EDGE.min((next.height() as usize).saturating_sub(top + extra as usize)));
             self.body.truncate(self.body.len() - bottom * stride);
             self.body
                 .extend(&raw[raw.len() - (bottom + extra as usize) * stride..]);
@@ -865,6 +869,25 @@ mod tests {
         }
         // Back where it was, it goes on.
         assert_eq!((s.add(shot(740, 11)), s.height()), (Some(60), 940));
+    }
+
+    fn crop(page: &RgbaImage, at: u32, high: u32) -> RgbaImage {
+        image::imageops::crop_imm(page, 0, at, page.width(), high).to_image()
+    }
+
+    /// A browser's note of where a link goes comes and goes at the lower edge.
+    #[test]
+    fn a_note_at_the_edge_is_not_the_page() {
+        let page = text_page(4000);
+        let mut s = Stitch::new(crop(&page, 0, 700));
+        for n in 1..=20 {
+            let mut now = crop(&page, n * 90, 700);
+            if n % 3 == 0 {
+                (0..320).for_each(|x| (678..700).for_each(|y| now.put_pixel(x, y, image::Rgba([210, 225, (x % 7 * 30) as u8, 255]))));
+            }
+            assert_eq!(s.add(now), Some(90));
+        }
+        assert_eq!(s.finish(), crop(&page, 0, 2500));
     }
 
     /// A jump is lost too while the picture stays in the view, as one at a fixed place does.
@@ -1085,7 +1108,7 @@ mod tests {
         }
     }
 
-    /// A picture that was joined at a wrong place changes nothing but its own new rows, also on a page with little on it.
+    /// A picture that was joined at a wrong place changes nothing but its own new rows and those at the edge, also on a page with little on it.
     #[test]
     fn a_wrong_place_spoils_nothing() {
         let page = RgbaImage::from_fn(1000, 4000, |x, y| {
@@ -1104,7 +1127,8 @@ mod tests {
                 let next = shot(780);
                 s.place(next, s.hashes.clone(), (0, 0), 60 + wrong);
                 // (At the right place, the button before it goes.)
-                assert_eq!(s.body.range(..high * 4000).eq(&was), wrong != 0, "{across:?} {wrong}");
+                let kept = (high - EDGE) * 4000;
+                assert_eq!(s.body.range(..kept).eq(was.range(..kept)), wrong != 0, "{across:?} {wrong}");
             }
         }
     }
