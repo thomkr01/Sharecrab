@@ -2640,6 +2640,8 @@ struct FieldState {
     bounds: Bounds<Pixels>,
     line_h: Pixels,
     selecting: bool,
+    /// Where the letter typed last ends.
+    typed_to: Option<usize>,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
     multi: bool,
@@ -2793,6 +2795,7 @@ impl RenderOnce for Field {
                 bounds: Bounds::default(),
                 line_h: px(18.0),
                 selecting: false,
+                typed_to: None,
                 undo: Vec::new(),
                 redo: Vec::new(),
                 multi: false,
@@ -2813,6 +2816,7 @@ impl RenderOnce for Field {
                     s.reversed = false;
                     s.marked = None;
                     s.undo.clear();
+                    s.typed_to = None;
                     s.redo.clear();
                 }
                 s.given = value;
@@ -2980,7 +2984,7 @@ impl FieldState {
         let new: String = if self.multi { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace("\r\n", " ").replace(['\r', '\n'], " ") };
         // A word typed on is one step to undo; anything else is its own.
         let typed = new.chars().count() == 1 && new != " " && new != "\n";
-        let goes_on = typed && range.is_empty() && self.redo.is_empty() && self.undo.last().is_some_and(|(t, _)| t.len() < self.text.len()) && self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let goes_on = typed && range.is_empty() && self.redo.is_empty() && self.typed_to == Some(range.start) && self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
         if !goes_on {
             self.undo.push((self.text.clone(), self.caret()));
             if self.undo.len() > 100 {
@@ -2990,6 +2994,7 @@ impl FieldState {
         self.redo.clear();
         self.text.replace_range(range.clone(), &new);
         let end = range.start + new.len();
+        self.typed_to = typed.then_some(end);
         self.sel = end..end;
         self.reversed = false;
         self.said(window, cx);
@@ -3017,6 +3022,7 @@ impl FieldState {
         let Some((t, c)) = got else { return };
         if forward { self.undo.push(now) } else { self.redo.push(now) }
         self.text = t;
+        self.typed_to = None;
         self.marked = None;
         let c = c.min(self.text.len());
         self.sel = c..c;
