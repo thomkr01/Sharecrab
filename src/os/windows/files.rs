@@ -437,6 +437,8 @@ pub fn on_drive(file: &Path) -> std::io::Result<()> {
         return wait();
     }
     let mut can = as_it_was.clone();
+    // (Only on Unix would that let everybody write to it.)
+    #[allow(clippy::permissions_set_readonly_false)]
     can.set_readonly(false);
     std::fs::set_permissions(file, can)?;
     let done = wait();
