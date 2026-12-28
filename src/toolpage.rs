@@ -318,8 +318,8 @@ impl ToolPage {
                     faults::report(Code::Tool, &e);
                 }
                 out.error = Some(e);
-            }
-            if out.files.len() == sizes.len() {
+            // (One for each file, and none is missing.)
+            } else if out.files.len() == sizes.len() {
                 out.before = sizes;
             }
             out.sizes = out.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
@@ -551,5 +551,32 @@ mod tests {
         };
         assert_eq!(says(&still), "");
         assert!(says(&moving).contains("first picture"));
+        // Also when a later file can't be read.
+        let broken = still.with_extension("three.gif");
+        std::fs::write(&broken, "none").unwrap();
+        let mut made = image::codecs::gif::GifEncoder::new(std::fs::File::create(&moving).unwrap());
+        made.encode_frames((0..2).map(|n| image::Frame::new(RgbaImage::from_pixel(40, 20, image::Rgba([n * 200, 10, 10, 255]))))).unwrap();
+        drop(made);
+        let (mut out, with) = (Outcome::default(), Choices { w: 20, ..Default::default() });
+        work::Job { tool: Tool::Resize, files: vec![moving.clone(), broken.clone()], with, look: Default::default() }.run(&mut out).unwrap_err();
+        out.files.iter().chain([&moving, &broken]).for_each(|f| std::fs::remove_file(f).unwrap());
+        assert!(out.text.contains("first picture"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_saved_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab-shut-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..3).map(|n| dir.join(format!("{n}.png"))).collect();
+        files.iter().for_each(|f| RgbaImage::new(4, 4).save(f).unwrap());
+        let may = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        may(0o555);
+        let shut = std::fs::write(dir.join("x"), "").is_err();
+        let end = work::Job { tool: Tool::Resize, files, with: Choices::default(), look: Default::default() }.run(&mut Outcome::default());
+        may(0o755);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!shut || end.is_err_and(|e| e.contains("1.png")));
     }
 }

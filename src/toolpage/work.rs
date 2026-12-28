@@ -42,15 +42,17 @@ impl Job {
         if facts.takes != Takes::Nothing {
             self.first()?;
         }
-        match facts.does {
-            Does::Run(_, work) => work(self, out)?,
-            Does::Here(_) | Does::Answers(_) => {}
-        }
-        if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && out.error.is_none() && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
+        let done = match facts.does {
+            Does::Run(_, work) => work(self, out),
+            Does::Here(_) | Does::Answers(_) => Ok(()),
+        };
+        // (Also when some of the files failed.)
+        let made = !out.files.is_empty() || !out.text.is_empty();
+        if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && made && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
             out.text += if out.text.is_empty() { "" } else { "\n" };
             out.text += FIRST_ONLY;
         }
-        Ok(())
+        done
     }
 
     fn first(&self) -> Result<&Path, String> {
@@ -156,7 +158,7 @@ impl<'a> Made<'a> {
     fn save(self, out: &mut Outcome, what: &str) -> Result<(), String> {
         let bytes = self.bytes.map_err(|e| format!("{}: {e}", self.beside.display()))?;
         let to = it::beside(self.beside, what, &self.ext);
-        crate::savefile::write_whole(&to, &bytes).map_err(|e| e.to_string())?;
+        crate::savefile::write_whole(&to, &bytes).map_err(|e| format!("{}: {e}", self.beside.display()))?;
         out.files.push(to);
         Ok(())
     }
