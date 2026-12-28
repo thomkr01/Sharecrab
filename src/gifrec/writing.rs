@@ -353,8 +353,7 @@ impl Film {
         }
         // Writing unchanged pixels again (when that gives exactly the same picture) sometimes
         // compresses better than leaving them out: both are tried, the smaller one is kept.
-        // (Not in smaller files: there a pixel may be written as one that is nearly the same, and would flicker.)
-        (idx_clear, (!whole && !self.style.near && all_same.into_inner()).then_some(idx))
+        (idx_clear, (!whole && all_same.into_inner()).then_some(idx))
     }
 
     /// The picture before has its place now. `goes`: the next one has see-through pixels where this one is seen, so all
@@ -395,15 +394,16 @@ impl Film {
     fn write_batch(&mut self) -> Result<(), String> {
         let frames = std::mem::take(&mut self.batch);
         let (near, main) = (self.style.near, &self.main);
-        let pack = |mut frame: gif::Frame<'static>, pixels: Vec<u8>| {
-            frame.buffer = pixels.into();
+        // (None: it would take as many bytes as this other one, or more.)
+        let pack = |frame: &gif::Frame<'static>, pixels: &[u8], left_out: &[u8], other: Option<&[u8]>| {
+            let most = other.map_or(usize::MAX, <[u8]>::len);
             if near {
-                let colours = frame.palette.as_deref().unwrap_or(main);
-                frame.buffer = near::packed(&frame.buffer, colours, frame.transparent).into();
+                near::packed(pixels, left_out, frame.palette.as_deref().unwrap_or(main), frame.transparent, most)
             } else {
+                let mut frame = gif::Frame { buffer: pixels.to_vec().into(), palette: None, ..*frame };
                 frame.make_lzw_pre_encoded();
+                Some(frame.buffer.into_owned()).filter(|packed| packed.len() < most)
             }
-            frame
         };
         let ready: Result<Vec<gif::Frame>, _> = std::thread::scope(|s| {
             let jobs: Vec<_> = frames
@@ -413,12 +413,10 @@ impl Film {
                     s.spawn(move || {
                         crate::os::pc::step_back();
                         let left_out = std::mem::take(&mut frame.buffer).into_owned();
-                        let all = all.map(|all| pack(frame.clone(), all));
-                        let left_out = pack(frame, left_out);
-                        match all {
-                            Some(all) if all.buffer.len() < left_out.buffer.len() => all,
-                            _ => left_out,
-                        }
+                        let first = pack(&frame, &left_out, &left_out, None).unwrap_or_default();
+                        let shorter = all.and_then(|all| pack(&frame, &all, &left_out, Some(&first)));
+                        frame.buffer = shorter.unwrap_or(first).into();
+                        frame
                     })
                 })
                 .collect();

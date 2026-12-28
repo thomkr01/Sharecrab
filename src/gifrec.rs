@@ -903,7 +903,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    /// In a smaller GIF too, a pixel that didn't change is shown as before.
+    /// In a smaller GIF too, a pixel that doesn't change stays as it is.
     #[test]
     fn a_smaller_gif_does_not_flicker() {
         // (Dots that come and go on rows of nearly the same colours: all of it again is less than only the dots. Above
@@ -921,9 +921,14 @@ pub(crate) mod tests {
         g.finish(&out, 12_000_000, Style { near: true, ..MIXED }).unwrap();
         let shown = play(&std::fs::read(&out).unwrap());
         std::fs::remove_file(&out).unwrap();
+        // (Once it can go from a colour that is nearly its own to just that one.)
+        let mut steps = vec![0; 160 * 120];
         for (was, now) in pictures.windows(2).zip(shown.windows(2)) {
-            let pixels = was[0].chunks(4).zip(was[1].chunks(4)).zip(now[0].0.chunks(4).zip(now[1].0.chunks(4)));
-            assert!(pixels.filter(|(was, _)| was.0 == was.1).all(|(_, now)| now.0 == now.1));
+            for (i, steps) in steps.iter_mut().enumerate() {
+                let same = |a: &[u8], b: &[u8]| a[i * 4..][..4] == b[i * 4..][..4];
+                *steps = if same(&was[0], &was[1]) { *steps + u32::from(!same(&now[0].0, &now[1].0)) } else { 0 };
+                assert!(*steps < 2);
+            }
         }
     }
 

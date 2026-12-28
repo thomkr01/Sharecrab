@@ -52,17 +52,49 @@ struct Best {
     off: i32,
 }
 
+/// The pixels that are still to be written.
+#[derive(Clone, Copy)]
+struct Pixels<'a> {
+    pixels: &'a [u8],
+    left_out: &'a [u8],
+    clear: Option<u8>,
+}
+
+/// One of them. `stays`: with just its own colour.
+struct Pixel {
+    pixel: u8,
+    stays: bool,
+}
+
+impl<'a> Pixels<'a> {
+    fn first(&self, after: usize) -> Option<Pixel> {
+        let pixel = *self.pixels.get(after)?;
+        Some(Pixel { pixel, stays: self.clear == Some(self.left_out[after]) })
+    }
+
+    fn after(self, by: usize) -> Pixels<'a> {
+        Pixels { pixels: &self.pixels[by..], left_out: &self.left_out[by..], ..self }
+    }
+}
+
+impl Pixel {
+    /// How far it is from this one, or `FAR`.
+    fn to(&self, other: u8, distances: &Distances) -> i32 {
+        if self.stays && self.pixel != other { FAR } else { distances.between(self.pixel, other) }
+    }
+}
+
 impl Known {
     /// Looks for the longest run that these pixels are near to, and of those for the nearest. The first `long` of them
     /// are those of `run` already.
-    fn find(&self, pixels: &[u8], distances: &Distances, now: Best, best: &mut Best) {
+    fn find(&self, pixels: Pixels, distances: &Distances, now: Best, best: &mut Best) {
         if now.long > best.long || now.long == best.long && now.off < best.off {
             *best = now;
         }
-        let Some(pixel) = pixels.get(now.long) else { return };
+        let Some(pixel) = pixels.first(now.long) else { return };
         let mut run = self.longer[usize::from(now.run)];
         while run != 0 {
-            let far = distances.between(*pixel, self.pixel[usize::from(run)]);
+            let far = pixel.to(self.pixel[usize::from(run)], distances);
             if far != FAR {
                 self.find(pixels, distances, Best { run, long: now.long + 1, off: now.off.saturating_add(far), ..now }, best);
             }
@@ -72,8 +104,9 @@ impl Known {
 }
 
 /// The pixels as they stand in the file (LZW), after the size of their smallest code. `table`: the colours, R,G,B.
-/// `clear`: the pixel that leaves what is there.
-pub fn packed(pixels: &[u8], table: &[u8], clear: Option<u8>) -> Vec<u8> {
+/// `clear`: the pixel that leaves what is there. Where `left_out` has that one and `pixels` doesn't, the pixel didn't
+/// change: it's written with just its own colour, else it would flicker. None: it would take `most` bytes or more.
+pub fn packed(pixels: &[u8], left_out: &[u8], table: &[u8], clear: Option<u8>, most: usize) -> Option<Vec<u8>> {
     let colours = table.as_chunks::<3>().0;
     let least = (usize::BITS - colours.len().saturating_sub(1).leading_zeros()).clamp(2, 8);
     let distances = Distances::of(colours, clear);
@@ -81,6 +114,7 @@ pub fn packed(pixels: &[u8], table: &[u8], clear: Option<u8>) -> Vec<u8> {
     let (starts_anew, ends) = (1u16 << least, (1u16 << least) + 1);
     let mut to = vec![least as u8];
     let (mut some, mut many) = (0u32, 0);
+    // (It tells if there is room for more.)
     let mut put = |code: u16, bits: u32| {
         some |= u32::from(code) << many;
         many += bits;
@@ -89,25 +123,28 @@ pub fn packed(pixels: &[u8], table: &[u8], clear: Option<u8>) -> Vec<u8> {
             some >>= 8;
             many -= 8;
         }
+        to.len() < most
     };
     let (mut next, mut bits) = (usize::from(ends) + 1, least + 1);
     put(starts_anew, bits);
     let mut newest = None;
-    let mut rest = pixels;
-    while let Some(first) = rest.first() {
-        let mut best = Best { run: u16::from(*first), first: *first, long: 1, off: 0 };
+    let mut rest = Pixels { pixels, left_out, clear };
+    while let Some(first) = rest.first(0) {
+        let mut best = Best { run: u16::from(first.pixel), first: first.pixel, long: 1, off: 0 };
         for one in (0..=255).take(colours.len()) {
-            let off = distances.between(*first, one);
+            let off = first.to(one, &distances);
             if off != FAR {
                 known.find(rest, &distances, Best { run: one.into(), first: one, long: 1, off }, &mut best);
             }
         }
-        put(best.run, bits);
-        rest = &rest[best.long..];
+        if !put(best.run, bits) {
+            return None;
+        }
+        rest = rest.after(best.long);
         if let Some(newest) = newest.take() {
             known.pixel[newest] = best.first;
         }
-        if rest.is_empty() {
+        if rest.pixels.is_empty() {
             // (The reader's runs have grown by one until the end is read.)
             bits += u32::from(next == 1 << bits && next < RUNS);
             break;
@@ -129,8 +166,7 @@ pub fn packed(pixels: &[u8], table: &[u8], clear: Option<u8>) -> Vec<u8> {
         next += 1;
     }
     put(ends, bits);
-    put(0, 7);
-    to
+    put(0, 7).then_some(to)
 }
 
 #[cfg(test)]
@@ -151,7 +187,8 @@ mod tests {
                         if n / 300 % 3 == 0 { clear } else { ((n / alike + (seed >> 29) as usize) % colours) as u8 }
                     })
                     .collect();
-                let packed = packed(&pixels, &table, Some(clear));
+                let packed = packed(&pixels, &pixels, &table, Some(clear), usize::MAX).unwrap();
+                assert!([packed.len() / 3, packed.len()].iter().all(|most| super::packed(&pixels, &pixels, &table, Some(clear), *most).is_none()));
                 let mut file = Vec::new();
                 let mut gif = gif::Encoder::new(&mut file, 100, 900, &table).unwrap();
                 gif.write_lzw_pre_encoded_frame(&gif::Frame { width: 100, height: 900, buffer: packed.into(), ..Default::default() }).unwrap();
