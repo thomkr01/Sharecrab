@@ -457,11 +457,12 @@ impl App {
             match (then, &item, &ed) {
                 (After::Upload, Some(item), _) => tasks::start_upload(self.shared.clone(), item.clone()),
                 // (It was only looked at so far: to be uploaded it's a picture of the history.)
-                (After::Upload, None, Some(ed)) => {
-                    let img = ed.update(cx, |ed, _| ed.finish());
-                    self.save_edit(ed, img, then, cx);
+                (After::Upload, None, _) => {
+                    let id = history::new_id();
+                    self.saving_edits.push(Saving { id, copies: false, after: vec![then] });
+                    let edit = tasks::Edit { id, img: e.img.clone(), before: None, source: None, untouched: false, copy: false, taken: as_it_is("Edited") };
+                    tasks::save_edit(&self.shared, edit);
                 }
-                (After::Upload, None, None) => {}
                 // (Saved for its upload, and to be copied too since.)
                 (_, Some(item), Some(ed)) if !copies && ed.read(cx).saved() == Some(item.id) => self.save_edit(ed, (*e.img).clone(), then, cx),
                 (After::Leave(leave), _, Some(ed)) if !ed.read(cx).at_stake() => self.leave_to(leave, cx),
