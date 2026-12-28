@@ -10,7 +10,7 @@ use crate::rec_native::{Extras, Frame, QUEUE};
 use crate::webcam::{Ring, RingLook};
 use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use sharecrab_linux::film::{self, Pointer};
-use sharecrab_linux::{screens, Can, Error, Place, Screen, Seen};
+use sharecrab_linux::{around, screens, Can, Error, Place, Screen, Seen};
 use sharecrab_picker::desk;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
@@ -103,6 +103,11 @@ impl Larger {
 }
 
 impl Films {
+    /// A window that the person can't see now brings no pictures: the one that is here can be from a pause.
+    fn hidden(&self) -> bool {
+        self.parts.iter().any(|(part, _)| matches!(&part.of, Of::Window(w, _) if around::windows().is_ok_and(|now| now.iter().all(|n| n.id != w.id))))
+    }
+
     fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
         if let [part @ Part { of: Of::Window(window, place), .. }] = &parts[..] {
             let film = film::of_window(window, *place, pointer)?.ok_or_else(|| Error::msg("this desktop films no window by itself"))?.film;
@@ -299,6 +304,8 @@ pub fn capture_loop(
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut late = Late::new(fps);
     let mut last_time: i64 = -1;
+    // The newest picture can be from a pause.
+    let mut in_pause = false;
     let begun = Instant::now();
     // The films that gave an error. They still know why.
     let mut broken = None;
@@ -344,7 +351,7 @@ pub fn capture_loop(
             break;
         }
         if held(&clock, &stop, last_time >= 0) {
-            last_taken = None;
+            (last_taken, in_pause) = (None, true);
             waiting = waiting.map(|_| Instant::now());
             continue;
         }
@@ -373,8 +380,11 @@ pub fn capture_loop(
                 continue;
             }
         };
+        in_pause = in_pause && films.as_ref().is_some_and(Films::hidden);
         if once_more {
             buf.clone_from(&seen);
+        } else if in_pause {
+            buf.fill(0);
         } else if let Some((films_now, Err(e))) = films.as_mut().map(|films| { let read = films.read(&mut buf, w); (films, read) }) {
             lost(&e);
             follow(films_now);
