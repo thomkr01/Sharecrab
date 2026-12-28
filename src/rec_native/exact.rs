@@ -14,6 +14,10 @@ pub(super) type ExactSlot = Arc<crate::locks::Mutex<Option<ExactJob>>>;
 
 /// The most an exact copy may need while recording (compressed, on disk).
 const EXACT_MOST: u64 = 12 << 30;
+/// It leaves so much free on the drive with the temporary files. (Looked at each time so much was stored.) Else the
+/// recording itself would have to end for it.
+const LEAVES: u64 = 1 << 30;
+const LOOKS_AFTER: u64 = 64 << 20;
 
 /// Pictures on their way into an exact copy.
 pub(super) struct Exact {
@@ -36,7 +40,7 @@ impl Exact {
             .spawn(move || {
                 crate::faults::part_of(crate::faults::Code::RecordCopy);
                 crate::gifrec::exact_fits(w as usize, h as usize)?;
-                let mut end = 0;
+                let (mut end, mut looked) = (0, 0);
                 for f in rx {
                     end = f.time;
                     if f.px.is_empty() {
@@ -44,6 +48,12 @@ impl Exact {
                     }
                     if rec.stored() > EXACT_MOST {
                         return Err("too much changed to keep every pixel (over 12 GB)".to_string());
+                    }
+                    if rec.stored() >= looked {
+                        looked = rec.stored() + LOOKS_AFTER;
+                        if crate::savefile::room(&crate::os::files::working_folder()).is_some_and(|free| free < LEAVES) {
+                            return Err("there was no room for it on the drive with the temporary files".to_string());
+                        }
                     }
                     rec.push(&f.px, f.time)?;
                     let _ = free_tx.send(f.px);
