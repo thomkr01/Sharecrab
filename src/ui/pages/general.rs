@@ -63,7 +63,7 @@ impl App {
                     })
                     .detach();
                 });
-                let shown = Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys));
+                let shown = Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys) && crate::sys::offers(**a));
                 let ticks = shown.map(|&a| {
                     let set = App::put(cx, move |s, on| {
                         s.toolbar_actions.retain(|x| *x != a);
