@@ -242,6 +242,11 @@ fn a_setup_waits_for_an_answer() {
         app.shared.send(Event::Exit { ask: false });
         app.handle_events(cx);
         assert!(app.waiting.as_ref().unwrap().shown);
+        // Closed by the person: the setup's next request asks again, or the capture is saved by then.
+        app.close_waiting(cx);
+        app.shared.send(Event::Exit { ask: false });
+        app.handle_events(cx);
+        assert!(app.waiting.as_ref().is_none_or(|w| w.open));
         let _ = std::fs::remove_file(&folder);
     });
 }
