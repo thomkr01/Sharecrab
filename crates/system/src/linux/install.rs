@@ -3,15 +3,16 @@
 
 use std::{
     fs, io,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ashpd::zbus::{self, Variant, wire::OwnedObjectPath};
+use lzma_rust2::XzReader;
 use sha2::{Digest, Sha256};
 use sharecrab_swap::Swap;
 
@@ -243,13 +244,54 @@ pub fn unpack(package: &Path, sha256: &str) -> Result<PathBuf> {
     remove_folder(&unpacked)?;
     fs::create_dir_all(&unpacked)?;
     fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o700))?;
-    // `unpack` leaves out every name that leads out of the folder.
-    tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice())).unpack(&unpacked)?;
+    if let Err(error) = unpack_into(&bytes, &unpacked, LARGEST) {
+        remove_folder(&unpacked)?;
+        return Err(error);
+    }
     fs::read_dir(&unpacked)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.join(PROGRAM).is_file())
         .context("the download is not a package of Sharecrab")
+}
+
+/// How a package begins that is packed with gzip, and one with xz.
+pub const STARTS: [&[u8]; 2] = [&[0x1f, 0x8b], &[0xfd, b'7', b'z', b'X', b'Z', 0]];
+
+/// The most that a package can hold, in bytes.
+const LARGEST: u64 = 500 << 20;
+
+/// The most memory that a package may ask for, in KiB: what `xz -9` makes needs a bit more than 64 MiB.
+const MEMORY: u32 = 72 << 10;
+
+/// The most entries that a package can have. (It has six.)
+const MOST: usize = 100;
+
+/// Puts the files of a package into `folder`, at most `largest` bytes.
+fn unpack_into(package: &[u8], folder: &Path, largest: u64) -> Result<()> {
+    let files: Box<dyn Read + '_> = if package.starts_with(STARTS[1]) {
+        Box::new(XzReader::new_mem_limit(package, false, MEMORY))
+    } else {
+        Box::new(flate2::read::GzDecoder::new(package))
+    };
+    let mut files = tar::Archive::new(files.take(largest));
+    // Only plain files and folders. A long name would be read into memory whatever its length, and a file with
+    // holes can say that it is larger than all drives.
+    let done = files.entries()?.raw(true).enumerate().try_for_each(|(n, file)| {
+        let mut file = file?;
+        let kind = file.header().entry_type();
+        ensure!(n < MOST && (kind.is_file() || kind.is_dir()), "the package holds more than plain files");
+        // (It makes the folders of a file itself, and leaves out every name that leads out of `folder`. The entry of a
+        // folder could take away the right to write in it.)
+        if kind.is_file() {
+            file.unpack_in(folder)?;
+        }
+        Ok(())
+    });
+    if files.into_inner().limit() == 0 {
+        bail!("the package is too large");
+    }
+    done
 }
 
 /// Where [`unpack`] puts a package.
@@ -317,7 +359,141 @@ pub fn ignore_missing(done: io::Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{packed_beside, remove_folder_but};
+    use std::{fs, io, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    use lzma_rust2::{XzOptions, XzWriter};
+
+    use super::{LARGEST, MOST, packed_beside, remove_folder_but, unpack_into};
+
+    /// A package with a program of 200,000 bytes, packed with gzip, and with xz.
+    fn packages() -> [Vec<u8>; 2] {
+        let mut files = tar::Builder::new(Vec::new());
+        // (Its folder forbids everything.)
+        let mut head = tar::Header::new_gnu();
+        head.set_entry_type(tar::EntryType::Directory);
+        head.set_size(0);
+        head.set_mode(0);
+        files.append_data(&mut head, "p/", io::empty()).unwrap();
+        for (name, mode, bytes) in [("p/sharecrab", 0o755, vec![7; 200_000]), ("p/LICENSE", 0o644, b"free".to_vec())] {
+            let mut head = tar::Header::new_gnu();
+            head.set_size(bytes.len() as u64);
+            head.set_mode(mode);
+            files.append_data(&mut head, name, bytes.as_slice()).unwrap();
+        }
+        packed(&files.into_inner().unwrap())
+    }
+
+    /// With gzip, and with xz.
+    fn packed(files: &[u8]) -> [Vec<u8>; 2] {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(files).unwrap();
+        let mut xz = XzWriter::new(Vec::new(), XzOptions::with_preset(1)).unwrap();
+        xz.write_all(files).unwrap();
+        [gzip.finish().unwrap(), xz.finish().unwrap()]
+    }
+
+    /// An empty folder of its own for a test.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("sharecrab-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn both_kinds_of_packages_are_read() {
+        for package in packages() {
+            let folder = folder("package");
+            unpack_into(&package, &folder, LARGEST).unwrap();
+            let program = folder.join("p/sharecrab");
+            assert!(fs::read(&program).unwrap() == [7; 200_000]);
+            assert_eq!(fs::metadata(program).unwrap().permissions().mode() & 0o777, 0o755);
+            assert_eq!(fs::read(folder.join("p/LICENSE")).unwrap(), b"free");
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_package_that_grows_too_large_is_refused() {
+        let folder = folder("large-package");
+        for package in packages() {
+            let error = unpack_into(&package, &folder, 100_000).unwrap_err();
+            assert_eq!(error.to_string(), "the package is too large");
+            assert!(fs::metadata(folder.join("p/sharecrab")).unwrap().len() < 100_000);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_plain_files_are_taken() {
+        let folder = folder("odd-package");
+        let refused = |files: Vec<u8>| {
+            for package in packed(&files) {
+                let error = unpack_into(&package, &folder, LARGEST).unwrap_err();
+                assert_eq!(error.to_string(), "the package holds more than plain files");
+            }
+        };
+        let entry = |kind, name: &str| {
+            let mut head = tar::Header::new_gnu();
+            head.set_entry_type(kind);
+            head.set_path(name).unwrap();
+            head.set_size(0);
+            head.set_mode(0o644);
+            head.set_cksum();
+            head
+        };
+        for kind in [tar::EntryType::Symlink, tar::EntryType::Link, tar::EntryType::GNULongName, tar::EntryType::XHeader, tar::EntryType::GNUSparse] {
+            refused([entry(kind, "p/sharecrab").as_bytes().as_slice(), &[0; 1024]].concat());
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        refused([entry(tar::EntryType::Regular, "a").as_bytes().repeat(MOST + 1), vec![0; 1024]].concat());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_broken_package_gives_an_error() {
+        let folder = folder("broken-package");
+        for package in packages() {
+            for end in (0..package.len()).step_by(7) {
+                // (Without its last bytes, the check sum of all, every file can still be there.)
+                if unpack_into(&package[..end], &folder, LARGEST).is_ok() {
+                    assert!(end + 64 > package.len(), "{end} of {}", package.len());
+                }
+            }
+            for at in 0..package.len() {
+                let mut broken = package.clone();
+                broken[at] ^= 0x55;
+                // (It ends, whatever comes out: `unpack` has compared the fingerprint before.)
+                let _ = unpack_into(&broken, &folder, 1 << 20);
+            }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// How far back a package looks is how much memory it needs. It says so in its head.
+    #[test]
+    fn a_package_that_asks_for_too_much_memory_is_refused() {
+        let folder = folder("greedy-package");
+        let [_, package] = packages();
+        // The head of the first block: its length, a zero, the number of the packing, 1, how far back.
+        let (head, length) = (12, (package[12] as usize + 1) * 4);
+        assert_eq!(package[head + 1..head + 4], [0, 0x21, 1]);
+        let looks_back = |far: u8| {
+            let mut package = package.clone();
+            package[head + 4] = far;
+            let mut sum = flate2::Crc::new();
+            sum.update(&package[head..head + length - 4]);
+            package[head + length - 4..head + length].copy_from_slice(&sum.sum().to_le_bytes());
+            unpack_into(&package, &folder, LARGEST)
+        };
+        // 64 MiB, as much as `xz -9` takes, then 96 MiB and 4 GiB.
+        looks_back(28).unwrap();
+        for far in [29, 40] {
+            let error = looks_back(far).unwrap_err();
+            assert_eq!(error.downcast::<io::Error>().unwrap().kind(), io::ErrorKind::OutOfMemory);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_what_is_still_needed_stays() {

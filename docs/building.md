@@ -131,7 +131,8 @@ Installed copies of Sharecrab use these names to update themselves and to read t
 add names. Do not rename or remove one, and do not give one another meaning.
 
 - Release files: `Sharecrab-Setup.exe`, `sharecrab-<version>-linux-x86_64.tar.gz` and the `.sha256`
-  file of each. A package for ARM ends in `-linux-aarch64.tar.gz`.
+  file of each. A package for ARM ends in `-linux-aarch64.tar.gz`. Versions after 0.5.0 also take
+  a package that ends in `.tar.xz`, and prefer it.
 - Arguments: `--update`, `--prepare`, `--tray`, `--minimized`, `--after-update` and `--version`.
 - Names by which two running copies find each other (`src/updates.rs`): `SharecrabUp`,
   `SharecrabAnswers`, `SharecrabFinishing` and `SharecrabUpdate`.

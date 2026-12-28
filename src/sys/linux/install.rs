@@ -338,12 +338,13 @@ pub fn close_videos() -> bool {
 
 // ---------------------------------------------------------------- update
 
-/// How the package of a release is named: before its version and after it.
-pub const SETUP: (&str, &str) = ("sharecrab-", SETUP_ENDS[0]);
-/// The ends of its name on a release, in small letters, the best one first.
-pub const SETUP_ENDS: [&str; 1] = [if cfg!(target_arch = "aarch64") { "-linux-aarch64.tar.gz" } else { "-linux-x86_64.tar.gz" }];
-/// What every package begins with (gzip).
-pub const SETUP_STARTS: &[u8] = &[0x1f, 0x8b];
+/// How a downloaded package is named here: before its version and after it. The version that wrote it and the one that
+/// it brings must agree on this, so it is the same name for a package that is packed with xz.
+pub const SETUP: (&str, &str) = ("sharecrab-", SETUP_ENDS[1]);
+/// The ends of its name on a release, in small letters, the best one first. (Version 0.5.0 only knows the last one.)
+pub const SETUP_ENDS: [&str; 2] = if cfg!(target_arch = "aarch64") { ["-linux-aarch64.tar.xz", "-linux-aarch64.tar.gz"] } else { ["-linux-x86_64.tar.xz", "-linux-x86_64.tar.gz"] };
+/// What a package can begin with.
+pub const SETUP_STARTS: &[&[u8]] = &system::STARTS;
 pub const NO_SETUP: &str = "the download isn't a package for Linux";
 
 /// Unpacks a downloaded package, and starts the program in it.

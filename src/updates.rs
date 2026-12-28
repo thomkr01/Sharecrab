@@ -891,7 +891,7 @@ fn refused(file: &Path, want: &str) -> std::io::Result<Option<String>> {
     use std::io::Read;
     let mut start = Vec::new();
     std::fs::File::open(file)?.take(4096).read_to_end(&mut start)?;
-    if start.len() < 4096 || !start.starts_with(crate::install::SETUP_STARTS) {
+    if start.len() < 4096 || !crate::install::SETUP_STARTS.iter().any(|kind| start.starts_with(kind)) {
         return Ok(Some(crate::install::NO_SETUP.into()));
     }
     let got = sha256_of(file)?;
@@ -992,6 +992,21 @@ mod tests {
         assert_eq!(version_of(other), None);
     }
 
+    /// A release can have its package for Linux in both kinds, or in one. The person's copy has one name for both: the
+    /// version that wrote it and the one in it look for that.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_package_with_xz_comes_first() {
+        let [gz, xz] = ["gz", "xz"].map(|end| format!("sharecrab-0.7.0-linux-x86_64.tar.{end}"));
+        let assets = |files: &[&String]| files.iter().flat_map(|f| [f.to_string(), format!("{f}.sha256")]).map(|f| (f.clone(), format!("https://e/{f}"))).collect::<Vec<_>>();
+        let taken = |file: &String| (Some(format!("https://e/{file}")), Some(format!("https://e/{file}.sha256")));
+        assert_eq!(pick_setup(&assets(&[&gz, &xz])), taken(&xz));
+        assert_eq!(pick_setup(&assets(&[&gz])), taken(&gz));
+        assert_eq!(pick_setup(&assets(&[&xz])), taken(&xz));
+        assert_eq!(setup_file("0.7.0"), gz);
+        assert_eq!(version_of(&xz), None);
+    }
+
     /// The publisher's notes (Format-Notes in Build-and-Publish.cmd) become one card per change.
     #[test]
     fn whats_new_from_the_notes() {
@@ -1072,7 +1087,7 @@ mod tests {
     /// the file: it gets the place it is asked to begin at. Also gives those places.
     fn file_server(answers: impl Fn(usize, &mut std::net::TcpStream, &[u8]) + Send + Sync + 'static) -> (Release, Vec<u8>, std::sync::Arc<crate::locks::Mutex<Vec<usize>>>) {
         use std::io::{Read, Write};
-        let file: Vec<u8> = crate::install::SETUP_STARTS.iter().copied().chain((0u32..).map(|n| (n.wrapping_mul(n) >> 7) as u8)).take(200_000).collect();
+        let file: Vec<u8> = crate::install::SETUP_STARTS[0].iter().copied().chain((0u32..).map(|n| (n.wrapping_mul(n) >> 7) as u8)).take(200_000).collect();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", server.local_addr().unwrap());
         let asked = std::sync::Arc::new(crate::locks::Mutex::new(Vec::new()));
@@ -1388,8 +1403,12 @@ mod tests {
     /// it is a file for this system.
     #[test]
     fn a_download_is_checked() {
+        crate::install::SETUP_STARTS.iter().for_each(|start| checked(start));
+    }
+
+    fn checked(start: &[u8]) {
         use std::io::{Read, Write};
-        let good = [crate::install::SETUP_STARTS, &[7; 5000]].concat();
+        let good = [start, &[7; 5000]].concat();
         let files = [("/good", good.clone()), ("/other", vec![7; 5000]), ("/sum", sha256_hex(&good).into_bytes()), ("/wrong", "0".repeat(64).into_bytes())];
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", server.local_addr().unwrap());

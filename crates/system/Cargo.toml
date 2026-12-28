@@ -38,7 +38,10 @@ signal-hook = "0.4"
 sharecrab-cores = { path = "../cores" }
 sharecrab-swap = { path = "../swap" }
 flate2 = "1"
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "optimization", "xz"] }
 libc = "0.2"
 memmap2 = "0.9"
 tar = { version = "0.4", default-features = false }
 
+[dev-dependencies]
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "optimization", "xz", "encoder"] }

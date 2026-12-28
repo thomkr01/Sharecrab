@@ -697,7 +697,7 @@ pub const SETUP: (&str, &str) = ("Sharecrab-Setup-", ".exe");
 /// The ends of its name on a release, in small letters, the best one first.
 pub const SETUP_ENDS: [&str; 2] = [if cfg!(target_arch = "aarch64") { "setup-arm64.exe" } else { "setup-x64.exe" }, "setup.exe"];
 /// What every setup begins with.
-pub const SETUP_STARTS: &[u8] = b"MZ";
+pub const SETUP_STARTS: &[&[u8]] = &[b"MZ"];
 pub const NO_SETUP: &str = "the download isn't a Windows program";
 
 /// Starts a downloaded setup.
