@@ -346,6 +346,11 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         }
         cmd.arg(to);
         let (made, said) = run(hidden(&mut cmd), (all * part * S) as i64, look)?;
+        // (It takes a drive that went away as the end of the video, and says so only here.)
+        let broke = |l: &&str| l.contains("Input/output error") || l.contains("Error during demuxing") && !l.contains("Invalid data");
+        if let Some(line) = said.lines().find(broke) {
+            return Err(format!("Couldn't read the file: {line}"));
+        }
         if made && to.is_file() {
             if tracks > 1 {
                 if layout == Layout::First { layout } else { Layout::Mix }.mark(to)?;
@@ -441,6 +446,23 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (A script stands in for ffmpeg, which takes a drive that goes away as the end of the video.)
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn what_ffmpeg_could_not_read_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab-unread-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ff, from, to) = (dir.join("ffmpeg"), dir.join("a.mkv"), dir.join("b.mp4"));
+        std::fs::write(&from, "a").unwrap();
+        std::fs::write(&ff, "#!/bin/sh\nfor last; do :; done\necho x > \"$last\"\necho '[in#0] Error during demuxing: Input/output error' >&2\n").unwrap();
+        std::fs::set_permissions(&ff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let o = Options { format: Format::Av1, quality: 1, width: 0, start: 0., end: 0., fps: 0., sound: false, ffmpeg: Some(ff), plain_colours: false };
+        let made = with_ffmpeg(&from, &to, &o, &Default::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(made.unwrap_err().starts_with("Couldn't read the file"));
+    }
 
     /// A made-up 2-second video with sound, off screen, into every kind Sharecrab makes itself
     /// (and AV1 with ffmpeg when that is here): each file opens again with the right size.
