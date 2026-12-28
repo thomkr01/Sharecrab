@@ -591,7 +591,12 @@ impl Stitch {
         }
         let few = rows.len() / 8;
         let near = rows.is_empty() || (0..=few).any(|from| (rows[from + rows.len() - 1 - few] - rows[from]) * 2 < now.len());
-        self.period.is_none() && stayed > changed && (near || stayed > 8 * changed)
+        // (In a list of equal rows most looks as if it stayed. There all of it fits at another distance.)
+        let page = |m: &[bool; PARTS]| m.contains(&true);
+        let all = |lo: usize, hi: usize, by: i32| fits(&self.hashes[lo..=hi], &now[lo..=hi], by) && now[lo + (-by).max(0) as usize..=hi - by.max(0) as usize].iter().filter(|r| !r.plain()).count() >= 8;
+        let moves = |lo: usize, hi: usize| (1..=JUMP.min((hi - lo).saturating_sub(24)) as i32).any(|by| all(lo, hi, by) || all(lo, hi, -by));
+        let moves = || self.moved.iter().position(page).zip(self.moved.iter().rposition(page)).is_some_and(|(lo, hi)| moves(lo, hi) || moves(0, now.len() - 1));
+        self.period.is_none() && stayed > changed && (near || stayed > 8 * changed) && !moves()
     }
 
     /// The newest picture couldn't be joined, and `look_around` hasn't been asked yet.
@@ -875,6 +880,40 @@ mod tests {
         }
         // Back where it was, it goes on.
         assert_eq!((s.add(shot(740, 11)), s.height()), (Some(60), 940));
+    }
+
+    /// Blank rows at both edges fit at any distance, and that is no movement.
+    #[test]
+    fn stripes_between_blank_edges_are_not_the_page() {
+        let page = text_page(1000);
+        let shot = |at: u32, n: u32| {
+            RgbaImage::from_fn(600, 300, |x, y| match (x, y) {
+                (_, 0..26 | 274..) => image::Rgba([250, 250, 252, 255]),
+                (400..560, 100..180) => image::Rgba([hash([((y + n * 9) / 4) as i32, 1, 1]) as u8, 90, 90, 255]),
+                _ => *page.get_pixel(x, at + y),
+            })
+        };
+        let mut s = Stitch::new(shot(0, 0));
+        assert_eq!(s.add(shot(20, 0)), Some(20));
+        for n in 1..5 {
+            assert_eq!((s.add(shot(20, n)), s.height()), (Some(0), 320), "{n}");
+        }
+    }
+
+    /// In a list of equal rows most looks as if it stayed, though the page moved by whole rows.
+    #[test]
+    fn a_list_of_equal_rows_goes_on() {
+        let page = RgbaImage::from_fn(800, 3000, |x, y| {
+            let (row, x, y) = (y as i32 / 30, x as i32, y as i32 % 30 - 9);
+            let word = |from: i32, long: i32, n: i32| (from..from + long).contains(&x) && (0..12).contains(&y) && hash([(x - from) / 2, y, n]) % 5 < 2;
+            let ink = word(40, 44, if row % 5 == 0 { row + 100 } else { 3 }) || (0..12).any(|c| word(110 + c * 55, 45, 7 + c));
+            image::Rgba(if ink { [30, 30, 40, 255] } else { [250, 250, 252, 255] })
+        });
+        let mut s = Stitch::new(crop(&page, 0, 700));
+        for n in 1..=12 {
+            assert_eq!(s.add(crop(&page, n * 120, 700)), Some(120), "step {n}");
+        }
+        assert_eq!(s.finish(), crop(&page, 0, 2140));
     }
 
     fn crop(page: &RgbaImage, at: u32, high: u32) -> RgbaImage {
