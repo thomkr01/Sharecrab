@@ -21,6 +21,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is now part of zbus 6. No known fault. It goes when accesskit, ashpd 0.11 and ksni move to zbus 6." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is now part of zbus 6. As above." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 is now part of zbus 6. As above." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono has no fixes any more. No known vulnerability. rxing asks it only for the current time. It goes when rxing no longer needs it." },
     # Withdrawn by their authors, without a security notice. To raise after 0.5.0.
     { crate = "serde@1.0.229", reason = "withdrawn version, raise to 1.0.230 or newer" },
     { crate = "serde_core@1.0.229", reason = "comes with serde 1.0.229" },
