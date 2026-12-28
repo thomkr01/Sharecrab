@@ -283,6 +283,8 @@ pub fn capture_loop(
     let mut tried = Instant::now();
     // A picture came; the screens' newest one isn't in a frame yet, and is from then.
     let (mut any, mut waiting) = (false, None::<Instant>);
+    // Something new since the last picture that went out or was missed. (One that is tried again isn't missing twice.)
+    let (mut came, mut cam_seen) = (false, 0);
     let mut last_taken: Option<Instant> = None;
     let mut made = 0usize;
     // The screens in the last frame, and a buffer that wasn't needed.
@@ -319,6 +321,7 @@ pub fn capture_loop(
         match look {
             Some(Ok(new)) => {
                 any |= new.is_some();
+                came |= new.is_some();
                 waiting = new.or(waiting);
             }
             Some(Err(e)) => {
@@ -341,6 +344,7 @@ pub fn capture_loop(
         }
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map_or(0, |c| c.seq());
+        came |= cam_now != std::mem::replace(&mut cam_seen, cam_now);
         let ring_now = films.as_ref().filter(|_| extras.highlight).and_then(Films::ring);
         if waiting.is_none() && !refresh && cam_now == cam_was && ring_now == ring_was {
             unchanged.fetch_add(1, Ordering::Relaxed);
@@ -355,7 +359,7 @@ pub fn capture_loop(
                 vec![0u8; w * h * 4]
             }
             Err(_) => {
-                dropped.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(u64::from(std::mem::take(&mut came)), Ordering::Relaxed);
                 continue;
             }
         };
@@ -368,7 +372,7 @@ pub fn capture_loop(
         }
         if buf == seen && !refresh && cam_now == cam_was && ring_now == ring_was {
             // Something changed elsewhere on the screen.
-            waiting = None;
+            (waiting, came) = (None, false);
             spare = Some(buf);
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -390,10 +394,10 @@ pub fn capture_loop(
         last_time = t;
         last_taken = Some(Instant::now());
         match frames.try_send(Frame { px: buf, time: t }) {
-            Ok(()) => {}
+            Ok(()) => came = false,
             Err(TrySendError::Full(_)) => {
                 last_taken = None; // (What changed is still to come.)
-                dropped.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(u64::from(std::mem::take(&mut came)), Ordering::Relaxed);
                 made -= 1;
             }
             Err(TrySendError::Disconnected(_)) => break,

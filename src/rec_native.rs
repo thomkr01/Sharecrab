@@ -1352,7 +1352,7 @@ fn record_direct(
         }
         let Some(tex) = d.draw() else {
             last_taken = None; // (What changed is still to come.)
-            dropped.fetch_add(1, Ordering::Relaxed);
+            dropped.fetch_add(u64::from(changed), Ordering::Relaxed);
             continue;
         };
         let t = clock.ticks().max(last_time + 1);
