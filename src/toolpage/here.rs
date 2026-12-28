@@ -12,7 +12,8 @@ use gpui::{canvas, div, prelude::*, px, Context, Div};
 /// What these tools keep while the page is there.
 pub(super) struct Kept {
     /// Network monitor: the places, one per line, and the running monitor.
-    hosts: String,
+    /// (None: not asked for yet. The person can empty it.)
+    hosts: Option<String>,
     net: crate::netmon::Monitor,
     /// Colour picker and link shortener.
     colour: Color32,
@@ -25,7 +26,7 @@ pub(super) struct Kept {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { hosts: String::new(), net: Default::default(), colour: pal().accent, link: String::new(), wins: Vec::new(), wins_at: None, wins_note: None }
+        Kept { hosts: None, net: Default::default(), colour: pal().accent, link: String::new(), wins: Vec::new(), wins_at: None, wins_note: None }
     }
 }
 
@@ -35,15 +36,15 @@ fn card() -> Div {
 
 /// How the places answer that are to be watched.
 pub(super) fn network(page: &mut ToolPage, wake: &Wake, cx: &mut Context<App>) -> Div {
-    if page.here.hosts.is_empty() {
+    let hosts = page.here.hosts.get_or_insert_with(|| {
         let router = crate::ping::router().map(|r| format!("Your router = {r}\n")).unwrap_or_default();
-        page.here.hosts = format!("{router}Cloudflare = 1.1.1.1\nGoogle = 8.8.8.8");
-    }
+        format!("{router}Cloudflare = 1.1.1.1\nGoogle = 8.8.8.8")
+    }).clone();
     let w = wake.clone();
-    let button = if page.here.net.running() { btn("Stop").click(act(cx, |t| t.here.net.stop())) } else { btn("Start").click(act(cx, move |t| t.here.net.start(&t.here.hosts, w.clone()))) };
+    let button = if page.here.net.running() { btn("Stop").click(act(cx, |t| t.here.net.stop())) } else { btn("Start").click(act(cx, move |t| t.here.net.start(t.here.hosts.as_deref().unwrap_or_default(), w.clone()))) };
     let list = page.here.net.watches.lock().map(|w| w.clone()).unwrap_or_default();
     card().child(text("Places to watch, one per line (name = address):"))
-        .child(field("hosts", page.here.hosts.clone(), put(cx, |t, v| t.here.hosts = v)).rows(3, usize::MAX).width(380.0))
+        .child(field("hosts", hosts, put(cx, |t, v| t.here.hosts = Some(v))).rows(3, usize::MAX).width(380.0))
         .child(button)
         .children(list.into_iter().map(watched))
 }
