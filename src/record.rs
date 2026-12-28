@@ -133,9 +133,9 @@ pub fn no_start(shared: &Shared, why: String) {
 pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(windows)] window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     // Else the screen would be recorded where the window was.
     #[cfg(windows)]
-    if window.is_some_and(|w| !w.shown()) {
-        return Err(GONE.into());
-    }
+    let shown = || if window.is_none_or(|w| w.shown()) { Ok(()) } else { Err(GONE.to_string()) };
+    #[cfg(windows)]
+    shown()?;
     let s = shared.settings();
     if crate::savefile::nearly_full(&s.screenshots_root()) {
         return Err("There's no room for a recording.".into());
@@ -174,7 +174,10 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             }
         }
     });
-    // (Now, as a camera can take seconds: another file could get the name meanwhile. And an earlier recording whose
+    // (Asked again: a camera can take seconds.)
+    #[cfg(windows)]
+    shown()?;
+    // (Now for the same reason: another file could get the name meanwhile. And an earlier recording whose
     // video is gone can have left its sounds.)
     let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let (exact, sounds) = (copied.then(|| copy_of(&target)), sounds_of(&target));
