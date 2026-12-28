@@ -212,7 +212,7 @@ const RULES: &[Rule] = &[
         says: "Nobody looks at the result of this. Say it when it failed (`faults::report`), and go on only after a yes.",
         calls: &[
             "fs::write", "fs::copy", "fs::rename", "fs::hard_link", "files::rename", "files::replace", "savefile::write_whole", "savefile::write_new", "imgtools::save", ".status()", ".output()",
-            "clipboard::text", "clipboard::file", "clipboard::picture", "tasks::copy_image", "tasks::copy_image_with",
+            "clipboard::text", "clipboard::file", "clipboard::picture", "tasks::copy_image", "tasks::copy_image_after", "tasks::copy_image_with",
         ],
         counts: |u| u.thrown_away,
         of: everywhere,
@@ -322,6 +322,7 @@ const RULES: &[Rule] = &[
             ("sys/linux/toast.rs", 1, "until the recording is saved, or given up: both end it"),
             ("sys/windows/native.rs", 2, "a recording that is being started: its end is an answer too"),
             ("tasks.rs", 1, "until the captures are saved: each save that ends or breaks off counts"),
+            ("tasks/copying.rs", 1, "until a picture is copied: one that breaks off is an answer too"),
             ("textread.rs", 1, "a thread that works until nobody asks any more"),
             ("ui/home/deleting.rs", 1, "the change to the text file before this one: one that breaks off has ended too"),
             ("ui/home/undo.rs", 1, "the text that is being taken from the file: one that breaks off is an answer too"),

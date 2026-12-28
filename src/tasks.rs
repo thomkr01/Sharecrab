@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
+mod copying;
 mod edits;
 mod leftovers;
 mod uploads;
+pub use copying::*;
 pub use edits::{new_picture, save_edit, Done, Edit, Edited};
 pub use leftovers::{clean_half_saved, clean_working_files, latest_folders};
 pub use uploads::{start_upload, start_upload_with, start_uploads, upload_packed};
@@ -822,35 +824,6 @@ pub fn other_folders() -> Vec<PathBuf> {
     std::iter::once(crate::settings::own_screenshots()).chain(home.map(|h| h.join("Pictures"))).collect()
 }
 
-pub fn copy_image(img: &RgbaImage) -> Result<(), String> {
-    copy_image_with(img, None)
-}
-
-/// Put a picture on the clipboard in the two forms apps read fastest: a "PNG" (the very bytes
-/// that were saved, when given, so nothing is encoded twice) and a classic 24-bit CF_DIB, which
-/// every Windows program understands and Windows turns into its other picture formats on request.
-/// The PNG is first, for programs that take the first form they know: only that one has the
-/// see-through corners of a window.
-pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), String> {
-    let png_owned;
-    let png: &[u8] = match saved_png {
-        Some(p) => p,
-        None => {
-            png_owned = clipboard_png(img)?;
-            &png_owned
-        }
-    };
-    #[cfg(windows)]
-    {
-        win_clipboard::set(&[(win_clipboard::Format::Png, png), (win_clipboard::Format::Dib, &dib24(img))])
-    }
-    // (There a program asks for a PNG.)
-    #[cfg(not(windows))]
-    {
-        crate::sys::clipboard::picture(png)
-    }
-}
-
 /// A quick PNG for the clipboard when no saved PNG is at hand. PNG is lossless, so "fast" only
 /// means less squeezing, never fewer details. Opaque pictures (every screenshot) go as RGB; a
 /// picture with real transparency (from the editor) keeps it.
@@ -951,6 +924,7 @@ mod win_clipboard {
 /// mail pastes the files (pictures, videos, the report).
 #[cfg(windows)]
 pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(), String> {
+    crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut t: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
     t.shrink_to_fit();
     // DROPFILES: offset of the list (20), a point and two flags (wide = 1), then each
@@ -971,6 +945,7 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
 
 /// Whether the text is on the clipboard now: say "copied" only then.
 pub fn copy_text(text: &str) -> bool {
+    crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     copied(Code::CopyText, crate::sys::clipboard::text(text))
 }
 
@@ -1243,6 +1218,11 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_copied_since_stays() {
+        assert_eq!(copy_image_after(&RgbaImage::new(4, 4), None, texts().wrapping_sub(1)), Ok(false));
+    }
 
     /// An action really runs on a saved capture (hidden, so nothing shows): a copy of the file
     /// appears where the action put it.

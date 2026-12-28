@@ -313,10 +313,13 @@ impl Viewer {
     fn copy(&self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
         let shown = path.clone();
-        let job = faults::background(cx.background_executor(), Code::CopyPicture, move || still(&path).and_then(|p| crate::tasks::copy_image(&p)));
+        let copied = crate::tasks::copy_in_turn(move || still(&path));
+        let job = faults::background(cx.background_executor(), Code::CopyPicture, copied);
         cx.spawn_in(window, async move |this, cx| {
-            let done = match job.await {
-                Some(Ok(())) => (false, "Copied to clipboard".into()),
+            let done = match job.await.flatten() {
+                Some(Ok(true)) => (false, "Copied to clipboard".into()),
+                // (A text was copied since, and stays.)
+                Some(Ok(false)) => return,
                 Some(Err(e)) => (true, faults::noted(Code::CopyPicture, &format!("Couldn't copy: {e}"))),
                 None => (true, faults::says(Code::CopyPicture)),
             };

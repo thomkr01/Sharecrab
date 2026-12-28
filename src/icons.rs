@@ -2950,6 +2950,7 @@ fn word_end(t: &str, i: usize) -> usize {
 
 /// Selected text to the clipboard. False: it isn't there, so it must not be cut.
 pub fn copy_words(text: &str, cx: &mut App) -> bool {
+    crate::working::TEXTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     crate::os::clipboard::text(text).is_ok() || crate::os::clipboard::text_of_window(text, cx)
 }
 

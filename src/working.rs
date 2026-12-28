@@ -37,6 +37,9 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()>
     spawn_as(Code::Background, job)
 }
 
+/// How many texts were copied. A picture that was asked for before one, and is ready after it, doesn't take its place.
+pub static TEXTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn working() -> bool {
     WORKING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }

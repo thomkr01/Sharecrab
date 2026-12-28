@@ -436,3 +436,29 @@ fn an_edit_that_is_being_saved_takes_more() {
         assert_eq!(app.settled(cx), Some(true));
     });
 }
+#[test]
+fn the_picture_copied_last_stays() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::the_picture_copied_last_stays").is_none() {
+        return;
+    }
+    in_a_window(|_, cx| {
+        let (done, order) = std::sync::mpsc::channel();
+        let (second, seen) = std::sync::mpsc::channel();
+        let mut goes = [Err(seen), Ok(second)].into_iter();
+        for n in [1, 2] {
+            let (done, go) = (done.clone(), goes.next().unwrap());
+            copy_a_picture(cx, "", move || {
+                // (The first one takes long: the second could overtake it.)
+                match go {
+                    Ok(tell) => _ = tell.send(()),
+                    Err(seen) => _ = seen.recv_timeout(Duration::from_millis(300)),
+                }
+                done.send(n).unwrap();
+                Err("none".into())
+            });
+        }
+        drop(done);
+        assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2]);
+    });
+}
+

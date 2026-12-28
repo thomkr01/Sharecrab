@@ -34,6 +34,7 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// A capture waiting for its after-capture steps (save, copy, upload…) until "Done".
@@ -72,6 +73,9 @@ static SHAPE_CLIP: crate::locks::Mutex<Vec<Shape>> = crate::locks::Mutex::new(Ve
 fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
     SHAPE_CLIP.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// Copies of drawn things on their way to the clipboard.
+static COPYING: AtomicUsize = AtomicUsize::new(0);
 
 /// A picture and its drawings, to know them again.
 type Mark = (std::sync::Weak<RgbaImage>, Vec<Shape>);
@@ -453,7 +457,13 @@ impl Editor {
         self.paste_count = 0;
         #[cfg(not(test))]
         if let Some(img) = drawing_picture(&picked, self.area()) {
-            crate::working::spawn_as(Code::CopyPicture, move || _ = faults::attempt(Code::CopyPicture, || crate::tasks::copy_image(&img)));
+            COPYING.fetch_add(1, Ordering::SeqCst);
+            let copied = crate::tasks::copy_in_turn(move || Ok(img));
+            crate::working::spawn_as(Code::CopyPicture, move || {
+                let done = copied().unwrap_or(Ok(false));
+                COPYING.fetch_sub(1, Ordering::SeqCst);
+                faults::attempt(Code::CopyPicture, || done);
+            });
         }
         true
     }
@@ -1325,7 +1335,8 @@ impl Editor {
     /// A key that isn't typed text goes to the editor. Returns whether it was for it.
     fn take_key(&mut self, KeyDownEvent { keystroke: k, is_held, .. }: &KeyDownEvent, typing: bool, cx: &mut Context<Self>) -> bool {
         let closed = k.key == "escape" && close_popup(cx);
-        let pasted = if !typing && k.key == "v" && k.modifiers.control { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
+        // (A drawing that isn't on the clipboard yet was copied last: `paste` has it.)
+        let pasted = if !typing && k.key == "v" && k.modifiers.control && COPYING.load(Ordering::SeqCst) == 0 { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let (used, out) = self.key(k, typing, pasted);
         // (One press saves or closes once.)
         if let Some(out) = out.filter(|_| !is_held) {

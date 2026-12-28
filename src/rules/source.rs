@@ -55,6 +55,7 @@ const APART: &[(&str, usize)] = &[
     ("working::spawn_as", 1),
     ("tasks::save_later", 0),
     ("tasks::from_clipboard", 0),
+    ("tasks::copy_in_turn", 0),
     ("in_background", 1),
     ("in_background_as", 2),
 ];

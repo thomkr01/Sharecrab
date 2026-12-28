@@ -43,21 +43,22 @@ pub struct Edit {
 
 /// Save it after all captures before it. The answer is `Event::Edited`, in any case.
 pub fn save_edit(shared: &Arc<Shared>, edit: Edit) {
-    let shared = shared.clone();
+    let (shared, texts) = (shared.clone(), texts());
     save_later(move || {
         let (id, img) = (edit.id, edit.img.clone());
-        let done = faults::run(Code::Capture, || edit.save(&shared.settings())).unwrap_or(Done::BrokeOff);
+        let done = faults::run(Code::Capture, || edit.save(&shared.settings(), texts)).unwrap_or(Done::BrokeOff);
         shared.send(Event::Edited(Box::new(Edited { id, img, done })));
     });
 }
 
 impl Edit {
-    fn save(self, s: &Settings) -> Done {
+    /// `texts`: how many were copied when it was asked for (`copy_image_after`).
+    fn save(self, s: &Settings, texts: u64) -> Done {
         // (Its file can be gone since: this is all there is of it then.)
         let original = self.source.as_ref().is_some_and(|p| p.is_file());
         let before = self.before.as_ref().filter(|i| Path::new(&i.path).is_file());
         if self.copy && self.untouched && original && before.is_none() {
-            let copied = copy_image(&self.img).is_ok();
+            let copied = faults::attempt(Code::CopyPicture, || copy_image_after(&self.img, None, texts)) == Some(true);
             let says = if copied { "Nothing was changed, so no new picture was saved. Copied to clipboard" } else { "Nothing was changed, so no new picture was saved" };
             return Done::Unchanged(Some((says.into(), false)));
         }
@@ -70,7 +71,7 @@ impl Edit {
         };
         let is_wrong = wrong.is_some();
         let says = if self.copy {
-            let copied = if copy_image_with(&self.img, png.as_deref()).is_ok() { " and copied" } else { "" };
+            let copied = if faults::attempt(Code::CopyPicture, || copy_image_after(&self.img, png.as_deref(), texts)) == Some(true) { " and copied" } else { "" };
             let kept = if original { ". The original is kept" } else { "" };
             Some(wrong.unwrap_or_else(|| format!("Saved as {}{copied}{kept}", item.file_name())))
         } else {

@@ -365,9 +365,19 @@ pub fn in_background_as<T: 'static, R: Send + 'static>(cx: &mut Context<T>, code
     .detach();
 }
 
-/// Copy this picture off the window's thread, then say so.
+/// Copy this picture off the window's thread and in its turn, then say so.
 fn copy_a_picture(cx: &mut Context<App>, says: &'static str, picture: impl FnOnce() -> Result<image::RgbaImage, String> + Send + 'static) {
-    in_background(cx, move || faults::attempt(Code::CopyPicture, || tasks::copy_image(&picture()?)), move |app, (), _| app.toast(says, false));
+    let copied = tasks::copy_in_turn(picture);
+    let done = move || {
+        // (None: it broke off, which was told.)
+        let copied = copied()?;
+        faults::attempt(Code::CopyPicture, || copied)
+    };
+    in_background(cx, done, move |app, copied, _| {
+        if copied {
+            app.toast(says, false);
+        }
+    });
 }
 
 /// Open the main window and keep it fed with events.

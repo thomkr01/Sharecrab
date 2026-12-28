@@ -43,7 +43,8 @@ impl Pin {
         match picked {
             1 => {
                 let img = self.img.clone();
-                in_background(cx, move || faults::attempt(Code::CopyPicture, || tasks::copy_image(&img)), |_, (), _| {});
+                let copied = tasks::copy_in_turn(move || Ok(Arc::unwrap_or_clone(img)));
+                in_background(cx, move || faults::attempt(Code::CopyPicture, || copied().unwrap_or(Ok(false))), |_, _, _| {});
             }
             2 => {
                 let img = self.img.clone();
