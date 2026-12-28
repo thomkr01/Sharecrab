@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub enum Thumb {
     Ready(Pic),
@@ -46,6 +46,17 @@ struct Held {
     seen: u64,
     /// The file as it was read.
     was: Option<Stamp>,
+    /// How often in a row it couldn't be made, and when the last time was.
+    failed: (u32, Instant),
+}
+
+impl Held {
+    /// It couldn't be made, and is tried again: another program can have held the file, or its drive was away for a moment.
+    fn again(&self) -> bool {
+        const TRIES: u32 = 4;
+        let (times, when) = self.failed;
+        matches!(self.thumb, Thumb::Failed(_)) && times < TRIES && when.elapsed() >= Duration::from_secs(1 << (2 * times))
+    }
 }
 
 /// A small picture as a thread made it, with its number in the queue.
@@ -247,9 +258,10 @@ impl Thumbs {
                 }
                 Err(why) => Thumb::Failed(why),
             };
+            let failed = self.map.get(&key).filter(|h| h.was == was).map_or(0, |h| h.failed.0) + 1;
             // (It can take the place of a lost one.)
             self.drop_one(&key, cx);
-            self.map.insert(key, Held { thumb: t, seen: self.turn, was });
+            self.map.insert(key, Held { failed: (if matches!(t, Thumb::Failed(_)) { failed } else { 0 }, Instant::now()), thumb: t, seen: self.turn, was });
             self.make_room(cx);
         }
     }
@@ -275,9 +287,9 @@ impl Thumbs {
     pub fn get(&mut self, path: &str, shown: f32) -> Option<&Thumb> {
         let side = if self.sharp { SIZES.into_iter().find(|s| *s as f32 >= shown).unwrap_or(SIZES[3]) } else { MAX_SIDE };
         let mut key = (side, path.to_string());
-        let there = self.map.get(&key).map(|h| &h.thumb);
+        let there = self.map.get(&key);
         // One that the graphics card has no more is read again. Its smallest copy stands in.
-        if there.is_none_or(|t| matches!(t, Thumb::Ready(pic) if pic.is_lost())) {
+        if there.is_none_or(|h| h.again() || matches!(&h.thumb, Thumb::Ready(pic) if pic.is_lost())) {
             let is_there = there.is_some();
             if self.asked.change(|q| q.ask(&key, videothumb::is_video(path.as_ref()))) {
                 self.asked.more.notify_all();
@@ -366,7 +378,7 @@ mod tests {
         let mut thumbs = Thumbs::new(Wake::default());
         for (n, path) in [&same, &over, &gone].into_iter().enumerate() {
             std::fs::write(path, "before").unwrap();
-            thumbs.map.insert((420, path.clone()), Held { thumb: Thumb::Failed(String::new()), seen: n as u64, was: stamp(path) });
+            thumbs.map.insert((420, path.clone()), Held { thumb: Thumb::Failed(String::new()), seen: n as u64, was: stamp(path), failed: (1, Instant::now()) });
         }
         assert!(changed(thumbs.held(false)).is_empty());
         let was = stamp(&over);
