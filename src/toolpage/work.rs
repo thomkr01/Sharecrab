@@ -9,6 +9,9 @@ use crate::movie::Look;
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
+/// Said of an animation where one picture is worked on.
+pub const FIRST_ONLY: &str = "Only the first picture of a moving one is used.";
+
 pub(super) struct Job {
     pub tool: Tool,
     pub files: Vec<PathBuf>,
@@ -45,7 +48,7 @@ impl Job {
         }
         if matches!(facts.takes, Takes::Pictures(_)) && self.tool != Tool::Strip && out.error.is_none() && self.files.iter().any(|f| crate::picturefiles::moves(f)) {
             out.text += if out.text.is_empty() { "" } else { "\n" };
-            out.text += "Only the first picture of a moving one is used.";
+            out.text += FIRST_ONLY;
         }
         Ok(())
     }

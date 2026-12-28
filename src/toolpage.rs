@@ -8,6 +8,8 @@ mod picker;
 mod table;
 mod work;
 
+pub use work::FIRST_ONLY;
+
 pub use table::Tool;
 
 use crate::faults::{self, Code};

@@ -149,13 +149,16 @@ impl App {
         let used = crate::working::InUse::start(p);
         let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            move || crate::picturefiles::still(&path)
+            move || (crate::picturefiles::still(&path), crate::picturefiles::moves(&path))
         });
         cx.spawn(async move |this, cx| {
             let img = job.await;
             let _ = this.update(cx, |app, cx| {
                 app.opening -= 1;
-                if let Some(img) = img {
+                if let Some((img, moves)) = img {
+                    if moves && img.is_ok() {
+                        app.toast(crate::toolpage::FIRST_ONLY, false);
+                    }
                     app.opened(&path, img, cx);
                 }
                 cx.notify();
