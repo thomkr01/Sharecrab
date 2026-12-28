@@ -437,12 +437,12 @@ pub fn effect(img: &RgbaImage, e: Effect, strength: f32) -> RgbaImage {
     let bright = |p: [u8; 4]| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
     match e {
         Effect::Grey => each_pixel(img, |p| {
-            let y = bright(p) as u8;
+            let y = bright(p).round() as u8;
             [y, y, y, p[3]]
         }),
         Effect::Sepia => each_pixel(img, |p| {
             let y = bright(p);
-            [(y * 1.07) as u8, (y * 0.87) as u8, (y * 0.67) as u8, p[3]]
+            [(y * 1.07).round() as u8, (y * 0.87).round() as u8, (y * 0.67).round() as u8, p[3]]
         }),
         Effect::Invert => each_pixel(img, |[r, g, b, a]| [255 - r, 255 - g, 255 - b, a]),
         Effect::Brightness => {
@@ -974,6 +974,12 @@ mod tests {
         assert!(adjust(&img, &sharp) == imageops::unsharpen(&img, 1.0, 9));
     }
 
+    #[test]
+    fn a_grey_picture_stays_as_it_is() {
+        let greys = RgbaImage::from_fn(256, 1, |x, _| Rgba([x as u8, x as u8, x as u8, 255]));
+        assert!(effect(&greys, Effect::Grey, 0.0) == greys);
+    }
+
     /// What isn't seen gives no colour to what is.
     #[test]
     fn a_clear_pixel_gives_no_colour() {
@@ -1094,7 +1100,7 @@ mod tests {
                 let mut out = img.clone();
                 for p in out.pixels_mut() {
                     let y = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
-                    (0..3).for_each(|k| p[k] = (y * parts[k]).clamp(0.0, 255.0) as u8);
+                    (0..3).for_each(|k| p[k] = (y * parts[k]).round().clamp(0.0, 255.0) as u8);
                 }
                 out
             };
