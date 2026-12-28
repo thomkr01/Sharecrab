@@ -26,6 +26,15 @@ pub struct Rec {
     pub copy: bool,
     /// The number of its file: entries of the same one have the same.
     pub file: usize,
+    /// A later entry of a file that is counted already: it takes no space of its own.
+    pub again: bool,
+}
+
+impl Rec {
+    /// The space it takes.
+    pub fn space(&self) -> u64 {
+        if self.again { 0 } else { self.bytes }
+    }
 }
 
 pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
@@ -457,7 +466,7 @@ mod tests {
     use super::*;
 
     fn rec(program: &str, day: Option<i64>, hour: usize, bytes: u64) -> Rec {
-        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), copy: false, file: 0 }
+        Rec { day, hour, bytes, kind: 0, format: "PNG".into(), program: program.into(), source: "Region".into(), host: String::new(), path: String::new(), copy: false, file: 0, again: false }
     }
 
     #[test]

@@ -96,6 +96,7 @@ fn record(it: &Item) -> Rec {
         path: it.path.clone(),
         copy: false,
         file: 0,
+        again: false,
     }
 }
 
@@ -118,7 +119,7 @@ fn records(items: &[Item]) -> Vec<Rec> {
 fn second_entries(all: &[&Rec]) -> HashMap<usize, Rec> {
     let mut files = std::collections::HashSet::new();
     let second = all.iter().enumerate().filter(|(_, r)| !files.insert(r.file));
-    second.map(|(n, r)| (n, Rec { bytes: 0, ..(*r).clone() })).collect()
+    second.map(|(n, r)| (n, Rec { again: true, ..(*r).clone() })).collect()
 }
 
 /// Totals by name, biggest first; beyond `most`, the rest is added up as one.
@@ -917,7 +918,7 @@ impl View {
         let second = second_entries(&recs);
         second.iter().for_each(|(n, r)| recs[*n] = r);
         let look = Look { recs, by_space: k.by_space, span: k.span, range: k.filter.range, today: k.today };
-        let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).collect();
+        let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.space()).collect();
         let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program is known when its name is in the file name.".to_string()];
         if !copies.is_empty() {
             let size = human_size(copies.iter().sum());
@@ -1042,10 +1043,10 @@ impl Look<'_> {
     /// The numbers at the top.
     fn numbers(&self) -> [(String, &'static str); 8] {
         let today = self.today;
-        let bytes: u64 = self.recs.iter().map(|x| x.bytes).sum();
+        let bytes: u64 = self.recs.iter().map(|x| x.space()).sum();
         let r: Vec<&Rec> = self.recs.iter().copied().filter(|x| !x.copy).collect();
         let since = |d: i64| r.iter().filter(|x| x.day.is_some_and(|y| y > today - d && y <= today)).count();
-        let sized: Vec<u64> = r.iter().filter(|x| x.kind == 0 && x.bytes > 0).map(|x| x.bytes).collect();
+        let sized: Vec<u64> = r.iter().filter(|x| x.kind == 0 && x.space() > 0).map(|x| x.bytes).collect();
         let average = if sized.is_empty() { "\u{2014}".to_string() } else { human_size(sized.iter().sum::<u64>() / sized.len() as u64) };
         let (streak, longest) = streaks(r.iter().filter_map(|x| x.day), today);
         let d = |n: i64| if n == 1 { "1 day".to_string() } else { format!("{n} days") };
@@ -1072,7 +1073,7 @@ impl Look<'_> {
         });
         let steps = first.map(|f| step(f, today)).unwrap_or(self.span);
         let space = self.by_space;
-        let amount = |r: &Rec| if space { r.bytes as f64 } else { f64::from(u8::from(!r.copy)) };
+        let amount = |r: &Rec| if space { r.space() as f64 } else { f64::from(u8::from(!r.copy)) };
         let dated = || -> Vec<(i64, f64)> { self.recs.iter().filter_map(|r| r.day.map(|d| (d, amount(r)))).collect() };
         let what = if space { "space" } else { "captures" };
         let names = |f: &dyn Fn(&Rec) -> &str, most: usize| -> Vec<(String, f64)> {
@@ -1177,7 +1178,7 @@ impl Look<'_> {
                 upright("captures up to this size", (0..8).map(|i| (SIZES[i].1.to_string(), SIZES[i].2.to_string(), counts[i], (0, 0))).collect(), false, &Pick::Size)
             }
             Chart::Biggest => {
-                let mut big: Vec<&Rec> = self.recs.iter().copied().filter(|r| r.bytes > 0 && !r.copy).collect();
+                let mut big: Vec<&Rec> = self.recs.iter().copied().filter(|r| r.space() > 0 && !r.copy).collect();
                 big.sort_by(|a, b| b.bytes.cmp(&a.bytes));
                 big.truncate(bar_names);
                 let name = |r: &Rec| std::path::Path::new(&r.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -1211,9 +1212,13 @@ mod tests {
         let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"File\",\"path\":\"/a.pdf\",\"unix\":{},\"bytes\":9}}\n", 1_700_000_000 + id);
         let all = records(&crate::history::parse(&(line(1) + &line(2))));
         let second = second_entries(&all.iter().collect::<Vec<_>>());
-        assert_eq!((all.len(), second.len(), second[&1].bytes), (2, 1, 0));
+        assert_eq!((all.len(), second.len(), second[&1].space()), (2, 1, 0));
         // One that a filter leaves alone has its space.
         assert!(all[1].bytes == 9 && second_entries(&[&all[1]]).is_empty());
+        // Both are in the diagram of the sizes, as they are in the number of captures.
+        let look = Look { recs: vec![&all[0], &second[&1]], by_space: false, span: Span::Months, range: None, today: days(2026, 12, 26) };
+        let Plot::Time { vals, .. } = look.chart(Chart::Sizes, (6, 8)).plot else { panic!() };
+        assert_eq!(vals.iter().sum::<f64>(), 2.0);
     }
 
     #[test]
