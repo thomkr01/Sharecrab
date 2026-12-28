@@ -527,17 +527,13 @@ fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// `write` puts a new file in the place of `p`.
-fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
-    // Linux puts it there while others write in the old one: it waits for them.
+fn put_when_free(p: &Path, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    // (Linux puts it there while others write in the old one: it waits for them. On Windows `write` does.)
     #[cfg(not(windows))]
-    {
-        let _alone = files::open_alone(p);
-        write()
-    }
-    // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
-    // closed again before the next try, or that would fail on it.)
+    let _alone = files::open_alone(p);
     #[cfg(windows)]
-    when_free(SHORT_WAIT, files::used, || write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
+    let _ = p;
+    write()
 }
 
 /// The turn to write a history file, held until it's dropped. It is a lock on a file beside it,
@@ -972,17 +968,6 @@ mod tests {
             write_all_of(&p, &line(7)).unwrap();
         });
         assert_eq!(ids(), [7]);
-        // The other one is done just after the first try.
-        #[cfg(windows)]
-        {
-            let mut tries = 0;
-            put_when_free(&p, || {
-                tries += 1;
-                if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::savefile::write_whole(&p, line(8).as_bytes()) }
-            })
-            .unwrap();
-            assert_eq!((tries, ids()), (2, vec![8]));
-        }
         std::fs::remove_file(p).unwrap();
     }
 
