@@ -438,7 +438,6 @@ impl Editor {
         }
         let kept = self.shapes.iter_mut().filter_map(Shape::step_mut).map(|(series, n)| (*series, n));
         self.step.close_gaps(&removed, kept);
-        self.sel_snapped = false;
     }
 
     /// The selected shapes, in drawing order.
@@ -487,7 +486,6 @@ impl Editor {
         }
         self.tool = Tool::Select;
         self.selected = (start..self.shapes.len()).collect();
-        self.sel_snapped = false;
     }
 
     /// Paste what was copied: centred on `at` (a right-click's spot), else each time a little
@@ -777,7 +775,6 @@ impl Editor {
         if let Some(points) = self.shapes[i].line_mut() {
             points.insert(n + 1, at);
         }
-        self.sel_snapped = false;
     }
 
     fn remove_bend(&mut self) {
@@ -786,7 +783,6 @@ impl Editor {
         if let Some(points) = self.shapes[i].line_mut() {
             points.remove(k + 1);
         }
-        self.sel_snapped = false;
     }
 
     /// The grips of the selection, on screen: the ends and bends of a single line or arrow, else the

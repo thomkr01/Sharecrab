@@ -195,7 +195,7 @@ pub fn moves(path: &Path) -> bool {
     }
     let file = || std::fs::File::open(path).map(BufReader::new).ok();
     match inside(path) {
-        Some(image::ImageFormat::WebP) => file().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()) && file().is_some_and(|f| pictures_in_webp(f, 2) > 1),
+        Some(image::ImageFormat::WebP) => file().is_some_and(|f| pictures_in_webp(f, 2) > 1),
         Some(image::ImageFormat::Png) => file().and_then(|f| ::png::Decoder::new(f).read_info().ok()).is_some_and(|d| d.info().animation_control.is_some_and(|a| a.num_frames > 1)),
         // (None is unpacked for that, however large they are.)
         Some(image::ImageFormat::Gif) => file().and_then(|f| ::gif::Decoder::new(f).ok()).is_some_and(|mut all| (0..2).all(|_| matches!(all.next_frame_info(), Ok(Some(_))))),
