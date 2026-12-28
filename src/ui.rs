@@ -543,6 +543,9 @@ impl App {
         if replay(&s) != replay(&before) {
             crate::native::renew_replay();
         }
+        if s.disable_logging != before.disable_logging {
+            crate::applog::set_enabled(!s.disable_logging);
+        }
         cx.notify();
     }
 

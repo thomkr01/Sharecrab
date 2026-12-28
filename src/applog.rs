@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static OFF: AtomicBool = AtomicBool::new(false);
+pub static OFF: AtomicBool = AtomicBool::new(false);
 static FILE: Mutex<Option<(String, std::fs::File)>> = Mutex::new(None);
 
 pub fn set_enabled(on: bool) {

@@ -167,10 +167,7 @@ impl App {
 
     /// The log, and settings and history as one file.
     pub(super) fn backup_part(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
-        let log = App::with(cx, |app, on: bool, _, cx| {
-            app.edit(cx, |s| s.disable_logging = !on);
-            crate::applog::set_enabled(on);
-        });
+        let log = App::put(cx, |s, on: bool| s.disable_logging = !on);
         let open_log = btn("Open").tip("Open the log folder").click(|_, _| {
             let _ = std::fs::create_dir_all(crate::applog::folder());
             tasks::open_path(&crate::applog::folder());

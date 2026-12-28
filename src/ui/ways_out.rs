@@ -285,3 +285,16 @@ fn a_series_fills_no_window() {
         assert_eq!(app.ocr.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["0", "asked for", "newest"]);
     });
 }
+
+#[test]
+fn the_log_follows_its_setting() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::the_log_follows_its_setting").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        for off in [true, false] {
+            app.edit(cx, |s| s.disable_logging = off);
+            assert_eq!(crate::applog::OFF.load(std::sync::atomic::Ordering::SeqCst), off);
+        }
+    });
+}
