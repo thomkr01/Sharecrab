@@ -420,7 +420,8 @@ struct Duplicator {
     /// The area's newest pixels, kept on the graphics card.
     latest: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
     /// Where latest is copied to be read by the processor (the older, non-direct path).
-    staging: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    /// For reading a picture back, made with the first one that is.
+    staging: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     /// The area's top-left corner on the screen.
     origin: (i32, i32),
     /// The recorded area, relative to its monitor.
@@ -459,6 +460,10 @@ struct Duplicator {
     listed: bool,
     /// A program had the screen to itself (exclusive full screen) when that was last looked at.
     alone: (bool, Instant),
+    /// The newest picture is one that came in a pause.
+    in_pause: bool,
+    /// When a turned screen's reader was looked for last.
+    tried: Instant,
     /// The older screen copy, while it's needed.
     older: Option<crate::capture::GdiGrabber>,
 }
@@ -558,6 +563,21 @@ pub fn window_picture(window: PickedWindow, frame: Rect, cursor: bool) -> Option
     image::RgbaImage::from_raw(frame.w as u32, frame.h as u32, px).filter(|_| ok)
 }
 
+/// How much of an area of this size, whose corner is at `origin`, is on `screen`. (None: on any.)
+#[cfg(any(windows, test))]
+fn still_shown((w, h): (i32, i32), origin: (i32, i32), screen: Option<Rect>) -> (i32, i32) {
+    screen.map_or((w, h), |s| ((s.x + s.w - origin.0).clamp(0, w), (s.y + s.h - origin.1).clamp(0, h)))
+}
+
+#[test]
+fn a_turned_screen_shows_less_of_the_area() {
+    let screen = |x, w, h| Some(Rect { x, y: 0, w, h });
+    assert_eq!(still_shown((1920, 1080), (0, 0), None), (1920, 1080));
+    assert_eq!(still_shown((1920, 1080), (-1920, 0), screen(-1920, 1920, 1080)), (1920, 1080));
+    assert_eq!(still_shown((1920, 1080), (-1080, 0), screen(-1080, 1080, 1920)), (1080, 1080));
+    assert_eq!(still_shown((400, 300), (1000, 1000), screen(0, 800, 600)), (0, 0));
+}
+
 #[cfg(windows)]
 impl Duplicator {
     /// The window's pictures when one is wanted; the screen's otherwise, or when Windows can't give them.
@@ -632,24 +652,8 @@ impl Duplicator {
         area: Rect,
         screen_hdr: Option<(f32, f32)>,
     ) -> Option<Duplicator> {
-        use windows::Win32::Graphics::Direct3D11::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
         let latest = crate::os::card::texture(&device, area.w as u32, area.h as u32, false)?;
-        let sd = D3D11_TEXTURE2D_DESC {
-            Width: area.w as u32,
-            Height: area.h as u32,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging: Option<ID3D11Texture2D> = None;
-        unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, reaches: (area.x + area.w, area.y + area.h), hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0, film: None, apart: 8, listed: false, alone: (false, Instant::now()), older: None })
+        Some(Duplicator { from, device, ctx, latest, staging: None, origin, area, meta: Vec::new(), pointer: None, has_copy: false, reaches: (area.x + area.w, area.y + area.h), hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None, moves: false, late: 0, film: None, apart: 8, listed: false, alone: (false, Instant::now()), older: None, in_pause: false, tried: Instant::now() })
     }
 
     fn is_window(&self) -> bool {
@@ -747,6 +751,7 @@ impl Duplicator {
     /// last call? A changed area is copied (on the graphics card) to be read with `read`.
     /// None: the screen can't be read now (screen mode change, secure desktop, graphics card gone...).
     fn poll(&mut self, cursor: bool) -> Option<bool> {
+        self.in_pause = false;
         // (Windows goes on saying that nothing is new.)
         crate::os::card::fault(&self.device).ok()?;
         if self.is_window() {
@@ -773,7 +778,14 @@ impl Duplicator {
         self.note_asks();
         // (After a question of an administrator nothing is open: it's tried again.)
         let none = self.film.is_none() && matches!(self.from, Source::Screen(None, _));
+        let before = (self.newest, self.in_pause);
         let read = !(none || self.is_window() || self.film.is_some() || self.asked()) || self.poll(cursor).is_some();
+        self.in_pause = before.1 || self.newest != before.0;
+        // (A window that isn't shown brings no other picture, and the one that is here is from the pause.)
+        if self.in_pause && self.reaches != (0, 0) && matches!(&self.from, Source::Window(w) if !w.window.shown()) {
+            self.blank();
+            self.reaches = (0, 0);
+        }
         self.has_copy &= read;
         read
     }
@@ -1085,10 +1097,30 @@ impl Duplicator {
         if self.older.is_none() {
             self.older = crate::capture::GdiGrabber::new(self.area.w, self.area.h);
         }
+        let (w, h) = self.on_screen();
+        if (w, h) != (self.area.w, self.area.h) {
+            self.blank();
+        }
         let Some(g) = self.older.as_mut() else { return false };
         let px = g.grab(self.origin.0, self.origin.1, false);
-        unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
+        if w > 0 && h > 0 {
+            let part = windows::Win32::Graphics::Direct3D11::D3D11_BOX { left: 0, top: 0, front: 0, right: w as u32, bottom: h as u32, back: 1 };
+            unsafe { self.ctx.UpdateSubresource(&self.latest, 0, Some(&part), px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
+        }
         true
+    }
+
+    /// How much of the area its screen shows now. (Beside a turned or smaller one is another, which nobody records.)
+    fn on_screen(&self) -> (i32, i32) {
+        still_shown((self.area.w, self.area.h), self.origin, self.screen)
+    }
+
+    /// A pause goes on and there is no reader: look for one, a turned screen once a second.
+    fn again(&mut self) {
+        if !self.turned() || self.tried.elapsed() >= Duration::from_secs(1) {
+            self.tried = Instant::now();
+            self.reopen();
+        }
     }
 
     /// Copy the area's newest picture (top-down B,G,R,X rows) into `dst`.
@@ -1104,9 +1136,16 @@ impl Duplicator {
     fn read_from(&mut self, from: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, dst: &mut [u8]) -> bool {
         use windows::Win32::Graphics::Direct3D11::*;
         unsafe {
-            self.ctx.CopyResource(&self.staging, from);
+            if self.staging.is_none() {
+                let mut same = D3D11_TEXTURE2D_DESC::default();
+                from.GetDesc(&mut same);
+                let to_read = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..same };
+                let _ = self.device.CreateTexture2D(&to_read, None, Some(&mut self.staging));
+            }
+            let Some(staging) = &self.staging else { return false };
+            self.ctx.CopyResource(staging, from);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            if self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
+            if self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
                 return false;
             }
             let (w, h) = (self.area.w as usize, self.area.h as usize);
@@ -1116,7 +1155,7 @@ impl Duplicator {
             for y in 0..h {
                 dst[y * row..][..row].copy_from_slice(&src[y * pitch..][..row]);
             }
-            self.ctx.Unmap(&self.staging, 0);
+            self.ctx.Unmap(staging, 0);
             true
         }
     }
@@ -1454,7 +1493,6 @@ pub struct Direct {
     ring_side: u32,
     stood_in: bool,
     stand_in_at: Option<Instant>,
-    tried: Instant,
     d: Duplicator,
     _trim: mf::Trim,
 }
@@ -1505,7 +1543,6 @@ impl Direct {
             ring_side: 0,
             stood_in: false,
             stand_in_at: None,
-            tried: Instant::now(),
             _trim: mf::Trim(d.device.clone()),
             d,
         })
@@ -1535,9 +1572,9 @@ impl Direct {
         if !self.d.turned() || crate::os::card::fault(&self.d.device).is_err() {
             return None;
         }
-        if self.tried.elapsed() >= Duration::from_secs(1) {
-            self.tried = Instant::now();
-            if self.d.reopen() || crate::os::pc::asks_for_administrator() {
+        if self.d.tried.elapsed() >= Duration::from_secs(1) {
+            self.d.tried = Instant::now();
+            if crate::os::pc::asks_for_administrator() || self.d.reopen() {
                 return None;
             }
         }
@@ -1566,7 +1603,7 @@ impl Direct {
     fn answer(&mut self) {
         if !self.d.rest(self.cursor) {
             self.stood_in = false;
-            self.d.reopen();
+            self.d.again();
         }
     }
 
@@ -1690,7 +1727,7 @@ fn capture_loop(
             last_taken = None;
             if let Some(d) = dupe.as_mut() {
                 if !d.rest(cursor) {
-                    d.reopen();
+                    d.again();
                 }
             }
             continue;
