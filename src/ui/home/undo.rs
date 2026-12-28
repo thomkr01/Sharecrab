@@ -179,6 +179,18 @@ impl App {
         }
     }
 
+    /// These files are where they were before they were deleted, and as they were: their captures come back.
+    pub(in crate::ui) fn out_of_the_bin(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.binned).into_iter().partition(|(.., i)| ids.contains(&i.id));
+        self.binned = stay;
+        // (One that was taken in again meanwhile is there already.)
+        let there: HashSet<_> = self.items.iter().map(|i| crate::os::files::one_name(Path::new(&i.path))).collect();
+        let back: Vec<_> = back.into_iter().filter(|(.., i)| !there.contains(&crate::os::files::one_name(Path::new(&i.path)))).map(|(_, next, i)| (next, i)).collect();
+        if !back.is_empty() {
+            self.come_back(back, &HashMap::new(), None, mpsc::channel().0, cx);
+        }
+    }
+
     /// Into the list, the history's file and all copies of it, and the text of their pictures. `rest` gets the text of
     /// the others. How many came back.
     fn come_back(&mut self, removed: Vec<(Option<u64>, Item)>, imported: &HashMap<String, u64>, text: Option<mpsc::Receiver<Known>>, rest: mpsc::Sender<Known>, cx: &mut Context<Self>) -> usize {

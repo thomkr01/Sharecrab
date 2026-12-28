@@ -75,7 +75,8 @@ impl App {
         self.search.forget(&ids);
         let from: HashSet<u64> = gone.values().map(|(id, _)| *id).collect();
         let leave = self.items.iter().filter(|i| from.contains(&i.id) && !i.deletable()).map(|i| i.id).collect();
-        self.remove_items(&leave, None, cx);
+        let left = self.remove_items(&leave, None, cx);
+        self.binned.extend(left.into_iter().filter_map(|(next, i)| Some((gone.get(&crate::os::files::one_name(Path::new(&i.path)))?.1?, next, i))));
         if small.iter().all(|(_, was)| was.is_some()) && !self.looked.goes_on() {
             small.iter().for_each(|(p, _)| self.file_seen(p.clone(), false, cx));
             self.forget_small(small, cx);

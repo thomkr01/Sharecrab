@@ -150,6 +150,7 @@ impl App {
         let focus = cx.focus_handle();
         let mut app = App {
             gone: Default::default(),
+            binned: Vec::new(),
             looked: Default::default(),
             watches_shown: false,
             thumbs: Thumbs::new(shared.wake.clone()),
@@ -684,15 +685,20 @@ impl App {
         self.looked.running += 1;
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
         let held = self.thumbs.held(false);
-        let job = faults::background(cx.background_executor(), Code::Background, move || (paths.into_iter().filter(|p| !Path::new(p).exists()).collect(), crate::thumbs::changed(held)));
+        let binned: Vec<_> = self.binned.iter().map(|(was, _, i)| (i.id, *was, i.path.clone())).collect();
+        let job = faults::background(cx.background_executor(), Code::Background, move || {
+            let back: Vec<u64> = binned.into_iter().filter(|(_, was, path)| crate::thumbs::stamp(path) == Some(*was)).map(|b| b.0).collect();
+            (paths.into_iter().filter(|p| !Path::new(p).exists()).collect(), crate::thumbs::changed(held), back)
+        });
         let index = self.reader.is_some().then(|| self.index.clone());
         cx.spawn(async move |this, cx| {
             let seen = job.await;
             let _ = this.update(cx, |app: &mut App, cx| {
                 app.looked.running -= 1;
                 app.looked.all = Some(std::time::Instant::now());
-                let Some((gone, changed)) = seen else { return };
+                let Some((gone, changed, back)) = seen else { return };
                 app.saved_over(changed, cx);
+                app.out_of_the_bin(&back, cx);
                 if *app.gone != gone {
                     // Those that are back get their small pictures now.
                     for back in app.gone.difference(&gone) {
