@@ -9,6 +9,7 @@ use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
 mod details;
+mod ends;
 mod moving;
 mod soft;
 pub use details::metadata;
@@ -157,8 +158,8 @@ pub const MADE: &str = "sharecrab-made-";
 
 /// A GIF, with a limit on what one picture of it may take. (The library has none of its own, and 43
 /// bytes can ask for 17 GB.)
-pub(crate) fn gif(path: &Path) -> Result<image::codecs::gif::GifDecoder<std::io::BufReader<std::fs::File>>, String> {
-    let file = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
+pub(crate) fn gif(path: &Path) -> Result<image::codecs::gif::GifDecoder<ends::Ends>, String> {
+    let file = ends::Ends::open(path).map_err(|e| e.to_string())?;
     let mut decoder = image::codecs::gif::GifDecoder::new(file).map_err(|e| e.to_string())?;
     decoder.set_limits(image::Limits::default()).map_err(|e| e.to_string())?;
     Ok(decoder)
