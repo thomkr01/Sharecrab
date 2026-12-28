@@ -69,18 +69,21 @@ impl App {
     }
 
     /// The window comes to the front for what was just put into it, or once no fullscreen program is there any more.
-    pub(super) fn come_up(&mut self, cx: &Cx) {
+    pub(super) fn come_up(&mut self, cx: &mut Context<Self>) {
         self.front_later = true;
         self.come_up_now(cx);
     }
 
     /// The second half, looked at again after each capture and every minute.
-    pub(super) fn come_up_now(&mut self, cx: &Cx) {
+    pub(super) fn come_up_now(&mut self, cx: &mut Context<Self>) {
+        if self.update_later && !crate::native::busy() {
+            self.show_update_window(cx);
+        }
         // (Not into a capture either, which tells when it is over.)
         if self.front_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
             self.front_later = false;
             // (Unless it was opened and answered meanwhile.)
-            if self.qr.is_some() || !self.after_upload.is_empty() || !self.before_view.is_empty() {
+            if self.qr.is_some() || !self.ocr.is_empty() || !self.after_upload.is_empty() || !self.before_view.is_empty() {
                 self.bring_to_front(cx);
             }
         }
@@ -97,9 +100,11 @@ impl App {
         if in_a_game {
             crate::native::message(if copied { "Text copied" } else { title }, &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()));
         }
-        // (Behind one that is still open: words can be typed in it.)
-        wait_behind(&mut self.ocr, true, OcrView { title, text, copied, link: 0, by_itself }, |v| v.by_itself);
-        if !in_a_game {
+        // (Behind one that is still open: words can be typed in it. Only one of the same kind gives way to a newer one.)
+        wait_behind(&mut self.ocr, true, OcrView { title, text, copied, link: 0, by_itself }, |v| v.by_itself && v.title == title);
+        if crate::native::busy() {
+            self.front_later = true;
+        } else if !in_a_game {
             self.bring_to_front(cx);
         }
     }

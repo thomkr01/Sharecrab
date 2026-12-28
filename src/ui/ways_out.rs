@@ -310,6 +310,36 @@ fn the_log_follows_its_setting() {
     });
 }
 
+/// (It would lie over what is captured.)
+#[test]
+fn a_text_waits_for_the_capture() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_text_waits_for_the_capture").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        crate::actions::set_busy(&app.shared, true);
+        app.show_text("What the picture shows", "one".into(), false, false, cx);
+        app.show_update_window(cx);
+        assert!(app.front_later && app.update_later, "it came up into the capture");
+        crate::actions::set_busy(&app.shared, false);
+        app.handle_events(cx);
+        assert!(!app.front_later && !app.update_later);
+    });
+}
+
+#[test]
+fn a_text_and_an_answer_both_wait() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::a_text_and_an_answer_both_wait").is_none() {
+        return;
+    }
+    in_a_window(|app, cx| {
+        for (title, text) in [("Text from your screenshot", "open"), ("Text from your screenshot", "text"), ("What the picture shows", "answer")] {
+            app.show_text(title, text.into(), false, true, cx);
+        }
+        assert_eq!(app.ocr.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["open", "text", "answer"]);
+    });
+}
+
 /// The window waits for no drive: the editor stays as it is until the edit is saved, and keeps what couldn't be.
 #[test]
 fn an_edit_is_saved_beside_the_window() {

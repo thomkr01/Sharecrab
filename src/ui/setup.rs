@@ -171,6 +171,7 @@ impl App {
             failure: Vec::new(),
             failure_covered: false,
             front_later: false,
+            update_later: false,
             failure_told: None,
             ticking: false,
             unseen: false,

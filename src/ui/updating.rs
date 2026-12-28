@@ -301,7 +301,8 @@ impl App {
     /// else inside the app, brought forward.
     pub(super) fn show_update_window(&mut self, cx: &mut Context<Self>) {
         self.update_hidden = false;
-        if crate::gamecap::fullscreen_foreground().is_some() {
+        self.update_later = crate::native::busy();
+        if self.update_later || crate::gamecap::fullscreen_foreground().is_some() {
             return;
         }
         if visible(self.hwnd) {

@@ -157,6 +157,8 @@ pub struct App {
     failure_covered: bool,
     /// Something wants the window in front, and a fullscreen program is there.
     front_later: bool,
+    /// The question about an update came during a capture: it is asked after it.
+    update_later: bool,
     failure_told: Option<(String, Instant)>,
     /// Drawn again shortly: a toast goes, the recording's time runs.
     ticking: bool,
