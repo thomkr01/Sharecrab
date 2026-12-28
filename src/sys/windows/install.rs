@@ -1757,9 +1757,10 @@ pub(crate) mod setup {
                         // (Clickable once they can be seen.)
                         if after > 0.3 {
                             buttons = buttons.child(self.button("Close", Close, cx));
-                            if self.installing {
+                            // (After a first installation that failed there is nothing to open.)
+                            if self.installing && (result.is_ok() || self.places.exe().is_file()) {
                                 buttons = buttons.child(self.button("Open Sharecrab", Open, cx));
-                            } else if let Err(e) = result {
+                            } else if let (false, Err(e)) = (self.installing, result) {
                                 buttons = buttons.child(self.button(if e.contains('\n') { "Close and remove" } else { "Try again" }, Start, cx));
                             }
                         }
