@@ -104,8 +104,14 @@ impl Plane {
     pub fn cut(&self, pictures: Vec<Picture>, r: Rect) -> Option<RgbaImage> {
         let area = self.desk.shown(self.area_of(r)?)?;
         let p = area.part;
-        if self.desk.whole_screen(area.screen).overlap(&p) == Some(p) {
-            return Some(image::imageops::crop_imm(&pictures.get(area.screen)?.image, p.x as u32, p.y as u32, p.width as u32, p.height as u32).to_image());
+        let whole = self.desk.whole_screen(area.screen);
+        if whole.overlap(&p) == Some(p) {
+            let image = pictures.into_iter().nth(area.screen)?.image;
+            // (All of it is the picture already.)
+            if p == whole && image.dimensions() == (p.width as u32, p.height as u32) {
+                return Some(image);
+            }
+            return Some(image::imageops::crop_imm(&image, p.x as u32, p.y as u32, p.width as u32, p.height as u32).to_image());
         }
         Some(self.cut_across(pictures, area))
     }
