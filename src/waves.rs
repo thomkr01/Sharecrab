@@ -32,7 +32,7 @@ impl Waves {
         let (tracks, done, stop) = (waves.tracks.clone(), waves.done.clone(), waves.stop.clone());
         std::thread::spawn(move || {
             // (A track that can't be read stays flat.)
-            let _ = read(&path, &tracks, &stop);
+            crate::faults::caught(crate::faults::Code::Action, || read(&path, &tracks, &stop));
             done.store(true, Ordering::Release);
         });
         waves
