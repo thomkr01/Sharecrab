@@ -138,6 +138,17 @@ pub fn says(code: Code) -> String {
     format!("{}. Error code: {}.", code.what(), code.text())
 }
 
+impl Fault {
+    /// The same with the reason, where there is one.
+    pub fn says(&self) -> String {
+        if self.why.is_empty() { says(self.code) } else { with_code(self.code, &self.why) }
+    }
+}
+
+fn with_code(code: Code, why: &str) -> String {
+    format!("{}. Error code: {}.", why.trim_end_matches('.'), code.text())
+}
+
 /// The same for an error that such a window says beside its work: `why` with its code, which the log gets too.
 #[track_caller]
 pub fn noted(code: Code, why: &str) -> String {
@@ -145,7 +156,7 @@ pub fn noted(code: Code, why: &str) -> String {
         return says;
     }
     log(code, why);
-    format!("{}. Error code: {}.", why.trim_end_matches('.'), code.text())
+    with_code(code, why)
 }
 
 /// The same for a job that can fail with an error too.
@@ -273,6 +284,13 @@ fn broke_off(info: &std::panic::PanicHookInfo, earlier: &dyn Fn(&std::panic::Pan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_window_says_why_too() {
+        let fault = |why: &str| Fault { code: Code::Delete, why: why.into() }.says();
+        assert_eq!(fault("Another program uses a.mp4."), format!("Another program uses a.mp4. Error code: {}.", Code::Delete.text()));
+        assert_eq!(fault(""), says(Code::Delete));
+    }
 
     fn breaks_off() -> i32 {
         std::panic::resume_unwind(Box::new(()))

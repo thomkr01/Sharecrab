@@ -62,7 +62,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
         let (to, said) = async_channel::unbounded();
         crate::faults::tell_through(move |told| {
             let says = match told {
-                crate::faults::Told::Fault(fault) => crate::faults::says(fault.code),
+                crate::faults::Told::Fault(fault) => fault.says(),
                 crate::faults::Told::Says(says) => {
                     crate::applog::line(&format!("Error: {says}"));
                     says
