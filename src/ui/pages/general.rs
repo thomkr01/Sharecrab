@@ -239,7 +239,8 @@ impl App {
         }
         let added = history::add_to_list(&mut self.items, r.history.clone());
         history::change(move |all| _ = history::add_missing(all, r.history.clone()));
-        let done = format!("Backup restored: {what}{added} history item{}.", s_of(added));
+        let unread = if r.unread == 0 { String::new() } else { format!(" {} of its items couldn't be read.", r.unread) };
+        let done = format!("Backup restored: {what}{added} history item{}.{unread}", s_of(added));
         if off.is_empty() {
             self.toast(done, false);
         } else {

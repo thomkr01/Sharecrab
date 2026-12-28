@@ -40,6 +40,8 @@ pub struct Restored {
     /// The text of the file (see `Settings::restored`).
     pub settings: Option<String>,
     pub history: Vec<crate::history::Item>,
+    /// Lines of the history that couldn't be read.
+    pub unread: usize,
 }
 
 /// Read a Sharecrab backup. Returns None when the file isn't one (it may be a ShareX backup).
@@ -65,10 +67,8 @@ pub fn read(from: &Path) -> Result<Option<Restored>, String> {
     if let Some(t) = &settings_text {
         crate::settings::Settings::parse(t).map_err(|e| format!("the settings in it can't be read: {e}"))?;
     }
-    let history = history_text
-        .map(|t| crate::history::parse(&t))
-        .unwrap_or_default();
-    Ok(Some(Restored { settings: settings_text, history }))
+    let (history, unread) = history_text.map(|t| crate::history::parse_all(&t)).unwrap_or_default();
+    Ok(Some(Restored { settings: settings_text, history, unread }))
 }
 
 #[cfg(test)]
@@ -107,6 +107,11 @@ mod tests {
         assert!(export("closed", "history.jsonl").is_err() && export("settings.json", "closed").is_err());
         assert_eq!(std::fs::read(&to).unwrap(), made);
         assert_eq!(super::read(&to).unwrap().unwrap().history.len(), 1);
+        // A line that nobody can read is told.
+        std::fs::write(file("lines.jsonl"), format!("{line}\n{{\"id\": 2, \"ki\n")).unwrap();
+        export("settings.json", "lines.jsonl").unwrap();
+        let r = super::read(&to).unwrap().unwrap();
+        assert_eq!((r.history.len(), r.unread), (1, 1));
         // One wrong byte in the history's part.
         let name = b"history.jsonl";
         let at = made.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 4;

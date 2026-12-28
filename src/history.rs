@@ -256,7 +256,14 @@ fn removes(path: &str) -> bool {
 /// The items in a history file's text: later lines with the same id replace earlier ones,
 /// and a line with an empty path removes the item.
 pub fn parse(text: &str) -> Vec<Item> {
-    read_lines(text).lines.into_iter().map(|(item, _)| item).collect()
+    parse_all(text).0
+}
+
+/// The same, and how many lines couldn't be read.
+pub fn parse_all(text: &str) -> (Vec<Item>, usize) {
+    let read = read_lines(text);
+    let unread = read.damaged.iter().filter(|l| **l != copies::LOST).count() + read.unread.len();
+    (read.lines.into_iter().map(|(item, _)| item).collect(), unread)
 }
 
 fn read_lines(text: &str) -> Lines<'_> {
