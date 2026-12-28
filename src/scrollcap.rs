@@ -408,9 +408,9 @@ pub mod bar {
         format!("Keep holding and scroll \u{00B7} {height} px \u{00B7} let go to finish")
     }
 
-    /// The longest texts there can be, for as much room as the widest one needs.
+    /// The longest texts there can be, for as much room as the widest one needs. (The arrow to the side is the widest.)
     pub fn longest() -> [String; 4] {
-        [status(true, 30_000, 999, false), status(false, 30_000, 999, false), status(true, 30_000, 999, true), holding(30_000)].map(|text| format!("\u{2193} {text}"))
+        [status(true, 30_000, 999, false), status(false, 30_000, 999, false), status(true, 30_000, 999, true), holding(30_000)].map(|text| format!("\u{2192} {text}"))
     }
 
     /// The text on the bar.
