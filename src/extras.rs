@@ -207,7 +207,8 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
                 _ => next = Some(p),
             }
         } else if is.is_file() {
-            let name = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            // (On Linux a name can have a backslash in it.)
+            let name = p.strip_prefix(base).unwrap_or(&p).iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
             return Some(Ok((p, name)));
         }
     })
@@ -459,5 +460,16 @@ mod tests {
         let long = zip::ZipArchive::new(std::fs::File::open(&made).unwrap()).unwrap().by_index_raw(0).unwrap().size();
         std::fs::remove_file(&made).unwrap();
         assert_eq!(long, (4 << 30) + 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_backslash_is_a_part_of_the_name() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-backslash-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join(r"in/a\x2db"), "x").unwrap();
+        let names: Vec<_> = super::files_of(&dir).map(|f| f.unwrap().1).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, [r"in/a\x2db"]);
     }
 }
