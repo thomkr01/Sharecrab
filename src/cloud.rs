@@ -506,8 +506,9 @@ fn in_pieces(file: &Outgoing, to: &str, piece: u64, waits: &[u64], has: Asks) ->
     loop {
         let end = from.saturating_add(piece).min(file.long);
         let mut put = agent().put(to).config().http_status_as_error(false).build();
-        if from > 0 || end < file.long {
-            put = put.header("Content-Range", format!("bytes {from}-{}/{}", end.saturating_sub(1), file.long));
+        // (OneDrive wants it with each piece, also when that is the whole file.)
+        if end > from {
+            put = put.header("Content-Range", format!("bytes {from}-{}/{}", end - 1, file.long));
         }
         let mut longer = 0;
         let why = match send(put, end - from, file.part(from, end)?) {
@@ -868,11 +869,11 @@ pub mod tests {
         // Google gets it in one go, and says itself how far it came.
         let (sent, asked) = pieces_to(250, &[0], google_has, &[cut(), says(308, "Range: bytes=0-99\r\n", ""), done.clone()]);
         assert_eq!(sent.unwrap()["id"], "x1");
-        assert_eq!(asked, ["put all 250", "put */250 0", "put 100-249/250 150"]);
+        assert_eq!(asked, ["put 0-249/250 250", "put */250 0", "put 100-249/250 150"]);
         // It had nothing yet, and then everything: only its answer was lost.
         let (sent, asked) = pieces_to(250, &[0, 0], google_has, &[busy.clone(), says(308, "", ""), done[..done.len() - 5].to_string(), done.clone()]);
         assert_eq!(sent.unwrap()["id"], "x1");
-        assert_eq!(asked, ["put all 250", "put */250 0", "put all 250", "put */250 0"]);
+        assert_eq!(asked, ["put 0-249/250 250", "put */250 0", "put 0-249/250 250", "put */250 0"]);
     }
 
     /// The sign-in runs out while a file goes up: the link is made with a new one. One that lasts is used again.
@@ -896,7 +897,8 @@ pub mod tests {
                     assert_eq!(done.unwrap().1, "x1");
                     let used: Vec<_> = asked.join().unwrap().iter().filter_map(|r| Some(r.split_once("authorization: bearer ")?.1.lines().next()?.to_string())).collect();
                     assert_eq!(used, ["one", second], "google: {google}");
-                    assert!(!sent.join().unwrap()[0].contains("bearer"));
+                    let sent = sent.join().unwrap();
+                    assert!(!sent[0].contains("bearer") && sent[0].contains("content-range: bytes 0-4194304/4194305"));
                 }
             }
         });
