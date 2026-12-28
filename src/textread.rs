@@ -108,7 +108,7 @@ pub fn read_here(img: &image::RgbaImage) -> String {
 /// `may`: is now a good moment for this picture? `told`: how many are read, of how many.
 pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, told: impl Fn(usize, usize)) {
     const AFTER_CAPTURE: Duration = Duration::from_secs(3);
-    const ASK_AGAIN: Duration = Duration::from_secs(5);
+    const ASK_AGAIN: Duration = Duration::from_secs(60);
     const UNUSED: Duration = Duration::from_secs(20);
     const LOOK_AGAIN: Duration = Duration::from_secs(600);
     // Another copy of Sharecrab may be doing this.

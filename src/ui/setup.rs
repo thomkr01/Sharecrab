@@ -6,7 +6,7 @@ use super::*;
 /// waits until the PC has mains power.
 fn good_moment(item: &Item) -> bool {
     let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
-    // (The desktop is asked last: on battery this is asked every few seconds.)
+    // (The desktop is asked last: on battery this is asked again and again.)
     (new || !crate::os::pc::on_battery()) && !crate::native::recording() && crate::gamecap::fullscreen_foreground().is_none()
 }
 
