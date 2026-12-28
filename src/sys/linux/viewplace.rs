@@ -13,15 +13,18 @@ pub fn place_now(window: &Window) -> Place {
 }
 
 /// Put this new window where the old one of the running Sharecrab is, just as big, and have that one
-/// closed. `full`: the old one fills the screen, and was at `before` until then. The new one does too then.
-pub fn take_place(new: isize, old: isize, before: Place, full: bool) -> bool {
+/// closed. `fills`: the old one fills the screen (`FULL`) or is maximised (`LARGE`), and was at `before` until then.
+/// The new one is too then.
+pub fn take_place(new: isize, old: isize, before: Place, fills: &str) -> bool {
     let [left, top, right, bottom] = before.map(|edge| px(edge as f32));
     if right > left && bottom > top {
         super::window::put(new, Bounds::new(point(left, top), size(right - left, bottom - top)));
     }
-    if full {
-        // (After it has its place, as `put` waits its turn too.)
-        super::window::fill(new);
+    // (After it has its place, as `put` waits its turn too.)
+    match fills {
+        crate::viewer::FULL => super::window::fill(new),
+        crate::viewer::LARGE => super::window::maximise(new),
+        _ => {}
     }
     super::window::raise_window(new);
     crate::native::close_in_running(old);

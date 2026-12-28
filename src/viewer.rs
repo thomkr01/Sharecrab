@@ -16,7 +16,7 @@ mod video;
 pub use files::{known, supported_file, IMAGES, VIDEOS};
 #[cfg(windows)]
 pub use program::back_from_full;
-pub use program::{run, Place, FULL};
+pub use program::{run, Place, FULL, LARGE};
 
 use crate::convert::Format;
 use crate::faults::{self, Code};
@@ -196,7 +196,8 @@ impl Viewer {
         if self.here && there && plays(&path) {
             let full = window.is_fullscreen();
             let place = if full { self.place } else { place_now(window) };
-            if let Ok(mut other) = launch(&path, Some((crate::sys::window::hwnd_of(window), place, full))) {
+            let fills = if full { FULL } else if window.is_maximized() { LARGE } else { "" };
+            if let Ok(mut other) = launch(&path, Some((crate::sys::window::hwnd_of(window), place, fills))) {
                 self.leaving = true;
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_secs(5)).await;

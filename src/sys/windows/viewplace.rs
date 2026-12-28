@@ -51,7 +51,7 @@ pub fn place_now(window: &gpui::Window) -> Place {
 /// Put a window (not shown yet) where `old` is, just as big, and close that one. True: `old`
 /// filled the screen (it has no title bar then), and was at `before` until then.
 /// (Windows tells whether it still does.)
-pub fn take_place(new: isize, old: isize, before: Place, _full: bool) -> bool {
+pub fn take_place(new: isize, old: isize, before: Place, _fills: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, IsWindow, PostMessageW, SetWindowPlacement, GWL_STYLE, WM_CLOSE, WS_CAPTION};
     unsafe {
         // (Closed meanwhile: its own place then.)

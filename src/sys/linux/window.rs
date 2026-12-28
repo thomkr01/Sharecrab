@@ -439,6 +439,10 @@ pub fn fill(hwnd: isize) {
     later(move |cx| with(hwnd, cx, |window, _| window.toggle_fullscreen()));
 }
 
+pub fn maximise(hwnd: isize) {
+    later(move |cx| with(hwnd, cx, |window, _| window.zoom_window()));
+}
+
 /// (Not on a screen that is gone.)
 fn set_place(window: &mut Window, place: Bounds<Pixels>, cx: &App) {
     if cx.displays().iter().any(|screen| screen.bounds().contains(&place.center())) {

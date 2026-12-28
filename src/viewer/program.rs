@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 /// The window whose place another program's takes fills the screen.
 pub const FULL: &str = "full";
+/// It is maximised. (Windows tells that by itself.)
+pub const LARGE: &str = "large";
 
 /// Left, top, right, bottom of a window.
 pub type Place = [i32; 4];
@@ -31,15 +33,15 @@ pub fn back_from_full(screen: Place, before: Place) -> Place {
 
 /// In a program of its own, in the place of the viewer window `instead` when there is one.
 /// `instead`: the window it takes the place of, and that one's place from before it filled the screen.
-/// Then whether it fills the screen.
-pub(super) fn launch(path: &Path, instead: Option<(isize, Place, bool)>) -> std::io::Result<crate::tasks::Started> {
-    let instead = instead.map(|(w, p, full)| [w.to_string(), p.map(|n| n.to_string()).join(","), if full { FULL.into() } else { String::new() }]);
+/// Then `FULL`, `LARGE` or nothing.
+pub(super) fn launch(path: &Path, instead: Option<(isize, Place, &str)>) -> std::io::Result<crate::tasks::Started> {
+    let instead = instead.map(|(w, p, fills)| [w.to_string(), p.map(|n| n.to_string()).join(","), fills.into()]);
     crate::sys::files::own_program()
         .and_then(|exe| crate::tasks::Started::new(std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten())))
 }
 
 /// The viewer as a program of its own, in the place of the viewer window `instead` if given.
-pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
+pub fn run(path: PathBuf, instead: Option<isize>, before: &str, fills: String) {
     let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
     let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
     let path = std::path::absolute(&path).unwrap_or(path);
@@ -81,7 +83,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
             let Ok(made) = made else { return cx.update(|cx| cx.quit()) };
             match (instead, made.update(cx, |_, window, _| crate::sys::window::hwnd_of(window))) {
                 (Some(old), Ok(new)) => {
-                    if take_place(new, old, before, full) {
+                    if take_place(new, old, before, &fills) {
                         let _ = made.update(cx, |_, window, _| window.toggle_fullscreen());
                     }
                 }
