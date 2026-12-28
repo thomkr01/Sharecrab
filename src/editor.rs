@@ -276,7 +276,13 @@ impl Editor {
     pub fn unsaved(&self) -> bool {
         // (What was drawn and deleted again leaves the picture as it was, too.)
         let as_it_was = self.last.0.as_ptr() == Arc::as_ptr(&self.base) && self.last.1 == self.shapes;
-        !(self.steps.is_saved() || as_it_was) || self.dragged() || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
+        !(self.steps.is_saved() || as_it_was) || self.dragged() || self.typed()
+    }
+
+    /// The text that is being typed changes something: one from before is another now, or a new one says something.
+    fn typed(&self) -> bool {
+        let before = self.editing.and_then(|i| self.shapes.get(i)).and_then(Shape::words);
+        self.typing.as_ref().is_some_and(|(_, text)| before.map_or(!text.trim().is_empty(), |before| before != text))
     }
 
     /// Closing it now would lose something: edits, or a new capture that isn't finished.
@@ -2488,6 +2494,17 @@ mod tests {
 
     fn white(w: u32, h: u32) -> Editor {
         Editor::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])), None, None)
+    }
+
+    #[test]
+    fn a_text_typed_again_is_a_change_only_when_it_is_another() {
+        let mut e = white(400, 300);
+        e.commit(words("Hi", pos2(50.0, 50.0), COLORS[0], 28.0));
+        e.mark_saved(7);
+        e.edit_text(0);
+        assert!(!e.unsaved());
+        e.typing.as_mut().unwrap().1.clear();
+        assert!(e.unsaved(), "an emptied text is gone");
     }
 
     /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
