@@ -64,7 +64,8 @@ impl Monitor {
                 Watch { name: name.to_string(), host: host.to_string(), answers: Vec::new() }
             })
             .collect();
-        *self.watches.lock().unwrap_or_else(|e| e.into_inner()) = watches;
+        // (A list of its own: the one before may still wait for an answer.)
+        self.watches = Arc::new(Mutex::new(watches));
         let running = Arc::new(AtomicBool::new(true));
         self.running = running.clone();
         let watches = self.watches.clone();
@@ -117,5 +118,14 @@ mod tests {
         eprintln!("router: {:?}", crate::ping::router());
         let w = super::Watch { name: "x".into(), host: "x".into(), answers: vec![Some(10.0), None, Some(20.0), Some(30.0)] };
         assert_eq!(w.summary(), (Some(20.0), 0.25));
+    }
+
+    #[test]
+    fn each_start_has_a_list_of_its_own() {
+        let mut m = super::Monitor::default();
+        let before = m.watches.clone();
+        m.start("", crate::icons::Wake::default());
+        m.stop();
+        assert!(!std::sync::Arc::ptr_eq(&before, &m.watches));
     }
 }
