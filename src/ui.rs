@@ -140,7 +140,7 @@ pub struct App {
     gone: std::rc::Rc<std::collections::HashSet<String>>,
     /// Those that left the history with their file, each as the file was and before which one it stood. It comes back
     /// when the file does, out of the system's bin.
-    binned: Vec<(crate::thumbs::Stamp, Option<u64>, Item)>,
+    binned: Vec<(crate::thumbs::Stamp, bool, Option<u64>, Item)>,
     looked: setup::Looked,
     /// `watch_shown` goes on.
     watches_shown: bool,

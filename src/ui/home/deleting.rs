@@ -71,12 +71,18 @@ impl App {
         self.undo_ends(asked);
         // (A file can be in the history more than once.)
         let of_them = self.items.iter().filter_map(|i| Some((i, gone.get(&crate::os::files::one_name(Path::new(&i.path)))?)));
+        // (All selected entries of it leave, and not only the one that stood for them.)
+        let from: HashSet<u64> = gone.values().map(|(id, _)| *id).collect();
+        let leaves = |i: &Item| !i.deletable() && (from.contains(&i.id) || self.picks.marked() && self.picks.has(i.id));
+        let leave: HashSet<u64> = of_them.clone().filter(|(i, _)| leaves(i)).map(|(i, _)| i.id).collect();
+        let stays: HashSet<String> = of_them.clone().filter(|(i, _)| !leave.contains(&i.id)).map(|(i, _)| crate::os::files::one_name(Path::new(&i.path))).collect();
         let (ids, small): (Vec<u64>, Vec<(String, Was)>) = of_them.map(|(i, (_, was))| (i.id, (i.path.clone(), *was))).unzip();
         self.search.forget(&ids);
-        let from: HashSet<u64> = gone.values().map(|(id, _)| *id).collect();
-        let leave = self.items.iter().filter(|i| from.contains(&i.id) && !i.deletable()).map(|i| i.id).collect();
         let left = self.remove_items(&leave, None, cx);
-        self.binned.extend(left.into_iter().filter_map(|(next, i)| Some((gone.get(&crate::os::files::one_name(Path::new(&i.path)))?.1?, next, i))));
+        self.binned.extend(left.into_iter().filter_map(|(next, i)| {
+            let name = crate::os::files::one_name(Path::new(&i.path));
+            Some((gone.get(&name)?.1?, stays.contains(&name), next, i))
+        }));
         if small.iter().all(|(_, was)| was.is_some()) && !self.looked.goes_on() {
             small.iter().for_each(|(p, _)| self.file_seen(p.clone(), false, cx));
             self.forget_small(small, cx);

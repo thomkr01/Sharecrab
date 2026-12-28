@@ -523,6 +523,22 @@ mod tests {
         assert_eq!(takes(5.0, 30.0), [0; 0], "the names of the columns");
         assert_eq!(takes(0.0, 1e7).len(), 10_000);
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn all_selected_entries_of_a_file_leave_with_it() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            *app.items = items(2);
+            app.items.iter_mut().for_each(|i| i.path = "/x/1.png".into());
+            app.picks.shown = Some((Page::Home, Rc::new(vec![0, 1])));
+            app.picks.set([1, 2].into(), &app.items, &HashSet::new());
+            let one = app.picked_files();
+            assert_eq!(one.len(), 1);
+            app.files_deleted(&[("/x/1.png".to_string(), (one[0].id, None))].into(), std::time::Instant::now(), cx);
+            assert!(app.items.is_empty());
+        });
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_file_in_two_spellings_is_one() {

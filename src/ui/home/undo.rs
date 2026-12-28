@@ -183,9 +183,9 @@ impl App {
     pub(in crate::ui) fn out_of_the_bin(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.binned).into_iter().partition(|(.., i)| ids.contains(&i.id));
         self.binned = stay;
-        // (One that was taken in again meanwhile is there already.)
+        // (One that was taken in again meanwhile is there already. Another entry of it that stayed is no such one.)
         let there: HashSet<_> = self.items.iter().map(|i| crate::os::files::one_name(Path::new(&i.path))).collect();
-        let back: Vec<_> = back.into_iter().filter(|(.., i)| !there.contains(&crate::os::files::one_name(Path::new(&i.path)))).map(|(_, next, i)| (next, i)).collect();
+        let back: Vec<_> = back.into_iter().filter(|(_, stayed, _, i)| *stayed || !there.contains(&crate::os::files::one_name(Path::new(&i.path)))).map(|(.., next, i)| (next, i)).collect();
         if !back.is_empty() {
             self.come_back(back, &HashMap::new(), None, mpsc::channel().0, cx);
         }
@@ -427,5 +427,23 @@ mod tests {
         list.retain(|i| i.id != 2);
         put_back(&mut list, out, &HashMap::new());
         assert_eq!(ids(&list), [4, 3, 1]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_of_two_entries_comes_out_of_the_bin() {
+        crate::ui::ways_out::in_a_window(|app, cx| {
+            let file = std::env::temp_dir().join(format!("sharecrab-bin-{:x}.pdf", crate::naming::random_u64()));
+            std::fs::write(&file, "x").unwrap();
+            let path = file.to_string_lossy().into_owned();
+            *app.items = items(&[96, 95]);
+            app.items.iter_mut().for_each(|i| i.path = path.clone());
+            let was = crate::thumbs::stamp(&path);
+            app.files_deleted(&[(path, (96, was))].into(), Instant::now(), cx);
+            assert_eq!(ids(&app.items), [95]);
+            app.out_of_the_bin(&[96], cx);
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(ids(&app.items), [96, 95]);
+        });
     }
 }

@@ -688,7 +688,7 @@ impl App {
         self.looked.running += 1;
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
         let held = self.thumbs.held(false);
-        let binned: Vec<_> = self.binned.iter().map(|(was, _, i)| (i.id, *was, i.path.clone())).collect();
+        let binned: Vec<_> = self.binned.iter().map(|(was, .., i)| (i.id, *was, i.path.clone())).collect();
         let job = faults::background(cx.background_executor(), Code::Background, move || {
             let back: Vec<u64> = binned.into_iter().filter(|(_, was, path)| crate::thumbs::stamp(path) == Some(*was)).map(|b| b.0).collect();
             (paths.into_iter().filter(|p| !Path::new(p).exists()).collect(), crate::thumbs::changed(held), back)
