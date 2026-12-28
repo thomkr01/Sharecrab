@@ -40,17 +40,23 @@ pub fn supported_file(path: &Path) -> bool {
 fn folder_files(path: &Path) -> Vec<PathBuf> {
     let Some(entries) = path.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
     let mut files: Vec<_> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).filter(|p| known(p)).collect();
-    if !files.iter().any(|p| p.file_name() == path.file_name()) {
+    if !files.iter().any(|p| same_name(p, path)) {
         files.push(path.to_path_buf());
     }
     files.sort_by_cached_key(|p| crate::sys::files::by_name(p));
     files
 }
 
+/// Two files of one folder are one: in Windows small and capital letters are alike.
+fn same_name(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| crate::os::files::one_name(Path::new(n)));
+    name(a) == name(b)
+}
+
 /// The next file in the folder and the one before; after the last comes the first.
 pub(super) fn beside(path: &Path) -> Option<[PathBuf; 2]> {
     let files = folder_files(path);
-    let at = files.iter().position(|p| p.file_name() == path.file_name())?;
+    let at = files.iter().position(|p| same_name(p, path))?;
     let n = files.len();
     (n > 1).then(|| [at + 1, at + n - 1].map(|to| files[to % n].clone()))
 }
@@ -79,6 +85,8 @@ mod tests {
         assert_eq!(step("shot 10.png", true).as_deref(), Some("clip.mp4"));
         assert_eq!(step("clip.mp4", false).as_deref(), Some("shot 10.png"));
         assert_eq!(step("gone.png", true).as_deref(), Some("shot 2.JPG"), "deleted while it was shown");
+        #[cfg(windows)]
+        assert_eq!(step("SHOT 10.PNG", false).as_deref(), Some("shot 2.JPG"), "one file, whatever its capitals");
         std::fs::remove_file(dir.join("shot 2.JPG")).unwrap();
         assert_eq!(beside(&dir.join("clip.mp4")), Some([dir.join("shot 10.png"), dir.join("shot 10.png")]), "the other one on both sides");
         std::fs::remove_file(dir.join("shot 10.png")).unwrap();
