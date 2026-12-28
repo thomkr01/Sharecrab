@@ -1687,6 +1687,43 @@ impl Direct {
     }
 }
 
+/// The part of a screen showing HDR in an area over several screens, with a reader of its own: the older screen copy
+/// has washed-out colours there.
+#[cfg(windows)]
+struct HdrBelow {
+    part: Rect,
+    from: Duplicator,
+    px: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl HdrBelow {
+    fn new(area: Rect, ready: impl Fn(Duplicator) -> Duplicator) -> Vec<HdrBelow> {
+        let parts = hdr_screens().into_iter().filter_map(|s| s.intersect(&area));
+        parts.filter_map(|part| Some(HdrBelow { part, from: ready(Duplicator::new(part, false)?), px: vec![0; (part.w * part.h * 4) as usize] })).collect()
+    }
+
+    /// Lays its newest picture over that of the older screen copy.
+    fn lay(&mut self, all: &mut [u8], area: Rect) {
+        if self.from.poll(false).is_none() {
+            self.from.has_copy = false;
+            if self.from.tried.elapsed() >= Duration::from_secs(1) {
+                self.from.tried = Instant::now();
+                self.from.reopen();
+            }
+            return;
+        }
+        if self.from.screen_hdr.is_none() || !self.from.read(&mut self.px) {
+            return;
+        }
+        let (row, long) = (area.w as usize * 4, self.part.w as usize * 4);
+        let first = (self.part.y - area.y) as usize * row + (self.part.x - area.x) as usize * 4;
+        for (line, to) in self.px.chunks_exact(long).zip(all[first..].chunks_mut(row)) {
+            to[..long].copy_from_slice(line);
+        }
+    }
+}
+
 /// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -1718,6 +1755,7 @@ fn capture_loop(
     extras.tell_covered();
     let window = dupe.as_ref().is_some_and(|d| d.is_window());
     let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
+    let mut lights = if dupe.is_none() { HdrBelow::new(area, ready) } else { Vec::new() };
     let (mut last_taken, mut lost) = (None::<Instant>, None::<Instant>);
     let (mut only_driver, mut driver_gave, mut missed) = (false, false, false);
     // Since when there is no picture from the driver.
@@ -1809,7 +1847,21 @@ fn capture_loop(
             // Nothing from the driver (yet): the older way rather than nothing. (Once the driver gave a picture of a
             // game or an HDR screen, that one stands for a moment, and as long as Windows asks for an administrator.)
             if let Some(g) = gdi.as_mut() {
-                buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
+                buf.copy_from_slice(&g.grab(origin.0, origin.1, cursor && lights.is_empty())[..len]);
+                if !lights.is_empty() {
+                    lights.iter_mut().for_each(|l| l.lay(&mut buf, area));
+                    // (The pointer is on top of all.)
+                    if cursor {
+                        let px = g.compose(origin.0, origin.1, true, |bits| bits[..len].copy_from_slice(&buf));
+                        buf.copy_from_slice(&px[..len]);
+                    }
+                }
+                if let Some(d) = dupe.as_ref().filter(|d| !d.is_window()) {
+                    let (shown_w, shown_h) = d.on_screen();
+                    for (y, line) in (0..).zip(buf.chunks_exact_mut(w * 4)) {
+                        line[if y < shown_h { shown_w as usize * 4 } else { 0 }..].fill(0);
+                    }
+                }
                 filled = true;
             }
         }
