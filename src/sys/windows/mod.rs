@@ -13,6 +13,7 @@ pub mod livepick;
 pub mod mechcheck;
 pub mod native;
 pub mod opener;
+mod pickpaint;
 pub mod place;
 pub mod recbar;
 pub mod replay;

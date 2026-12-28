@@ -2526,14 +2526,12 @@ fn say(icon: u32, title: &str, text: &str) {
 
 // ---------------------------------------------------------------- region picker
 
+use super::pickpaint::{Paint, State};
 use crate::livepick::Look;
 
 struct Region {
-    bright: HDC,
-    dim: HDC,
-    back: HDC,
-    bitmaps: [HBITMAP; 3],
-    olds: [HGDIOBJ; 3],
+    /// None: there is no window (in tests).
+    paint: Option<Paint>,
     look: Look,
     w: i32,
     h: i32,
@@ -2551,40 +2549,6 @@ struct Region {
 
 thread_local! {
     static REGION: RefCell<Option<Region>> = const { RefCell::new(None) };
-}
-
-type Dib = (HDC, HBITMAP, HGDIOBJ);
-
-unsafe fn dib_from(dc: HDC, w: i32, h: i32, f: impl FnOnce(&mut [u8])) -> Dib {
-    let mut bmi: BITMAPINFO = std::mem::zeroed();
-    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB as _;
-    let mut bits: *mut c_void = null_mut();
-    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if !bits.is_null() {
-        f(std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize));
-    }
-    let mem = CreateCompatibleDC(dc);
-    let old = SelectObject(mem, bmp as _);
-    (mem, bmp, old)
-}
-
-/// The frozen picture as the picker shows it: in the picked area, and around it.
-unsafe fn bright_and_dim(dc: HDC, img: &RgbaImage) -> (Dib, Dib) {
-    let (w, h, row) = (img.width() as i32, img.height() as i32, img.width() as usize * 4);
-    let bright = dib_from(dc, w, h, |to| crate::cores::rows(to, row, |first, to| crate::cores::copy_swapped(&img.as_raw()[first * row..], to)));
-    let dim = dib_from(dc, w, h, |to| {
-        crate::cores::rows(to, row, |first, to| {
-            for (to, &[r, g, b, _]) in to.as_chunks_mut::<4>().0.iter_mut().zip(img.as_raw()[first * row..].as_chunks::<4>().0) {
-                *to = [dim_value(b), dim_value(g), dim_value(r), 255];
-            }
-        })
-    });
-    (bright, dim)
 }
 
 /// Full-screen picker over a frozen picture of the screen. `then` gets its window, that still covers the
@@ -2608,21 +2572,18 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
     capture::clicked(None);
 
     let (w, h) = (origin.w, origin.h);
-    let screen_dc = GetDC(null_mut());
-    let ((bright, b1, o1), (dim, b2, o2)) = bright_and_dim(screen_dc, img);
-    let (back, b3, o3) = dib_from(screen_dc, w, h, |_| {});
-    ReleaseDC(null_mut(), screen_dc);
-
+    // (The window goes however this ends: it covers every screen. What it shows goes with it, before `img` does.)
+    let mut covers = Covers(null_mut());
+    let Some(paint) = Paint::new(img, origin) else {
+        shared().map(|shared| shared.send(Event::Failed("There isn't enough memory to pick on the screen. Close something, then try again.".into())));
+        return None;
+    };
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     let cursor = (pt.x - origin.x, pt.y - origin.y);
     REGION.with(|r| {
         *r.borrow_mut() = Some(Region {
-            bright,
-            dim,
-            back,
-            bitmaps: [b1, b2, b3],
-            olds: [o1, o2, o3],
+            paint: Some(paint),
             look: Look::new(origin, cursor),
             w,
             h,
@@ -2641,7 +2602,7 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
 
     close_open_menus();
     let title = wide("Select a region");
-    let hwnd = CreateWindowExW(
+    covers.0 = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         class.as_ptr(),
         title.as_ptr(),
@@ -2655,6 +2616,7 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
         hinst,
         null(),
     );
+    let hwnd = covers.0;
     if !hwnd.is_null() {
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
@@ -2678,24 +2640,18 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
             DispatchMessageW(&msg);
         }
     }
-    // (From here on the window only stays as it is. It goes however this ends: it covers every screen.)
-    let _goes = Covers(hwnd);
-    let state = REGION.with(|r| r.borrow_mut().take())?;
-    for i in 0..3 {
-        let dc = [state.bright, state.dim, state.back][i];
-        SelectObject(dc, state.olds[i]);
-        DeleteObject(state.bitmaps[i] as _);
-        DeleteDC(dc);
-    }
-    state.result.map(|r| then(hwnd, Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h }))
+    // (From here on the window only stays as it is.)
+    let result = REGION.with(|r| r.borrow_mut().take())?.result;
+    result.map(|r| then(hwnd, Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h }))
 }
 
-/// The picker's window.
+/// The picker's window, with what it shows.
 struct Covers(HWND);
 
 impl Drop for Covers {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.0) };
+        REGION.with(|r| _ = r.try_borrow_mut().map(|mut r| r.take()));
     }
 }
 
@@ -2737,6 +2693,11 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     })
 }
 
+/// Something is another than before. (WM_PAINT finds out where. It comes once, however often this is said.)
+unsafe fn draws_again(hwnd: HWND) {
+    RedrawWindow(hwnd, null(), null_mut(), RDW_INTERNALPAINT);
+}
+
 unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
@@ -2753,7 +2714,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             });
             update_hover();
-            InvalidateRect(hwnd, null(), 0);
+            draws_again(hwnd);
             0
         }
         WM_LBUTTONDOWN => {
@@ -2764,7 +2725,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     st.cursor = (x, y);
                 }
             });
-            InvalidateRect(hwnd, null(), 0);
+            draws_again(hwnd);
             0
         }
         WM_LBUTTONUP => {
@@ -2798,7 +2759,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                 }
             });
-            InvalidateRect(hwnd, null(), 0);
+            draws_again(hwnd);
             0
         }
         WM_MOUSEWHEEL => {
@@ -2826,7 +2787,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => {
             if REGION.with(|r| r.borrow_mut().as_mut().is_some_and(|st| std::mem::take(&mut st.right_down))) {
                 cancel_or_reset();
-                InvalidateRect(hwnd, null(), 0);
+                draws_again(hwnd);
             }
             0
         }
@@ -2863,7 +2824,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     return 0;
                 }
                 cancel_or_reset();
-                InvalidateRect(hwnd, null(), 0);
+                draws_again(hwnd);
             } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {
                 // Still down from the hotkey that opened the picker: not meant for it.
                 if lp & crate::livepick::REPEATED != 0 {
@@ -2884,7 +2845,7 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let with = [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(*k as i32) < 0);
                 if lp & crate::livepick::REPEATED == 0 && !with {
                     DRAWS.with(|d| d.set(d.get().map(|on| !on)));
-                    InvalidateRect(hwnd, null(), 0);
+                    draws_again(hwnd);
                 }
             } else {
                 crate::livepick::move_pointer(wp as u16);
@@ -2892,14 +2853,14 @@ unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_PAINT => {
+            let changed = REGION.with(|r| r.borrow_mut().as_mut().map(|st| draw_region(st))).unwrap_or_default();
+            for Rect { x, y, w, h } in changed {
+                InvalidateRect(hwnd, &RECT { left: x, top: y, right: x + w, bottom: y + h }, 0);
+            }
+            // (Windows draws nothing outside of these places and those that it asked for itself.)
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
-            REGION.with(|r| {
-                if let Some(st) = r.borrow().as_ref() {
-                    paint_region(st);
-                    BitBlt(dc, 0, 0, st.w, st.h, st.back, 0, 0, SRCCOPY);
-                }
-            });
+            REGION.with(|r| r.borrow().as_ref().and_then(|st| st.paint.as_ref()).map(|paint| paint.show(dc)));
             EndPaint(hwnd, &ps);
             0
         }
@@ -2920,118 +2881,12 @@ fn cancel_or_reset() {
     });
 }
 
-unsafe fn paint_region(st: &Region) {
-    let dc = st.back;
-    BitBlt(dc, 0, 0, st.w, st.h, st.dim, 0, 0, SRCCOPY);
-    let [b, g, r, _] = crate::livepick::accent();
-    let accent = u32::from_be_bytes([0, b, g, r]);
-    if let Some(sel) = current_selection(st) {
-        BitBlt(dc, sel.x, sel.y, sel.w, sel.h, st.bright, sel.x, sel.y, SRCCOPY);
-        let brush = CreateSolidBrush(accent);
-        for i in 0..2 {
-            let rc = RECT { left: sel.x - i, top: sel.y - i, right: sel.x + sel.w + i, bottom: sel.y + sel.h + i };
-            FrameRect(dc, &rc, brush);
-        }
-        DeleteObject(brush as _);
-        // Selection info as the original words it: "X: … Y: … W: … H: …".
-        let label = format!(
-            " X: {} Y: {} W: {} H: {} ",
-            sel.x + st.origin.x,
-            sel.y + st.origin.y,
-            sel.w,
-            sel.h
-        );
-        draw_label(st, dc, &label, |size| st.look.label_at(sel, size));
-    }
-    // crosshair lines while not dragging
-    if st.drag_start.is_none() {
-        let pen = CreatePen(PS_DOT, 1, 0x00FFFFFF);
-        let old = SelectObject(dc, pen as _);
-        SetBkMode(dc, TRANSPARENT as _);
-        MoveToEx(dc, 0, st.cursor.1, null_mut());
-        LineTo(dc, st.w, st.cursor.1);
-        MoveToEx(dc, st.cursor.0, 0, null_mut());
-        LineTo(dc, st.cursor.0, st.h);
-        SelectObject(dc, old);
-        DeleteObject(pen as _);
-    }
-    draw_magnifier(st, dc);
-    let mut help = if PICK.with(|p| p.get()) {
-        crate::overlays::COLOUR_HINT.into()
-    } else {
-        crate::overlays::picker_hint(SCROLL_OK.with(|c| c.get()), true, DRAWS.with(|d| d.get()))
-    };
-    let line = |help: &[&str]| format!(" {} ", help.join(crate::livepick::HINT_GAP));
-    // On a narrow screen the keys before the last one, Esc, go first.
-    while help.len() > 1 && label_size(st, dc, &line(&help)).0 > st.look.screen.w {
-        help.remove(help.len() - 2);
-    }
-    draw_label(st, dc, &line(&help), |size| st.look.hint_at(size));
-}
-
-/// The zoomed square follows the pointer, and is as large on a
-/// screen with a larger scale.
-const MAGNIFIER_CELL: i32 = 10;
-const MAGNIFIER_PIXELS: i32 = 15;
-
-unsafe fn draw_magnifier(st: &Region, dc: HDC) {
-    let (cx, cy) = st.cursor;
-    let half = MAGNIFIER_PIXELS / 2;
-    let cell = st.look.px(MAGNIFIER_CELL);
-    let size = cell * MAGNIFIER_PIXELS;
-    // Pointer info under the magnifier: position and colour.
-    let px = GetPixel(st.bright, cx, cy);
-    let (r, g, b) = (px & 0xFF, (px >> 8) & 0xFF, (px >> 16) & 0xFF);
-    let info = format!(" X: {} Y: {}  #{:02X}{:02X}{:02X} ", cx + st.origin.x, cy + st.origin.y, r, g, b);
-    let (info_w, info_h) = label_size(st, dc, &info);
-    let gap = st.look.px(4);
-    let (x, y) = st.look.beside(st.cursor, (size.max(info_w), size + gap + info_h));
-    SetStretchBltMode(dc, COLORONCOLOR as _);
-    StretchBlt(dc, x, y, size, size, st.bright, cx - half, cy - half, MAGNIFIER_PIXELS, MAGNIFIER_PIXELS, SRCCOPY);
-    // Grid between the zoomed pixels and a box around the centre pixel.
-    let grid = CreatePen(PS_SOLID, 1, 0x00404040);
-    let old = SelectObject(dc, grid as _);
-    for i in 1..MAGNIFIER_PIXELS {
-        let o = i * cell;
-        MoveToEx(dc, x + o, y, null_mut());
-        LineTo(dc, x + o, y + size);
-        MoveToEx(dc, x, y + o, null_mut());
-        LineTo(dc, x + size, y + o);
-    }
-    SelectObject(dc, old);
-    DeleteObject(grid as _);
-    let white = CreateSolidBrush(0x00FFFFFF);
-    let (c0, c1) = (half * cell, (half + 1) * cell);
-    FrameRect(dc, &RECT { left: x + c0, top: y + c0, right: x + c1 + 1, bottom: y + c1 + 1 }, white);
-    FrameRect(dc, &RECT { left: x - 1, top: y - 1, right: x + size + 1, bottom: y + size + 1 }, white);
-    DeleteObject(white as _);
-    draw_label(st, dc, &info, |_| (x, y + size + gap));
-}
-
-unsafe fn label_size(st: &Region, dc: HDC, text: &str) -> (i32, i32) {
-    let old = SelectObject(dc, st.look.font as _);
-    let w = wide(text);
-    let mut sz = SIZE { cx: 0, cy: 0 };
-    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
-    SelectObject(dc, old);
-    let pad = st.look.px(8);
-    (sz.cx + pad, sz.cy + pad)
-}
-
-/// A label, put where `at` says for its size.
-unsafe fn draw_label(st: &Region, dc: HDC, text: &str, at: impl FnOnce((i32, i32)) -> (i32, i32)) {
-    let (lw, lh) = label_size(st, dc, text);
-    let ((x, y), pad) = (at((lw, lh)), st.look.px(8) / 2);
-    let rc = RECT { left: x, top: y, right: x + lw, bottom: y + lh };
-    let bg = CreateSolidBrush(0x00202020);
-    FillRect(dc, &rc, bg);
-    DeleteObject(bg as _);
-    let old = SelectObject(dc, st.look.font as _);
-    SetBkMode(dc, TRANSPARENT as _);
-    SetTextColor(dc, 0x00FFFFFF);
-    let w = wide(text);
-    TextOutW(dc, x + pad, y + pad, w.as_ptr(), w.len() as i32 - 1);
-    SelectObject(dc, old);
+/// Where the picture is another now.
+unsafe fn draw_region(st: &mut Region) -> Vec<Rect> {
+    let (area, picks) = (current_selection(st), PICK.with(|p| p.get()));
+    let help = if picks { crate::overlays::COLOUR_HINT.into() } else { crate::overlays::picker_hint(SCROLL_OK.with(|c| c.get()), true, DRAWS.with(|d| d.get())) };
+    let state = State { look: &st.look, cursor: st.cursor, area, lines: st.drag_start.is_none(), help };
+    st.paint.as_mut().map(|paint| paint.draw(&state)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -3041,11 +2896,7 @@ mod wheel_tests {
     unsafe fn picker(drag: Option<(i32, i32)>, cursor: (i32, i32)) {
         REGION.with(|r| {
             *r.borrow_mut() = Some(Region {
-                bright: null_mut(),
-                dim: null_mut(),
-                back: null_mut(),
-                bitmaps: [null_mut(); 3],
-                olds: [null_mut(); 3],
+                paint: None,
                 look: Look::on(vec![(Rect { x: 0, y: 0, w: 500, h: 800 }, 96), (Rect { x: 500, y: 0, w: 500, h: 800 }, 96)], cursor),
                 w: 1000,
                 h: 800,
@@ -3141,19 +2992,10 @@ pub fn measure_picker() -> Option<PickerFacts> {
         let (w, h) = (800i32, 600i32);
         // Every pixel its own colour, on a 200-grey middle (so the dimming can be read).
         let img = RgbaImage::from_fn(w as u32, h as u32, |x, y| image::Rgba([((x * 7 + y) % 200) as u8 + 20, ((y * 5 + x / 3) % 200) as u8 + 20, 200, 255]));
-        let screen = GetDC(null_mut());
-        let ((bright, b1, o1), (dim_dc, b2, o2)) = bright_and_dim(screen, &img);
-        let mut back_bits: *mut u8 = null_mut();
-        let (back, b3, o3) = dib_from(screen, w, h, |px| back_bits = px.as_mut_ptr());
-        ReleaseDC(null_mut(), screen);
         let origin = Rect { x: 0, y: 0, w, h };
         let win = Rect { x: 560, y: 380, w: 200, h: 150 };
         let mut st = Region {
-            bright,
-            dim: dim_dc,
-            back,
-            bitmaps: [b1, b2, b3],
-            olds: [o1, o2, o3],
+            paint: Some(Paint::new(&img, origin)?),
             look: Look::on(vec![(origin, 96)], (200, 150)),
             w,
             h,
@@ -3168,12 +3010,9 @@ pub fn measure_picker() -> Option<PickerFacts> {
             front: None,
         };
         REGION.with(|r| *r.borrow_mut() = None);
-        paint_region(&st);
-        GdiFlush();
-        let px = |x: i32, y: i32| {
-            let p = back_bits.add(((y * w + x) * 4) as usize);
-            [*p.add(2), *p.add(1), *p]
-        };
+        draw_region(&mut st);
+        let paint = st.paint.as_ref()?;
+        let px = |x: i32, y: i32| paint.shows(x, y);
         // Dimming: a spot away from the pointer, its lines, the labels and the magnifier.
         let (sx, sy) = (100, 450);
         let orig = img.get_pixel(sx as u32, sy as u32);
@@ -3202,19 +3041,8 @@ pub fn measure_picker() -> Option<PickerFacts> {
         update_hover();
         let st = REGION.with(|r| r.borrow_mut().take())?;
         let window_hover = st.hover == Some(win);
-        for i in 0..3 {
-            let dc = [st.bright, st.dim, st.back][i];
-            SelectObject(dc, st.olds[i]);
-            DeleteObject(st.bitmaps[i] as _);
-            DeleteDC(dc);
-        }
         Some(PickerFacts { dim, magnifier, magnified: colours.len(), window_hover })
     }
-}
-
-/// How bright the region picker keeps what's outside the selection (one colour channel).
-pub fn dim_value(v: u8) -> u8 {
-    (v as u16 * 4 / 5) as u8
 }
 
 #[cfg(test)]

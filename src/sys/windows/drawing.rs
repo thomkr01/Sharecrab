@@ -2,7 +2,7 @@
 //! picker, which goes once this one is over. The helper thread asks for it and waits; its own windows
 //! and timers go on meanwhile.
 
-use super::native::dim_value;
+use super::pickpaint::dim_value;
 use super::window;
 use crate::capture::Rect;
 use crate::frozen::{self, Answer, Drawn, On, Screen};
