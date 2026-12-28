@@ -254,21 +254,20 @@ fn due_after(next: i64, t: i64, step: i64) -> i64 {
 
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
 pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
-    let frames = crate::imgtools::gif(from)?.into_frames();
+    let mut frames = crate::imgtools::gif(from)?.into_frames();
     let read = std::fs::File::open(from).map_err(|e| e.to_string())?;
-    let repeat = gif::DecodeOptions::new().read_info(std::io::BufReader::new(read)).map_err(|e| e.to_string())?.repeat();
+    let mut said = gif::DecodeOptions::new().read_info(std::io::BufReader::new(read)).map_err(|e| e.to_string())?;
     let (start, end) = ((start * S) as i64, if end > start { (end * S) as i64 } else { i64::MAX });
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
-    let (mut at, mut all, mut kept, mut last) = (0i64, 0, 0, 0i64);
-    // One picture at a time: all of a long GIF take gigabytes.
-    for f in frames {
+    let (mut at, mut kept, mut last) = (0i64, 0, 0i64);
+    // One picture at a time: all of a long GIF take gigabytes. (Those after the end are only counted.)
+    while let Some(f) = Some(()).filter(|()| at < end).and_then(|()| frames.next()) {
         let f = f.map_err(|e| e.to_string())?;
-        all += 1;
         // (As the viewer plays it.)
         let len = (crate::pace::stays(&f).as_micros() * 10) as i64;
         let (from_t, to_t) = (at, at + len);
         at = to_t;
-        if to_t <= start || from_t >= end {
+        if to_t <= start {
             continue;
         }
         let img = f.buffer();
@@ -282,7 +281,8 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
         kept += 1;
     }
     let mut rec = rec.ok_or("nothing of the GIF is in that time")?;
-    rec.repeat = repeat;
+    rec.repeat = said.repeat();
+    let all = std::iter::from_fn(|| said.next_frame_info().ok().flatten().map(drop)).count();
     rec.finish(to, last, false)?;
     Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
