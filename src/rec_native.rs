@@ -2057,7 +2057,7 @@ fn encode_gif(
         }
     };
     let _ = ready.send(Ok("built-in GIF encoder".into()));
-    let mut shrink = crate::shrink::Shrink::new(true);
+    let mut shrink = crate::shrink::Shrink::for_gif();
     let (mut end, mut cut) = (0, None);
     for f in frames {
         end = f.time;

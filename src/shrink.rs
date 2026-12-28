@@ -10,11 +10,19 @@ pub struct Shrink {
     tools: crate::locks::Mutex<Vec<fast_image_resize::Resizer>>,
     /// Every pixel is known to be solid.
     solid: bool,
+    /// No light edge comes beside a dark line.
+    calm: bool,
 }
 
 impl Shrink {
     pub fn new(solid: bool) -> Self {
         Shrink { solid, ..Default::default() }
+    }
+
+    /// For the pictures of a GIF. (The light edges beside text are colours that a GIF has to keep too: it was up to a
+    /// quarter larger with them, and no easier to read.)
+    pub fn for_gif() -> Self {
+        Shrink { solid: true, calm: true, ..Default::default() }
     }
 
     /// Four bytes for each pixel (the last is how solid it is).
@@ -23,7 +31,8 @@ impl Shrink {
         use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
         let mut out = RgbaImage::new(to.0, to.1);
         let clear = !self.solid && px.chunks_exact(4).any(|p| p[3] != 255);
-        let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)).use_alpha(clear);
+        let filter = if self.calm { FilterType::Hamming } else { FilterType::CatmullRom };
+        let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(clear);
         let src = ImageRef::new(from.0, from.1, px, PixelType::U8x4).ok()?;
         let (high, made, tools) = (f64::from(from.1) / f64::from(to.1), AtomicBool::new(true), &self.tools);
         // (Each part looks at the rows beside its own as well, so that no edge is seen.
