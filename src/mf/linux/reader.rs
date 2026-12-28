@@ -614,6 +614,7 @@ fn opus_order(channels: usize) -> &'static [usize] {
         3 => &[0, 2, 1],
         5 => &[0, 2, 1, 3, 4],
         6 => &[0, 2, 1, 5, 3, 4],
+        7 => &[0, 2, 1, 6, 5, 3, 4],
         8 => &[0, 2, 1, 7, 5, 6, 3, 4],
         _ => &[0, 1, 2, 3, 4, 5, 6, 7],
     }
@@ -937,5 +938,12 @@ mod tests {
         };
         std::fs::remove_file(&file).unwrap();
         assert!(end.is_err());
+    }
+
+    #[test]
+    fn seven_channels_of_opus_go_to_their_places() {
+        let sent = ["FL", "FC", "FR", "SL", "SR", "BC", "LFE"];
+        let got: Vec<_> = opus_order(7).iter().take(7).map(|c| sent[*c]).collect();
+        assert_eq!(got, ["FL", "FR", "FC", "LFE", "BC", "SL", "SR"]);
     }
 }
