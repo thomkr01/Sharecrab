@@ -454,6 +454,8 @@ pub struct Stitch {
     /// After how many rows the last picture repeats.
     period: Option<usize>,
     position: i32,
+    /// In each row the parts across in which something moved with the page the last time.
+    moved: Vec<[bool; PARTS]>,
     /// The newest picture, if it couldn't be joined, and whether its surroundings were asked too.
     missed: Option<(RgbaImage, bool)>,
     /// The page at rest: a larger picture, with what is before and after the area, and the position.
@@ -506,6 +508,7 @@ impl Stitch {
             hashes,
             last: first,
             position: 0,
+            moved: Vec::new(),
             missed: None,
             rest: None,
             placed: vec![0],
@@ -553,7 +556,9 @@ impl Stitch {
             return None;
         }
         let hashes = rows(&next);
-        let Some((top, bottom, dy)) = movement(&self.hashes, &hashes) else {
+        // (Asked first: a picture in the page can itself move up or down.)
+        let moved = if self.rests(&hashes) { Some((0, 0, 0)) } else { movement(&self.hashes, &hashes) };
+        let Some((top, bottom, dy)) = moved else {
             if self.missed.as_ref().is_none_or(|(missed, _)| *missed != next) {
                 self.missed = Some((next, false));
             }
@@ -567,6 +572,24 @@ impl Stitch {
         }
         self.place(next, hashes, (top, bottom), dy);
         Some(dy.unsigned_abs())
+    }
+
+    /// The page rests, and only something in it changes by itself, like an animated picture: most of what moved with the
+    /// page before is where it was, and nearly all that changed is close together, as lines of a page aren't. (Rows
+    /// that are like the one before them look the same after a move too.)
+    fn rests(&self, now: &[Row]) -> bool {
+        let (mut stayed, mut changed, mut rows) = (0, 0, Vec::new());
+        for (i, moved) in self.moved.iter().enumerate() {
+            let new = (0..PARTS).filter(|p| moved[*p] && now[i].parts[*p] != self.hashes[i].parts[*p]).count();
+            changed += new;
+            stayed += (0..PARTS).filter(|p| moved[*p] && i > 0 && now[i].parts[*p] == self.hashes[i].parts[*p] && now[i].parts[*p] != now[i - 1].parts[*p]).count();
+            if new > 0 {
+                rows.push(i);
+            }
+        }
+        let few = rows.len() / 8;
+        let near = rows.is_empty() || (0..=few).any(|from| (rows[from + rows.len() - 1 - few] - rows[from]) * 2 < now.len());
+        self.period.is_none() && stayed > changed && near
     }
 
     /// The newest picture couldn't be joined, and `look_around` hasn't been asked yet.
@@ -676,6 +699,9 @@ impl Stitch {
             self.placed.retain(|p| p.abs_diff(at) < high);
             self.placed.push(at);
         }
+        let before = |i: usize| self.hashes.get(i.checked_add_signed(dy as isize)?);
+        let went = |i: usize, p: usize| hashes[i].detail[p] && hashes[i].parts[p] != self.hashes[i].parts[p] && before(i).is_some_and(|row| row.parts[p] == hashes[i].parts[p]);
+        self.moved = (0..hashes.len()).map(|i| std::array::from_fn(|p| went(i, p))).collect();
         self.period = period(&hashes);
         self.hashes = hashes;
         self.last = next;
@@ -803,6 +829,89 @@ impl Stitch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An animated picture in the page changes while the page rests: that is no lost join.
+    #[test]
+    fn a_page_with_an_animated_picture_rests() {
+        let page = text_page(3000);
+        let shot = |at: u32, n: i32| {
+            RgbaImage::from_fn(600, 700, |x, y| {
+                if (300..560).contains(&x) && (900..1100).contains(&(at + y)) {
+                    let v = hash([(x / 6) as i32 + n * 7, ((at + y) / 6) as i32, 3]) as u8;
+                    image::Rgba([v, v, 90, 255])
+                } else {
+                    *page.get_pixel(x, at + y)
+                }
+            })
+        };
+        let mut s = Stitch::new(shot(500, 0));
+        assert_eq!(s.add(shot(560, 1)), Some(60));
+        for n in 2..6 {
+            assert_eq!(s.add(shot(560, n)), Some(0));
+        }
+        assert_eq!((s.add(shot(680, 7)), s.height()), (Some(120), 880));
+        // One in which stripes go up isn't the page.
+        let stripes = |n: u32| {
+            let mut now = shot(680, 7);
+            (0..260).flat_map(|x| (0..200).map(move |y| (x, y))).for_each(|(x, y)| now.put_pixel(300 + x, 220 + y, image::Rgba([hash([((y + n * 9) / 4) as i32, 1, 1]) as u8, 90, 90, 255])));
+            now
+        };
+        for n in 0..4 {
+            assert_eq!((s.add(stripes(n)), s.height()), (Some(0), 880));
+        }
+        // A jump past the view is lost, and nothing of it is joined.
+        for (at, n) in [(1500, 8), (1500, 9), (1560, 10)] {
+            assert_eq!((s.add(shot(at, n)), s.height()), (None, 880), "{at}");
+        }
+        // Back where it was, it goes on.
+        assert_eq!((s.add(shot(740, 11)), s.height()), (Some(60), 940));
+    }
+
+    /// A jump is lost too while the picture stays in the view, as one at a fixed place does.
+    #[test]
+    fn a_jump_beside_a_moving_picture_that_stays_is_lost() {
+        let page = text_page(3000);
+        let shot = |at: u32, n: i32| {
+            RgbaImage::from_fn(600, 700, |x, y| {
+                if (300..560).contains(&x) && (420..660).contains(&y) {
+                    let v = hash([(x / 6) as i32 + n * 7, (y / 6) as i32, 3]) as u8;
+                    image::Rgba([v, v, 90, 255])
+                } else {
+                    *page.get_pixel(x, at + y)
+                }
+            })
+        };
+        let mut s = Stitch::new(shot(0, 0));
+        assert_eq!(s.add(shot(60, 1)), Some(60));
+        assert_eq!(s.add(shot(60, 2)), Some(0));
+        for (at, n) in [(1300, 3), (1300, 4), (2100, 5)] {
+            assert_eq!((s.add(shot(at, n)), s.height()), (None, 760), "{at}");
+        }
+    }
+
+    /// Few lines that move are the page, also beside a picture that stays in the view.
+    #[test]
+    fn a_page_with_few_lines_moves_beside_a_picture_that_stays() {
+        let page = text_page(3000);
+        let shot = |at: u32| {
+            RgbaImage::from_fn(600, 700, |x, y| {
+                let line = (at + y) / 22;
+                if (320..580).contains(&x) && (480..680).contains(&y) {
+                    let v = hash([(x / 6) as i32, y as i32, 3]) as u8;
+                    image::Rgba([v, v, 90, 255])
+                } else if line % 4 == 0 && x < if line / 4 % 4 == 0 { 600 } else { 200 } {
+                    *page.get_pixel(x, at + y)
+                } else {
+                    image::Rgba([250, 250, 252, 255])
+                }
+            })
+        };
+        let mut s = Stitch::new(shot(0));
+        for n in 1..=10 {
+            assert_eq!(s.add(shot(n * 120)), Some(120), "step {n}");
+        }
+        assert_eq!(s.height(), 1900);
+    }
 
     /// A long made-up page with a fixed header and footer, looked at through a window while it
     /// scrolls by uneven steps: joined back, it's exactly the page.
