@@ -125,6 +125,8 @@ impl App {
                         shared.send(Event::Exit { ask: false });
                     });
                 }
+                // (Linux' setup asks again and again until this copy is gone: the question stays as it is.)
+                Event::Exit { ask: false } if self.quitting && self.holds() && !crate::native::signing_out() => {}
                 Event::Exit { ask: false } => {
                     // (On the way out already, and it waits for an answer.)
                     let asks = self.quitting && self.waiting.is_some();

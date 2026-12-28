@@ -225,12 +225,21 @@ fn a_setup_waits_for_an_answer() {
         std::fs::write(&folder, "a file, where a folder can't be").unwrap();
         let settings = Settings { screenshots_folder: folder.join("in").to_string_lossy().into_owned(), ..app.shared.settings() };
         let trouble = tasks::Trouble { path: folder.join("in/a.png"), error: std::io::ErrorKind::NotADirectory.into() };
-        let held = tasks::Held::Capture(Box::new((image::RgbaImage::new(8, 8), as_it_is("Region"))), 100);
-        app.not_saved(*tasks::NotSaved::new(&trouble, &settings, "", held), cx);
+        let ask = |app: &mut App, cx: &mut Context<App>| {
+            let held = tasks::Held::Capture(Box::new((image::RgbaImage::new(8, 8), as_it_is("Region"))), 100);
+            app.not_saved(*tasks::NotSaved::new(&trouble, &settings, "", held), cx);
+        };
+        ask(app, cx);
         assert!(app.holds() && !app.quitting);
         app.shared.send(Event::Exit { ask: false });
         app.handle_events(cx);
         assert!(app.quitting && !app.forced && !app.ended, "it waits");
+        // Linux' setup asks again and again: the question stays as it is.
+        ask(app, cx);
+        app.waiting.as_mut().unwrap().shown = true;
+        app.shared.send(Event::Exit { ask: false });
+        app.handle_events(cx);
+        assert!(app.waiting.as_ref().unwrap().shown);
         let _ = std::fs::remove_file(&folder);
     });
 }

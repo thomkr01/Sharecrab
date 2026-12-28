@@ -156,7 +156,7 @@ fn remove(all: bool) -> Result<(), String> {
     let is_running = |args: &Vec<_>| !crate::viewer::is_viewer(args) && !args.iter().any(|a| a == "--uninstall");
     let runs = system::program().is_ok_and(|exe| arguments_of(&exe).iter().any(is_running));
     if runs && !crate::native::end_running() {
-        return Err("Sharecrab is still busy, with an upload for example. Close it, then try again.".into());
+        return Err("Sharecrab is still busy, with an upload for example, or it asks you something in its window. Finish that, then try again.".into());
     }
     take_away(all, |keep| system::uninstall(keep).map_err(|e| format!("Couldn't remove Sharecrab: {e:#}")))
 }
@@ -388,7 +388,7 @@ impl takeover::Place for Taking {
             card.wait_until_shown();
         }
         if !crate::native::end_running() {
-            return Err("Sharecrab is still busy.".into());
+            return Err("Sharecrab is still busy, or it asks you something in its window.".into());
         }
         if let Some(card) = &self.card {
             card.closed();
