@@ -199,10 +199,8 @@ impl App {
             self.update_ready = crate::updates::pending();
         }
         // (Not into a capture, and not over a game.)
-        self.back_later = crate::native::busy();
-        if !self.back_later && crate::gamecap::fullscreen_foreground().is_none() {
-            self.bring_to_front(cx);
-        }
+        self.back_later = true;
+        self.come_up_now(cx);
     }
 
     pub(super) fn install_now(&mut self, cx: &mut Context<Self>) {
