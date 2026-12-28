@@ -1393,7 +1393,7 @@ fn record_direct(
     let mut pace = crate::clock::Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
     // (A pause ends the first one only.)
-    let (mut last_taken, mut written_at) = (None::<Instant>, Instant::now());
+    let mut last_taken = None::<Instant>;
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
     let (mut count, mut lost) = (0u64, None);
     let mut result: Result<(), String> = Ok(());
@@ -1414,7 +1414,7 @@ fn record_direct(
             result = crate::os::card::fault(d.device());
             d.reopen();
             // (On a locked PC for hours: a picture in a video lasts 13 at most.)
-            if result.is_err() || written_at.elapsed() < Duration::from_secs(3600) {
+            if result.is_err() || !clock.stands_long(last_time) {
                 unchanged.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -1432,7 +1432,7 @@ fn record_direct(
         };
         let t = clock.ticks().max(last_time + 1);
         last_time = t;
-        (last_taken, written_at) = (Some(Instant::now()), Instant::now());
+        last_taken = Some(Instant::now());
         let sample = match mf::texture_sample(&tex, t) {
             Ok(s) => s,
             Err(e) => {
@@ -1841,7 +1841,7 @@ fn capture_loop(
         driver_gave |= filled;
         // (A picture that stays for hours breaks the file off. The older way is refused while the PC is locked, and gives
         // the last one once more.)
-        let lately = last_taken.is_none_or(|at| at.elapsed() < Duration::from_secs(3600));
+        let lately = !clock.stands_long(last_time);
         let stands = only_driver && driver_gave && lately && (gone.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) || crate::os::pc::asks_for_administrator());
         if !filled && (game || !window) && !stands {
             // Nothing from the driver (yet): the older way rather than nothing. (Once the driver gave a picture of a

@@ -101,6 +101,12 @@ impl RecClock {
         (self.elapsed().as_nanos() / 100) as i64
     }
 
+    /// The picture from `since` (-1: there is none) stands so long that it has to go out again: in an MP4 one lasts
+    /// 13 hours at most.
+    pub fn stands_long(&self, since: i64) -> bool {
+        since >= 0 && self.ticks() - since >= 3600 * 10_000_000
+    }
+
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }
@@ -206,5 +212,20 @@ mod tests {
         let off = if counted > since { counted - since } else { since - counted };
         assert!(off < Duration::from_millis(20), "counted {counted:?} after the pause, {since:?} passed");
         assert!(at >= Duration::from_millis(55), "before the pause: {at:?}");
+    }
+
+    #[test]
+    fn a_pause_does_not_hide_that_a_picture_stands_long() {
+        const HOUR: i64 = 3600 * 10_000_000;
+        let c = RecClock::default();
+        c.begin();
+        assert!(!c.stands_long(-1), "there is none yet");
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(3601));
+        *c.at.lock().unwrap() = At { start: long_ago, asked: Some(Instant::now()), ..Default::default() };
+        assert!(c.stands_long(0));
+        c.set_paused(true);
+        c.set_paused(false);
+        assert!(c.stands_long(0), "also after a pause");
+        assert!(!c.stands_long(c.ticks() - HOUR / 2));
     }
 }

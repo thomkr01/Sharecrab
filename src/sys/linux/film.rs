@@ -357,7 +357,7 @@ pub fn capture_loop(
             continue;
         }
         // (A picture that stays for many hours breaks the file off: without a film the last one goes out once more.)
-        let once_more = !any && !seen.is_empty() && last_taken.is_some_and(|at| at.elapsed() >= Duration::from_secs(3600));
+        let once_more = !any && !seen.is_empty() && clock.stands_long(last_time);
         if !once_more && !(any && films.is_some()) {
             continue;
         }
