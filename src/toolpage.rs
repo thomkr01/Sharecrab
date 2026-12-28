@@ -188,7 +188,7 @@ impl ToolPage {
         match self.files.len() {
             0 => {
                 let title = if folder { "No folder chosen" } else if tool.one_file() { "No file chosen" } else { "No files chosen" };
-                let sub = if folder { "Choose one, or drop it on the window." } else { "Or drop them on the window." };
+                let sub = if folder { "Choose one, or drop it on the window." } else if tool.one_file() { "Or drop it on the window." } else { "Or drop them on the window." };
                 card_box().child(wrap().gap(px(CARD_GAP)).child(card_head(tool.icon(), title, sub).min_w(px(200.0))).child(buttons))
             }
             1 => {
@@ -278,7 +278,7 @@ impl ToolPage {
         if tool.facts().takes == Takes::Folder {
             return btn("Choose a folder…").click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, _| app.tool_page.set_files(vec![d]))));
         }
-        btn("Choose files…").click(App::on(cx, move |_, _, cx| {
+        btn(if self.tool.one_file() { "Choose file…" } else { "Choose files…" }).click(App::on(cx, move |_, _, cx| {
             let question = move || {
                 let d = rfd::FileDialog::new();
                 let kind = match tool.facts().takes {
