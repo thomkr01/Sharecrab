@@ -958,7 +958,12 @@ mod tests {
         assert_eq!(text(b"zTXt", b"Comment\0\0", &packed("Long")), is("Comment", "Long"));
         assert_eq!(text(b"iTXt", b"Author\0\0\0no\0Forfatter\0", "Bjørn".as_bytes()), is("Author", "Bjørn"));
         assert_eq!(text(b"iTXt", b"Author\0\x01\0\0\0", &packed("Kari")), is("Author", "Kari"));
-        assert_eq!(text(b"zTXt", b"Big\0\0", &packed(&"x".repeat(1 << 20))).1.len(), 400);
+        assert_eq!(text(b"zTXt", b"Big\0\0", &packed(&"x".repeat(1 << 20))).1.chars().count(), 8001);
+        // The author stands behind a long start, also in the other kinds.
+        let long = "x".repeat(700) + "Kari";
+        assert!(text(b"tEXt", b"XML\0", long.as_bytes()).1.ends_with("Kari"));
+        let jpeg = [&b"\xff\xd8\xff\xe0\0\x04ab\xff\xfe\0\x06Boat\xff\xe1\0\x20<x:xmpmeta>"[..], b"Kari</x:xmpmeta>\xff\xda\0\x02"].concat();
+        assert_eq!(super::details::other_texts(&jpeg), [is("XMP", "<x:xmpmeta>Kari</x:xmpmeta>"), is("Comment", "Boat")]);
         assert!(super::details::png_text(b"iTXt", b"Author\0").is_none() && super::details::png_text(b"IDAT", b"a\0b").is_none());
     }
 

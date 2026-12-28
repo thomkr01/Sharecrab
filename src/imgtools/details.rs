@@ -3,10 +3,22 @@
 use super::{open, size};
 use std::path::Path;
 
+/// The start of a long text. What is left out is said. (Adobe's begins with some hundred letters that name its
+/// parts, before the author and the program.)
+fn start(text: impl IntoIterator<Item = char>, most: usize) -> String {
+    let mut text = text.into_iter();
+    let mut start: String = text.by_ref().take(most).collect();
+    if text.next().is_some() {
+        start.push('…');
+    }
+    start
+}
+
+const LONG: usize = 8000;
+
 /// A text in a part of a PNG and its name, if it's a part with a text. (It comes in three kinds.)
 pub(super) fn png_text(kind: &[u8], body: &[u8]) -> Option<(String, String)> {
-    const MOST: usize = 400;
-    let plain = |bytes: &[u8]| -> String { bytes.iter().map(|b| *b as char).take(MOST).collect() };
+    let plain = |bytes: &[u8]| start(bytes.iter().map(|b| *b as char), LONG);
     let unpacked = |bytes: &[u8]| {
         let mut all = Vec::new();
         // (A few bytes can unpack to any size.)
@@ -23,14 +35,32 @@ pub(super) fn png_text(kind: &[u8], body: &[u8]) -> Option<(String, String)> {
             // (The language and the name in that language stand before it.)
             let text = rest.get(2..)?.splitn(3, |b| *b == 0).nth(2)?;
             let text = if packed { unpacked(text).into() } else { std::borrow::Cow::from(text) };
-            String::from_utf8_lossy(&text).chars().take(MOST).collect()
+            start(String::from_utf8_lossy(&text).chars(), LONG)
         }
         _ => return None,
     };
     Some((if name.is_empty() { "Text".into() } else { plain(name) }, text))
 }
 
-/// What a file says about itself: size, dates, picture size, PNG texts, camera data.
+/// The texts in the other kinds of picture: Adobe's stands as it is in all of them, and a JPEG can have comments.
+pub(super) fn other_texts(data: &[u8]) -> Vec<(String, String)> {
+    let text = |name: &str, bytes: &[u8]| (name.to_string(), start(String::from_utf8_lossy(bytes).trim_end_matches('\0').chars(), LONG));
+    let find = |what: &[u8], from: usize| memchr::memmem::find(&data[from..], what).map(|at| from + at);
+    let adobe = find(b"<x:xmpmeta", 0).and_then(|from| Some(&data[from..find(b"</x:xmpmeta>", from)? + 12]));
+    let mut texts: Vec<_> = adobe.map(|xmp| text("XMP", xmp)).into_iter().collect();
+    // (The parts of a JPEG up to its picture.)
+    let mut i = 2;
+    while let Some([0xFF, kind, a, b]) = data.get(i..i + 4).filter(|part| data.starts_with(&[0xFF, 0xD8]) && part[1] != 0xDA) {
+        let end = i + 2 + u16::from_be_bytes([*a, *b]) as usize;
+        if *kind == 0xFE {
+            texts.extend(data.get(i + 4..end).map(|comment| text("Comment", comment)));
+        }
+        i = end;
+    }
+    texts
+}
+
+/// What a file says about itself: size, dates, picture size, texts, camera data.
 pub fn metadata(path: &Path) -> Vec<(String, String)> {
     let mut v = Vec::new();
     if let Ok(m) = std::fs::metadata(path) {
@@ -56,12 +86,16 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             v.extend(png_text(&data[i + 4..i + 8], body));
             i += 12 + len;
         }
+    } else if image::guess_format(&data).is_ok() || crate::ownreaders::kind(path).is_some() {
+        v.extend(other_texts(&data));
     }
     // (Some programs write it with small faults. What can be read is shown.)
     let read = exif::Reader::new().continue_on_error(true).read_from_container(&mut std::io::Cursor::new(&data));
     if let Ok(x) = read.or_else(|e| e.distill_partial_result(|_| {})) {
-        for f in x.fields().take(80) {
-            v.push((f.tag.to_string(), f.display_value().with_unit(&x).to_string().chars().take(200).collect()));
+        v.extend(x.fields().take(80).map(|f| (f.tag.to_string(), start(f.display_value().with_unit(&x).to_string().chars(), 200))));
+        let more = x.fields().count().saturating_sub(80);
+        if more > 0 {
+            v.push(("Camera data".into(), format!("… and {more} more")));
         }
     }
     v
