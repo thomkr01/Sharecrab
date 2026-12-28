@@ -1001,6 +1001,10 @@ impl Editor {
     fn go_to(&mut self, (base, shapes, step): State) {
         self.show_base(base);
         (self.shapes, self.step) = (shapes, step);
+        // (An undone blur is taken back in a new picture that looks as the saved one.)
+        if self.steps.is_saved() {
+            self.last = (Arc::downgrade(&self.base), self.shapes.clone());
+        }
     }
 
     /// The picture is changed, after `snapshot`: only in this area, or (None) all of it.
@@ -2505,6 +2509,17 @@ mod tests {
         assert!(!e.unsaved());
         e.typing.as_mut().unwrap().1.clear();
         assert!(e.unsaved(), "an emptied text is gone");
+    }
+
+    #[test]
+    fn an_undone_redaction_leaves_it_as_it_was() {
+        let mut e = white(200, 100);
+        e.raster_op(Tool::Redact, pos2(10.0, 10.0), pos2(60.0, 60.0));
+        e.undo();
+        e.commit(Shape::new(Kind::Rect, pos2(10.0, 10.0), pos2(30.0, 40.0), STYLE));
+        e.selected = vec![0];
+        e.delete_selected();
+        assert!(!e.unsaved());
     }
 
     /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
