@@ -8,8 +8,10 @@
 //! with something in them are equal; the offset is the one most rows agree on.
 
 mod floating;
+mod pictures;
 
 use image::RgbaImage;
+use pictures::{came_in, filled, HIGH};
 
 const PARTS: usize = 16;
 /// So many rows at the lower edge of a picture are taken from the next one, if that has them.
@@ -160,16 +162,22 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
         return None;
     }
     let dy = best as i32 - h as i32;
-    let (a, b) = if dy > 0 { (a, b) } else { (b, a) };
+    // (A picture that came in on the way tells nothing about it. Where votes are for another distance too, it may be none.)
+    let clear = count * 10 >= votes.iter().sum::<usize>() * 9;
+    let pictures = if clear { came_in(a, b, dy, HIGH) } else { vec![[false; PARTS]; h] };
     let d = dy.unsigned_abs() as usize;
+    let new = |i: usize| if dy > 0 { i } else { i + d };
+    let (up, down) = if dy > 0 { (a, b) } else { (b, a) };
     let (mut matches, mut total) = (0, 0);
     for i in 0..h - d {
         for p in 0..PARTS {
-            if b[i].parts[p] == a[i].parts[p] || (!b[i].detail[p] && !a[i + d].detail[p]) {
+            if down[i].parts[p] == up[i].parts[p] || (!down[i].detail[p] && !up[i + d].detail[p]) || pictures[new(i)][p] {
                 continue;
             }
-            total += 1;
-            matches += usize::from(b[i].parts[p] == a[i + d].parts[p]);
+            let equal = down[i].parts[p] == up[i + d].parts[p];
+            // (A picture that has only begun to come in is still nearly the same.)
+            total += usize::from(equal || !clear || down[i].tone[p].abs_diff(up[i + d].tone[p]) > 10);
+            matches += usize::from(equal);
         }
     }
     (matches >= 8 && matches * 2 >= total).then_some((dy, matches * 10 >= total * 9))
@@ -396,11 +404,12 @@ fn likely(ra: &[Row], rb: &[Row], (lo, hi): (usize, usize)) -> Option<i32> {
         return Some(dy);
     }
     let edges = Edges::new(ra, rb);
-    if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]).filter(|dy| edges.tells(*dy)) {
+    // (With few rows in both pictures, a few that are alike by chance are enough votes.)
+    let enough = |dy: i32, most: usize| dy.unsigned_abs() as usize <= most;
+    if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]).filter(|dy| enough(*dy, JUMP.max(ra.len() * 3 / 4)) && edges.tells(*dy)) {
         return Some(dy);
     }
-    // (With few rows in both pictures, a few that are alike by chance are enough votes.)
-    if let Some((dy, _)) = anchor.filter(|(dy, _)| dy.unsigned_abs() as usize * 4 <= (hi - lo) * 3) {
+    if let Some((dy, _)) = anchor.filter(|(dy, _)| enough(*dy, (hi - lo) * 3 / 4)) {
         return Some(dy);
     }
     full_shift(&ra[lo..hi], &rb[lo..hi], &edges)
@@ -489,6 +498,10 @@ pub struct Stitch {
     position: i32,
     /// In each row the parts across in which something moved with the page the last time.
     moved: Vec<[bool; PARTS]>,
+    /// How many rows at the top and at the bottom stayed where they are the last time.
+    edges: (usize, usize),
+    /// Parts and rows of the page (counted as `position` is) that show a picture which came in late.
+    late: std::collections::BTreeSet<(usize, i32)>,
     /// The newest picture, if it couldn't be joined, and whether its surroundings were asked too.
     missed: Option<(RgbaImage, bool)>,
     /// The page at rest: a larger picture, with what is before and after the area, and the position.
@@ -542,6 +555,8 @@ impl Stitch {
             last: first,
             position: 0,
             moved: Vec::new(),
+            edges: (0, 0),
+            late: Default::default(),
             missed: None,
             rest: None,
             placed: vec![0],
@@ -593,7 +608,7 @@ impl Stitch {
         // (Something can have come up over the page while it rested, like a preview under the pointer. Then the picture
         // from before that has too little in common with this one, and the last one tells.)
         let since = || Some(rows(&self.last)).filter(|was| was.iter().zip(&self.hashes).any(|(a, b)| a.parts != b.parts)).and_then(|was| movement(&was, &hashes));
-        let moved = if self.rests(&hashes) { Some((0, 0, 0)) } else { movement(&self.hashes, &hashes).or_else(since) };
+        let moved = if self.rests(&hashes) { Some((0, 0, 0)) } else { movement(&self.hashes, &hashes).or_else(since).or_else(|| (self.missed.is_none() && filled(&self.hashes, &hashes)).then_some((0, 0, 0))) };
         let Some((top, bottom, dy)) = moved else {
             if self.missed.as_ref().is_none_or(|(missed, _)| *missed != next) {
                 self.missed = Some((next, false));
@@ -602,6 +617,10 @@ impl Stitch {
         };
         self.missed = None;
         if dy == 0 {
+            // (Only something at the side may stay, while all the rest goes on: then nothing came in.)
+            if !anchored_shift(&self.hashes, &hashes).is_some_and(|(by, _)| by != 0) {
+                self.note_pictures(&hashes, 0, HIGH);
+            }
             // (The scroll bar can have moved. The next picture is compared with this one, also there.)
             self.last = next;
             return Some(0);
@@ -717,6 +736,7 @@ impl Stitch {
     }
 
     fn place(&mut self, next: RgbaImage, hashes: Vec<Row>, (top, bottom): (usize, usize), dy: i32) {
+        self.take_pictures(&hashes, dy);
         self.position += dy;
         self.upward = dy < 0;
         let stride = next.width() as usize * 4;
@@ -748,6 +768,9 @@ impl Stitch {
             self.placed.retain(|p| p.abs_diff(at) < high);
             self.placed.push(at);
         }
+        self.edges = (top, bottom);
+        // (On the way back, what comes in at the edge can be a header.)
+        self.note_pictures(&hashes, dy, if was == (self.above, self.below) { usize::MAX } else { 1 });
         let before = |i: usize| self.hashes.get(i.checked_add_signed(dy as isize)?);
         let went = |i: usize, p: usize| hashes[i].detail[p] && hashes[i].parts[p] != self.hashes[i].parts[p] && before(i).is_some_and(|row| row.parts[p] == hashes[i].parts[p]);
         self.moved = (0..hashes.len()).map(|i| std::array::from_fn(|p| went(i, p))).collect();
@@ -870,7 +893,10 @@ impl Stitch {
         self.body.range_mut(there..there + from.len()).zip(from).for_each(|(to, v)| *to = *v);
     }
 
-    pub fn finish(self) -> RgbaImage {
+    pub fn finish(mut self) -> RgbaImage {
+        // (These came in at the end. The page didn't move any more.)
+        let late: Vec<_> = std::mem::take(&mut self.late).into_iter().collect();
+        self.write_late(&late);
         let long = RgbaImage::from_raw(self.last.width(), self.height(), self.body.into()).unwrap_or_default();
         if self.sideways { turned(&long) } else { long }
     }
@@ -1339,6 +1365,107 @@ mod tests {
     }
 
     /// A preview comes up under the pointer while the page rests, and more of it changes than stays. Then it goes on with the page.
+    /// Pictures come in while the page scrolls or rests, at once or paler at first. They are whole in the long one.
+    #[test]
+    fn a_page_goes_on_while_its_pictures_come_in() {
+        let page = |high: u32, there: f32| {
+            RgbaImage::from_fn(700, high, move |x, y| match (y % 420).checked_sub(60) {
+                Some(row @ ..340) if (30..670).contains(&x) => {
+                    let of = |k: u32| ((x * k + row * 3) / 40 % 7 * 30 + hash([(x / 60) as i32, (row / 45) as i32, (y / 420 * 3 + k) as i32]) % 60) as f32;
+                    image::Rgba([1, 2, 3, 0].map(|k| if k == 0 { 255 } else { (230. + (of(k) - 230.) * there) as u8 }))
+                }
+                None if y % 22 < 14 && (30..500).contains(&x) && hash([(x / 3) as i32, y as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        for steps in [[(0, 1.), (60, 1.), (140, 1.), (200, 1.)], [(0, 0.), (0, 1.), (90, 1.), (150, 1.)], [(3, 0.3), (17, 0.7), (45, 1.), (105, 1.)], [(0, 0.02), (7, 0.1), (45, 0.5), (45, 1.)]] {
+            for down in [true, false] {
+                let place = |at: u32| if down { at } else { 400 - at };
+                let mut s = Stitch::new(crop(&page(1200, 0.), place(0), 700));
+                let mut was = 0;
+                for (at, there) in steps {
+                    assert_eq!(s.add(crop(&page(1200, there), place(at), 700)), Some(at - was), "{steps:?} {at} {down}");
+                    was = at;
+                }
+                // (What went out of the view before stays as it was.)
+                let (long, whole) = (s.finish(), crop(&page(1200, 1.), place(was).min(place(0)), 700 + was));
+                assert_eq!(long.dimensions(), whole.dimensions());
+                let seen = if down { was..was + 700 } else { 0..700 };
+                assert!(seen.clone().all(|y| (0..700).all(|x| long.get_pixel(x, y) == whole.get_pixel(x, y))), "{steps:?} {down}");
+            }
+        }
+    }
+
+    /// What comes up over an even part of the page, and doesn't go with it, isn't a picture of the page.
+    #[test]
+    fn what_comes_up_over_the_page_is_not_in_it() {
+        let page = RgbaImage::from_fn(700, 1600, |x, y| {
+            let text = (150..450).contains(&x) && y % 22 < 14 && hash([(x / 3) as i32, y as i32, 5]) % 3 == 0;
+            image::Rgba(if text { [30, 30, 40, 255] } else { [250, 250, 252, 255] })
+        });
+        let shot = |at: u32, over: Option<(u32, u32, u32, u32)>| {
+            let mut shot = crop(&page, at, 700);
+            if let Some((left, top, w, h)) = over {
+                let dots = RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 3) as u8, (y * 5) as u8, (hash([x as i32 / 4, y as i32 / 4, 1]) % 90) as u8, 255]));
+                image::imageops::replace(&mut shot, &dots, left.into(), top.into());
+            }
+            shot
+        };
+        let joined = |shots: &[(u32, Option<(u32, u32, u32, u32)>)]| {
+            let mut s = Stitch::new(shot(shots[0].0, shots[0].1));
+            shots[1..].iter().for_each(|(at, over)| assert!(s.add(shot(*at, *over)).is_some(), "{at}"));
+            s.finish()
+        };
+        // A preview while the page rests, also when the page then goes on with it.
+        let preview = Some((470, 200, 200, 120));
+        assert!(joined(&[(0, None), (60, None), (60, preview), (60, None), (120, None)]) == crop(&page, 0, 820));
+        // A header that slides in on the way back.
+        let header = Some((0, 0, 700, 90));
+        for step in [15, 30, 60] {
+            let back = (1..4).map(|n| (300 - n * step, header));
+            let all: Vec<_> = [0, 100, 200, 300].map(|at| (at, None)).into_iter().chain(back).chain([(300, None), (400, None)]).collect();
+            assert!(joined(&all) == crop(&page, 0, 1100), "{step}");
+        }
+        // A button in the margin stays only where the last picture has it.
+        for step in [15, 40, 60] {
+            let all: Vec<_> = (0..9).map(|n| (n * step, (n > 2).then_some((600, 300, 60, 60)))).collect();
+            let (long, up) = (joined(&all), 3 * step + 300);
+            assert!((up..up + step).all(|y| (600..660).all(|x| long.get_pixel(x, y) == page.get_pixel(x, y))), "{step}");
+        }
+    }
+
+    /// A picture that comes into an even column beside a list that stays: the page moved, and it isn't known how far.
+    #[test]
+    fn a_picture_at_the_edge_is_no_rest() {
+        let shot = |at: u32| {
+            RgbaImage::from_fn(700, 700, |x, y| match x {
+                0..200 if y % 22 < 14 && hash([(x / 3) as i32, y as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                220.. if y + at >= 700 => image::Rgba([(x / 3) as u8, (y + at) as u8, (hash([x as i32 / 9, (y + at) as i32 / 9, 2]) % 99) as u8, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        let mut s = Stitch::new(shot(0));
+        assert_eq!(s.add(shot(60)), None);
+        assert_eq!(s.add(shot(0)), Some(0));
+    }
+
+    /// An even bar that comes into view isn't a picture that came in: the page moved.
+    #[test]
+    fn a_bar_at_the_end_is_not_a_picture() {
+        let page = RgbaImage::from_fn(700, 1400, |x, y| match y {
+            900.. => image::Rgba([0, 110, 170, 255]),
+            _ if x < 200 && y % 22 < 14 && hash([(x / 3) as i32, (y % 22) as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+            _ => image::Rgba([250, 250, 252, 255]),
+        });
+        // (The list at the side stays.)
+        let shot = |at: u32| {
+            let mut shot = crop(&page, at, 700);
+            image::imageops::replace(&mut shot, &image::imageops::crop_imm(&page, 0, 0, 200, 700).to_image(), 0, 0);
+            shot
+        };
+        assert_eq!(Stitch::new(shot(100)).add(shot(400)), None);
+    }
+
     #[test]
     fn a_page_goes_on_with_a_preview_that_came_up() {
         let ink = |x: u32, y: u32, of: i32| y % 22 < 14 && hash([(x / 3) as i32, y as i32, of]) % 3 == 0;
