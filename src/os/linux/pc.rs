@@ -84,7 +84,7 @@ pub fn name() -> String {
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let system = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map_or("Linux", |n| n.trim_matches('"')).to_string();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "no desktop".into());
-    let shown = if std::env::var_os("WAYLAND_DISPLAY").is_some() { "Wayland" } else { "X11" };
+    let shown = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()) { "Wayland" } else { "X11" };
     format!("{system} ({desktop}, {shown}, {})", std::env::consts::ARCH)
 }
 
