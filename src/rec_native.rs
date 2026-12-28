@@ -1489,7 +1489,6 @@ pub struct Direct {
     /// The webcam's picture and the ring at the last look for a change.
     cam_seen: u64,
     ring_seen: Option<Ring>,
-    ring_was: Option<Ring>,
     ring_now: Option<Ring>,
     ring_look: Option<RingLook>,
     /// The width of the ring's picture.
@@ -1542,7 +1541,6 @@ impl Direct {
             cam_now: 0,
             cam_seen: 0,
             ring_seen: None,
-            ring_was: None,
             ring_now: None,
             ring_look: None,
             ring_side: 0,
@@ -1661,7 +1659,6 @@ impl Direct {
                 let (x, y) = ring.corner(self.ring_side);
                 p.mark(whole, x, y);
             }
-            self.ring_was = self.ring_now;
             if self.cursor {
                 if let (Some(p), Some((cx, cy))) = (&self.patch, crate::capture::cursor_top_left()) {
                     // The pointer's square, clipped to the area: copy it out, draw the pointer
