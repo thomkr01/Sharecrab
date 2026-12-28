@@ -170,7 +170,7 @@ fn leads_back(base: &Path, link: &Path) -> std::io::Result<bool> {
 
 /// The files in a folder and in those below it, with their names in the package. Each is looked for only when it is
 /// asked for: one that is gone by then is left out. One that can't be looked at is an error: the package would seem whole.
-fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), String>> + '_ {
+fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, Vec<u8>), String>> + '_ {
     let mut below = Vec::new();
     let mut next = Some(base.to_path_buf());
     // (Gone, and not with the whole drive; or a link that leads to itself.)
@@ -207,22 +207,22 @@ fn files_of(base: &Path) -> impl Iterator<Item = Result<(PathBuf, String), Strin
                 _ => next = Some(p),
             }
         } else if is.is_file() {
-            // (On Linux a name can have a backslash in it.)
-            let name = p.strip_prefix(base).unwrap_or(&p).iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
+            // (On Linux a name can have a backslash in it, and be no text at all.)
+            let name = p.strip_prefix(base).unwrap_or(&p).iter().map(|part| part.as_encoded_bytes()).collect::<Vec<_>>().join(&b'/');
             return Some(Ok((p, name)));
         }
     })
 }
 
 /// Packs one file. It is read piece by piece: a recording can be larger than the memory.
-fn pack<W: std::io::Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, (file, name): &(PathBuf, String)) -> Result<(), String> {
+fn pack<W: std::io::Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, (file, name): &(PathBuf, Vec<u8>)) -> Result<(), String> {
     use std::io::Read;
     let from = std::fs::File::open(file).map_err(|e| e.to_string())?;
     // (One that grows meanwhile is packed as long as it was. From 4 GB on, it needs more room for its size, and
     // what can't be made smaller gets a little larger.)
     let long = from.metadata().map_err(|e| e.to_string())?.len();
     let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(long > 3 << 30);
-    zip.start_file(name.as_str(), how).map_err(|e| e.to_string())?;
+    zip.start_file_with_options(how.name(name)).map_err(|e| e.to_string())?;
     std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, from.take(long)), zip).map(drop).map_err(|e| e.to_string())
 }
 
@@ -291,6 +291,20 @@ mod tests {
         super::read_by(other.args(["--exact", "extras::tests::the_other_program", "--nocapture"]).env("SHARECRAB_TEST_QR", "1"), img)
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_in_an_old_encoding_stay_apart() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab-old-names-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [&b"\xdf\xed.txt"[..], b"\xc0\xef.txt"] {
+            std::fs::write(dir.join(std::ffi::OsStr::from_bytes(name)), "x").unwrap();
+        }
+        let made = super::zip_folder(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(made.unwrap()).unwrap();
+    }
+
     /// What can't be read is said: the package would look whole. A broken link holds nothing.
     #[cfg(unix)]
     #[test]
@@ -303,7 +317,7 @@ mod tests {
         symlink(dir.join("nowhere"), dir.join("broken")).unwrap();
         symlink(dir.join("round"), dir.join("round")).unwrap();
         let may = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert!(super::files_of(&dir).map(Result::unwrap).map(|(_, name)| name).eq(["locked/b"]));
+        assert!(super::files_of(&dir).map(Result::unwrap).map(|(_, name)| name).eq([b"locked/b"]));
         may(0o444);
         // (The system's own user may enter it all the same.)
         let kept_out = std::fs::metadata(locked.join("b")).is_err();
@@ -387,6 +401,7 @@ mod tests {
         let right = right.finish().unwrap().into_inner();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&got)).unwrap();
         for (file, name) in &all {
+            let name = std::str::from_utf8(name).unwrap();
             let mut data = Vec::new();
             zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
             assert!(data == std::fs::read(file).unwrap(), "{name}");
@@ -444,7 +459,7 @@ mod tests {
         symlink(all.join("packed/one"), dir.join("two/across")).unwrap();
         let mut names: Vec<_> = super::files_of(&dir).take(100).map(|f| f.unwrap().1).collect();
         names.sort();
-        assert_eq!(names, ["one/a", "one/across/b", "there/c", "two/across/a", "two/b"]);
+        assert_eq!(names, ["one/a", "one/across/b", "there/c", "two/across/a", "two/b"].map(|n| n.as_bytes()));
         std::fs::remove_dir_all(&all).unwrap();
     }
 
@@ -470,6 +485,6 @@ mod tests {
         std::fs::write(dir.join(r"in/a\x2db"), "x").unwrap();
         let names: Vec<_> = super::files_of(&dir).map(|f| f.unwrap().1).collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(names, [r"in/a\x2db"]);
+        assert_eq!(names, [br"in/a\x2db"]);
     }
 }
