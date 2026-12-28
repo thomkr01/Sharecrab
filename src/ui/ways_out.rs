@@ -558,3 +558,23 @@ fn a_said_line_waits_once_for_the_next_start() {
     });
 }
 
+/// Each part of Settings is a place of its own.
+#[test]
+fn back_returns_to_the_part_of_settings() {
+    if crate::oldfiles::in_a_folder_of_its_own("ui::ways_out::back_returns_to_the_part_of_settings").is_none() {
+        return;
+    }
+    in_a_window(|app, _| {
+        let of = |name: &str| SETTINGS.iter().position(|p| p.name == name).unwrap();
+        let parts = ["Image", "Hotkeys", "Appearance", "Capture"].map(of);
+        parts.iter().for_each(|i| app.open_settings(*i));
+        for i in parts.iter().rev().skip(1) {
+            app.go_back();
+            assert_eq!(app.settings_index(), *i);
+        }
+        app.go_back();
+        assert!(app.page == Page::Home);
+        app.go_forward();
+        assert_eq!(app.settings_index(), parts[0]);
+    });
+}

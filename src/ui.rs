@@ -148,8 +148,8 @@ pub struct App {
     /// Keys go here while no text box has them.
     focus: FocusHandle,
     page: Page,
-    /// The pages (and stats filters) seen before, for going back and forward.
-    nav: crate::nav::Nav<(Page, crate::stats_filter::Filter)>,
+    /// The pages (with the part of Settings and the stats filter) seen before, for going back and forward.
+    nav: crate::nav::Nav<places::Place>,
     toasts: Vec<Toast>,
     /// What went wrong with nobody told yet, and the last thing told as a Windows notification.
     failure: Vec<String>,
@@ -649,7 +649,7 @@ impl App {
     pub fn refilter(&mut self, f: impl FnOnce(&mut crate::stats_filter::Filter)) {
         let before = self.place();
         f(&mut self.stats_page.filter);
-        if !self.stats_page.filter.same(&before.1) && !before.1.half_done() {
+        if !self.stats_page.filter.same(&before.filter) && !before.filter.half_done() {
             self.nav.leave(before);
         }
     }

@@ -75,6 +75,24 @@ impl Page {
     }
 }
 
+/// What Back and Forward return to.
+#[derive(Clone)]
+pub(super) struct Place {
+    page: Page,
+    /// Which part of Settings is shown.
+    part: usize,
+    pub(super) filter: crate::stats_filter::Filter,
+}
+
+impl Place {
+    fn title(&self) -> &'static str {
+        match SETTINGS.get(self.part) {
+            Some(part) if self.page == Page::AppSettings => part.name,
+            _ => self.page.title(),
+        }
+    }
+}
+
 impl App {
     pub(super) fn go(&mut self, page: Page) {
         if page == self.page {
@@ -110,20 +128,20 @@ impl App {
     }
 
     /// What's seen right now.
-    pub(super) fn place(&self) -> (Page, crate::stats_filter::Filter) {
-        (self.page, self.stats_page.filter.clone())
+    pub(super) fn place(&self) -> Place {
+        Place { page: self.page, part: self.settings_part, filter: self.stats_page.filter.clone() }
     }
 
-    pub(super) fn show_place(&mut self, (page, filter): (Page, crate::stats_filter::Filter)) {
+    pub(super) fn show_place(&mut self, Place { page, part, filter }: Place) {
         self.settings_search.clear();
-        self.page = page;
+        (self.page, self.settings_part) = (page, part);
         self.stats_page.filter = filter;
     }
 
     /// Drop places that can't be returned to: an editor that's closed.
     pub(super) fn tidy_nav(&mut self) {
         let open = self.editor.is_some();
-        self.nav.keep(|p| p.0 != Page::Editor || open);
+        self.nav.keep(|p| p.page != Page::Editor || open);
     }
 
     /// Back to what was seen before the last click; without any, home.
@@ -215,19 +233,22 @@ impl App {
         match SETTINGS[i].show {
             Part::Page(p) => self.go(p),
             _ => {
-                self.settings_part = i;
+                // (Before the part changes: Back returns to the one that was open.)
                 if self.page != Page::AppSettings {
                     self.go(Page::AppSettings);
+                } else if self.settings_part != i {
+                    self.nav.leave(self.place());
                 }
+                self.settings_part = i;
             }
         }
     }
 
     /// The button on a page's top row that goes back one step.
     pub(super) fn back_button(&self, cx: &Context<Self>) -> AnyElement {
-        let to = self.nav.previous().map(|p| p.0).unwrap_or(Page::Home);
-        let same = to == self.page;
-        let label = if same { "Back".to_string() } else { format!("Back to {}", to.title()) };
+        let to = self.nav.previous().map_or("Gallery", Place::title);
+        let same = to == self.place().title();
+        let label = if same { "Back".to_string() } else { format!("Back to {to}") };
         let tip = if same { "Back to how this page was (mouse back button, Esc or Alt+Left)" } else { "Mouse back button, Esc or Alt+Left" };
         let back = App::on(cx, |app, _, _| app.go_back());
         bar_button("back", "\u{E72B}", label).on_click(move |_, w, cx| back(w, cx)).tip(tip).into_any_element()
