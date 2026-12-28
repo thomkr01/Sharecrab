@@ -798,28 +798,25 @@ pub fn import_previous(again: bool, then: &[PathBuf]) -> Previous {
     let own = crate::folders::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir());
     let moved = crate::sharex_import::find_local().filter(|p| Some(name(p)) != own.as_deref().map(name));
     let bases: Vec<PathBuf> = moved.into_iter().chain(own).collect();
-    let Some(base) = bases.first() else {
-        return Previous::default();
+    let named = || {
+        let text = std::fs::read_to_string(bases.first()?.join("ApplicationConfig.json")).ok()?;
+        let v = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()?;
+        // (A folder of another system is none here, and no drive to wait for.)
+        Some(crate::sharex_import::custom_folders(&v).filter(|p| p.is_absolute()).collect::<Vec<_>>())
     };
+    // (Those that were away are known, also when ShareX is gone by now.)
+    let named = if again && !then.is_empty() { then.to_vec() } else { named().unwrap_or_default() };
     let (mut roots, mut away) = (bases.iter().map(|b| b.join("Screenshots")).collect::<Vec<_>>(), Vec::new());
     roots.retain(|r| !again && r.exists());
-    if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
-            // (A folder of another system is none here, and no drive to wait for.)
-            for root in crate::sharex_import::custom_folders(&v).filter(|p| p.is_absolute()) {
-                if again && !then.is_empty() && !then.contains(&root) {
-                    continue;
-                }
-                if !crate::os::files::drive_there(&root) {
-                    away.push(root);
-                    continue;
-                }
-                // (One can be inside the other.)
-                roots.retain(|r| !name(r).starts_with(name(&root)));
-                if !roots.iter().any(|r| name(&root).starts_with(name(r))) {
-                    roots.push(root);
-                }
-            }
+    for root in named {
+        if !crate::os::files::drive_there(&root) {
+            away.push(root);
+            continue;
+        }
+        // (One can be inside the other.)
+        roots.retain(|r| !name(r).starts_with(name(&root)));
+        if !roots.iter().any(|r| name(&root).starts_with(name(r))) {
+            roots.push(root);
         }
     }
     let (mut own_id, mut clock) = (ids_beside(&[]), crate::naming::clock());
@@ -881,6 +878,16 @@ pub fn ids_beside(items: &[Item]) -> impl FnMut(u64) -> u64 + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_was_away_needs_no_sharex() {
+        const NAME: &str = "history::tests::a_folder_that_was_away_needs_no_sharex";
+        let Some(home) = crate::oldfiles::in_a_folder_of_its_own(NAME) else { return };
+        let shots = home.join("shots");
+        std::fs::create_dir_all(&shots).unwrap();
+        std::fs::write(shots.join("a.png"), b"png").unwrap();
+        assert_eq!(import_previous(true, &[shots]).items.len(), 1);
+    }
 
     /// (The captures in the others were listed the first time, and can have been removed since.)
     #[cfg(windows)]
