@@ -344,13 +344,16 @@ impl Viewer {
         let (path, owner) = (self.path.clone(), crate::sys::window::hwnd_of(window));
         let job = faults::background(cx.background_executor(), Code::Delete, {
             let path = path.clone();
-            move || recycle(&[&path], owner).0 == [true]
+            move || {
+                let gone = recycle(&[&path], owner).0 == [true];
+                (gone, !gone && path.is_file())
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let gone = job.await.unwrap_or(false);
+            let (gone, there) = job.await.unwrap_or((false, true));
             let _ = this.update_in(cx, |view, window, cx| {
-                if gone && view.path == path {
-                    view.path = neighbour(&path, true).unwrap_or(path);
+                if view.path == path && !there {
+                    view.path = neighbour(&path, true).filter(|_| gone).unwrap_or(path);
                     view.load(window, cx);
                 }
             });
@@ -574,9 +577,10 @@ impl Viewer {
             "escape" if window.is_fullscreen() => self.full_screen(window),
             "f11" | "f" if plain => self.full_screen(window),
             // While the next picture is read, another one is still shown: neither key then.
-            "delete" if plain && !self.pictures.waits && self.path.is_file() => {
-                self.asking = true;
-                cx.notify();
+            "delete" if plain && !self.pictures.waits => {
+                self.asking = self.path.is_file();
+                // (Gone already: it says so.)
+                if self.asking { cx.notify() } else { self.load(window, cx) }
             }
             "c" if k.modifiers.control && !e.is_held && !self.pictures.waits && !is_video(&self.path) && !matches!(self.media, Media::Note(_)) => self.copy(window, cx),
             // While the time line is held: how the video goes on when it's let go.
