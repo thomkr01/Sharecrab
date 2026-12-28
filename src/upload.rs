@@ -271,7 +271,9 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
 
 fn link_in(u: &Uploader, answer: &str) -> Result<String, String> {
     let template = if u.url_template.trim().is_empty() { "{response}" } else { &u.url_template };
-    fill(template, answer).filter(|l| is_link(l)).ok_or_else(|| "the server answered, but no link was found in its answer".into())
+    // (The name of the file can have spaces in it. Plain text with spaces can be a message.)
+    let link = fill(template, answer).map(|l| if template.contains("{json:") { l.replace(' ', "%20") } else { l });
+    link.filter(|l| is_link(l)).ok_or_else(|| "the server answered, but no link was found in its answer".into())
 }
 
 pub fn is_link(text: &str) -> bool {
@@ -354,6 +356,7 @@ pub mod tests {
         assert_eq!(fill("{json:files[0].url}", r).unwrap(), "u1");
         let link = |template: &str, answer| link_in(&Uploader { url_template: template.into(), ..Default::default() }, answer).ok();
         assert_eq!(link("", " https://x.test/a.png\n").unwrap(), "https://x.test/a.png");
+        assert_eq!(link("{json:url}", r#"{"url":"https://x.test/my file.png"}"#).unwrap(), "https://x.test/my%20file.png");
         // "Delete the file after uploading" trusts this: only a whole link is one.
         for (template, answer) in [("", "<html>Log in</html>"), ("", "https://x.test/a b"), ("", ""), ("https://x.test/{json:id}", r), ("{json:files[0].url}", r), ("{regex:1}", r)] {
             assert_eq!(link(template, answer), None, "{template} {answer}");
