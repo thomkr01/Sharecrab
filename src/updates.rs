@@ -267,9 +267,9 @@ fn agent_name() -> String {
 
 /// A page as text (200 only).
 fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    let mut resp = crate::cloud::get(agent, url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::get(agent, url, &[("User-Agent", &agent_name())]).map_err(crate::cloud::why)?;
     match resp.status().as_u16() {
-        200 => resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| e.to_string()),
+        200 => resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(crate::cloud::why),
         s => Err(format!("{url} answered {s}")),
     }
 }
@@ -289,14 +289,14 @@ fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release
     if let Some((etag, _)) = cached.filter(|(e, b)| !e.is_empty() && !b.is_empty()) {
         headers.push(("If-None-Match", etag));
     }
-    let mut resp = crate::cloud::get(agent, &url, &headers).map_err(|e| Api::Other(e.to_string()))?;
+    let mut resp = crate::cloud::get(agent, &url, &headers).map_err(|e| Api::Other(crate::cloud::why(e)))?;
     let status = resp.status().as_u16();
     let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let body = match status {
         304 => cached.map(|(_, b)| b.to_string()).ok_or_else(|| Api::Other("GitHub answered 304 without a kept answer".into()))?,
         200 => {
             let etag = header("etag").unwrap_or_default();
-            let body = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| Api::Other(e.to_string()))?;
+            let body = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| Api::Other(crate::cloud::why(e)))?;
             let _ = std::fs::create_dir_all(api_cache().parent().unwrap_or(Path::new(".")));
             let _ = std::fs::write(api_cache(), serde_json::json!({"url": url, "etag": etag, "body": body}).to_string());
             body

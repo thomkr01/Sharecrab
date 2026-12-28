@@ -65,7 +65,7 @@ fn once(from: &From, part: &Path, have: u64, shown: &dyn Fn(u64, u64)) -> Result
         Ok(resp) => resp,
         Err(ureq::Error::StatusCode(416)) if have > 0 => return Ok(()),
         Err(ureq::Error::StatusCode(s @ ..500)) => return Err(Broke::ForGood(format!("the server answered {s}"))),
-        Err(e) => return Err(Broke::Off(e.to_string())),
+        Err(e) => return Err(Broke::Off(crate::cloud::why(e))),
     };
     let says = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     let goes_on = resp.status().as_u16() == 206;
@@ -89,7 +89,7 @@ fn once(from: &From, part: &Path, have: u64, shown: &dyn Fn(u64, u64)) -> Result
     let mut reader = resp.body_mut().as_reader();
     let mut buf = vec![0u8; PIECE as usize];
     loop {
-        let n = reader.read(&mut buf).map_err(|e| Broke::Off(e.to_string()))?;
+        let n = reader.read(&mut buf).map_err(|e| Broke::Off(crate::cloud::why(e)))?;
         if n == 0 {
             break;
         }

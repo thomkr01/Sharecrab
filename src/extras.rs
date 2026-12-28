@@ -194,8 +194,8 @@ pub fn shorten(url: &str) -> Result<String, String> {
         })
         .collect();
     let mut resp = crate::cloud::get(crate::cloud::agent(), &format!("https://is.gd/create.php?format=simple&url={enc}"), &[])
-        .map_err(|e| e.to_string())?;
-    let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        .map_err(crate::cloud::why)?;
+    let text = resp.body_mut().read_to_string().map_err(crate::cloud::why)?;
     let text = text.trim().to_string();
     if text.starts_with("http") {
         Ok(text)

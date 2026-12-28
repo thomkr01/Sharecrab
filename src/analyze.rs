@@ -51,9 +51,9 @@ fn answered(at: &str, key: Option<String>, body: String, silent: std::time::Dura
     if let Some(k) = &key {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }
-    let mut r = req.send(body).map_err(|e| e.to_string())?;
+    let mut r = req.send(body).map_err(crate::cloud::why)?;
     let status = r.status().as_u16();
-    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let text = r.body_mut().read_to_string().map_err(crate::cloud::why)?;
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
     if !(200..300).contains(&status) {
         let why = v.pointer("/error/message").and_then(|m| m.as_str()).map(String::from).unwrap_or_else(|| text.chars().take(300).collect());
@@ -105,8 +105,8 @@ mod tests {
             taken.join().unwrap();
             said
         };
-        assert!(ask("", 300).unwrap_err().contains("timeout"));
-        assert!(ask("HTTP/1.1 200 X\r\nContent-Length: 51\r\n\r\n{\"choices\":", 300).unwrap_err().contains("timeout"));
+        assert!(ask("", 300).unwrap_err().contains("didn't answer in time"));
+        assert!(ask("HTTP/1.1 200 X\r\nContent-Length: 51\r\n\r\n{\"choices\":", 300).unwrap_err().contains("didn't answer in time"));
         assert_eq!(ask("HTTP/1.1 200 X\r\nContent-Length: 47\r\n\r\n{\"choices\":[{\"message\":{\"content\":\" A cat \"}}]}", 60_000).unwrap(), "A cat");
     }
 }

@@ -245,10 +245,10 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
     let mut resp = crate::cloud::send(req, long, body).map_err(|e| {
         let status = if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None };
         // (Too large, or of a kind that the host doesn't take.)
-        if matches!(status, Some(413 | 415)) {
-            file.way.breaks(e.to_string());
+        if let Some(c @ (413 | 415)) = status {
+            file.way.breaks(format!("the server answered {c}"));
         }
-        Failure { status, why: file.way.over().unwrap_or_else(|| e.to_string()) }
+        Failure { status, why: file.way.over().unwrap_or_else(|| crate::cloud::why(e)) }
     })?;
     let has_it = |why: String| Failure { status: None, why: format!("the server may have the file, but its page with the link can't be read ({why}). Look there before you upload it again") };
     // The answer can be a page elsewhere: the keys go there only when it's the same server.
@@ -264,9 +264,9 @@ fn post_file(u: &Uploader, file: &Outgoing) -> Result<String, Failure> {
         };
         let to = to.map_err(|why| Failure { status: Some(status), why: why.into() })?;
         let headers: Vec<_> = u.headers.iter().filter(|(k, _)| same(&to) && !k.is_empty()).map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        resp = crate::cloud::get(crate::cloud::agent(), to.as_str(), &headers).map_err(|e| has_it(e.to_string()))?;
+        resp = crate::cloud::get(crate::cloud::agent(), to.as_str(), &headers).map_err(|e| has_it(crate::cloud::why(e)))?;
     }
-    resp.body_mut().read_to_string().map_err(|e| has_it(e.to_string()))
+    resp.body_mut().read_to_string().map_err(|e| has_it(crate::cloud::why(e)))
 }
 
 fn link_in(u: &Uploader, answer: &str) -> Result<String, String> {

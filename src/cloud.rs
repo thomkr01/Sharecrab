@@ -70,6 +70,38 @@ fn random(n: usize) -> String {
     (0..n).map(|_| A[(crate::naming::random_u64() % A.len() as u64) as usize] as char).collect()
 }
 
+/// Why a request failed, in plain words. What the system said is in the log.
+pub fn why(e: impl Into<ureq::Error>) -> String {
+    use std::io::ErrorKind::*;
+    let e = e.into();
+    let said = e.to_string();
+    let not_proved = said.contains("invalid peer certificate");
+    let says = match &e {
+        ureq::Error::StatusCode(status) => return format!("the server answered {status}"),
+        ureq::Error::HostNotFound => NOT_FOUND,
+        ureq::Error::Timeout(_) => TOO_LATE,
+        _ if not_proved && ["expired", "not valid yet"].iter().any(|when| said.contains(when)) => WRONG_TIME,
+        _ if not_proved => "the server couldn't prove who it is",
+        ureq::Error::Io(e) => match e.kind() {
+            ConnectionRefused => "the server takes no connection now",
+            ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected | UnexpectedEof => "the connection was lost",
+            NetworkUnreachable | NetworkDown | HostUnreachable => NOT_FOUND,
+            TimedOut => TOO_LATE,
+            PermissionDenied => "this PC doesn't let Sharecrab connect. A firewall can be the reason",
+            // (Linux, and Windows' four codes: no name of its own for a server that isn't found.)
+            _ if said.contains("lookup address") || matches!(e.raw_os_error(), Some(11001..=11004)) => NOT_FOUND,
+            _ => return e.to_string(),
+        },
+        _ => return said,
+    };
+    crate::applog::line(&format!("Warning: a request failed: {}", crate::faults::plain_cause(&said)));
+    says.into()
+}
+
+const NOT_FOUND: &str = "the server wasn't found, or this PC has no internet connection";
+const WRONG_TIME: &str = "the server couldn't prove who it is. Check the date and time of this PC";
+const TOO_LATE: &str = "the server didn't answer in time";
+
 /// A request's answer: status and text, whatever the status.
 pub fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String), String> {
     let (status, text) = whole_answer(r)?;
@@ -78,8 +110,8 @@ pub fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Resul
 
 /// The same, and why its text broke off.
 fn whole_answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Result<String, String>), String> {
-    let mut r = r.map_err(|e| e.to_string())?;
-    Ok((r.status().as_u16(), r.body_mut().read_to_string().map_err(|e| e.to_string())))
+    let mut r = r.map_err(why)?;
+    Ok((r.status().as_u16(), r.body_mut().read_to_string().map_err(why)))
 }
 
 fn json(text: &str) -> serde_json::Value {
@@ -512,7 +544,7 @@ fn in_pieces(file: &Outgoing, to: &str, piece: u64, waits: &[u64], has: Asks) ->
         }
         let mut longer = 0;
         let why = match send(put, end - from, file.part(from, end)?) {
-            Err(e) => e.to_string(),
+            Err(e) => self::why(e),
             Ok(r) => {
                 longer = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok()).unwrap_or(0).min(60);
                 match whole_answer(Ok(r))? {
@@ -568,7 +600,7 @@ fn onedrive_has(to: &str, _: &Outgoing) -> Result<Has, String> {
 
 fn google_has(to: &str, file: &Outgoing) -> Result<Has, String> {
     let ask = agent().put(to).config().http_status_as_error(false).build().header("Content-Range", format!("bytes */{}", file.long));
-    let r = ask.send_empty().map_err(|e| e.to_string())?;
+    let r = ask.send_empty().map_err(why)?;
     let until = r.headers().get("range").and_then(|v| v.to_str().ok()?.rsplit('-').next()?.parse::<u64>().ok());
     match whole_answer(Ok(r))? {
         (200 | 201, text) => Ok(Has::All(json(&text?))),
@@ -618,7 +650,7 @@ fn google_drive_at(server: &str, pass: &Pass, file: &Outgoing) -> Result<(String
             .header("Authorization", pass.header()?)
             .header("Content-Type", "application/json; charset=UTF-8")
             .send(meta)
-            .map_err(|e| e.to_string())?;
+            .map_err(why)?;
         let place = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
         (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default(), place)
     };
@@ -651,6 +683,21 @@ fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
 pub mod tests {
     use super::*;
     use crate::outgoing::Way;
+
+    /// Nobody has to read "io: Connection refused (os error 111)".
+    #[test]
+    fn a_failed_request_is_told_in_words() {
+        use std::io::{Error, ErrorKind};
+        // (A port that was free a moment ago.)
+        let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert_eq!(why(get(agent(), &format!("http://{at}"), &[]).unwrap_err()), "the server takes no connection now");
+        assert_eq!(why(Error::other("failed to lookup address information for a.example: Name or service not known")), NOT_FOUND);
+        assert_eq!(why(Error::from(ErrorKind::BrokenPipe)), "the connection was lost");
+        assert_eq!(why(Error::new(ErrorKind::InvalidData, "invalid peer certificate: certificate expired: the time is wrong")), WRONG_TIME);
+        assert_eq!(why(Error::new(ErrorKind::InvalidData, "invalid peer certificate: UnknownIssuer")), "the server couldn't prove who it is");
+        assert_eq!(why(Error::other("the file can't be read")), "the file can't be read");
+        assert_eq!(why(ureq::Error::StatusCode(503)), "the server answered 503");
+    }
 
     /// A server on this computer: an answer for each request, and what it was asked.
     pub fn answers(list: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {

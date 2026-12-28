@@ -1225,10 +1225,10 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
 
 /// What is there, and a name and an ending for it.
 fn fetched(link: &str) -> Result<(String, String, Vec<u8>), String> {
-    let mut resp = crate::cloud::download(link).map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::download(link).map_err(crate::cloud::why)?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let (name, ext) = naming::of_link(link, &kind);
-    let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;
+    let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(crate::cloud::why)?;
     Ok((name, ext, data))
 }
 

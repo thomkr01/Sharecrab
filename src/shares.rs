@@ -75,7 +75,7 @@ fn pushbullet(s: &Settings, url: &str) -> Result<(), String> {
         .header("Access-Token", s.pushbullet_token.trim())
         .header("Content-Type", "application/json")
         .send(body.as_bytes())
-        .map_err(|e| e.to_string())?
+        .map_err(crate::cloud::why)?
         .status()
         .is_success()
         .then_some(())
