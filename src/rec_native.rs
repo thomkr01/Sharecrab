@@ -245,15 +245,15 @@ impl Drop for NativeRec {
 }
 
 impl NativeRec {
-    /// Stop without finishing the file (it's thrown away).
-    pub fn discard(self) {
+    /// Stop without finishing the file (it's thrown away). Files that came to their place before are given back: the
+    /// one at `target`, and the exact copy.
+    pub fn discard(self, target: &Path) -> Vec<PathBuf> {
         self.discard.store(true, Ordering::SeqCst);
         let exact = self.exact.clone();
-        let _ = self.finish();
+        let whole = self.finish().is_ok_and(|done| done.frames > 0);
         let job = exact.lock().ok().and_then(|mut e| e.take());
-        if let Some(j) = job {
-            let _ = j.join();
-        }
+        let copy = job.and_then(|j| Some(j.join().ok()?.ok()?.0));
+        whole.then(|| target.to_path_buf()).into_iter().chain(copy).collect()
     }
 
     /// Where the exact copy's job will be (look after `finish`).

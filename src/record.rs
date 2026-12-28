@@ -288,10 +288,9 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle
         let _over = over;
         // (Named here, or it would go before this thread begins.)
         let _note = rec.note;
-        rec.native.discard();
-        // (A virus scanner or a sync program can have a new file for a moment.)
-        let gone = |f: &PathBuf| crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::remove_file(f));
-        let mut left = [&rec.begun].into_iter().chain(&rec.sounds).filter_map(|f| {
+        // (It could have come to its end by itself just before.)
+        let done = rec.native.discard(&rec.target);
+        let mut left = [&rec.begun].into_iter().chain(&rec.sounds).chain(done.iter().filter(|f| **f != rec.begun)).filter_map(|f| {
             let why = gone(f).err().filter(|e| e.kind() != std::io::ErrorKind::NotFound)?;
             Some(format!("Couldn't delete {}: {why}", f.display()))
         });
@@ -593,6 +592,29 @@ fn broken(target: &Path, sounds: Vec<PathBuf>, note: Option<unfinished::Note>) -
         window: String::new(),
         note,
     }
+}
+
+/// A GIF, or the exact copy of a video, that came to its end by itself just before is thrown away too.
+#[test]
+fn one_that_ended_by_itself_is_thrown_away_too() {
+    let dir = std::env::temp_dir().join(format!("sharecrab-thrown-{:x}", naming::random_u64()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (target, copy) = (dir.join("clip.gif"), dir.join("clip.webp"));
+    for whole in [true, false] {
+        std::fs::write(&target, b"a gif").unwrap();
+        std::fs::write(&copy, b"a copy").unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
+        let mut rec = broken(&target, Vec::new(), None);
+        (rec.gif, rec.begun) = (true, dir.join("pictures"));
+        rec.native.encoder = Some(std::thread::spawn(move || if whole { Ok((5, Some("no room".into()), None)) } else { Err("its name was taken".into()) }));
+        let made = copy.clone();
+        *rec.native.exact_job().lock().unwrap() = Some(std::thread::spawn(move || Ok((made, 0))));
+        abort(shared, rec).join().unwrap();
+        // (Not another one that has the name.)
+        assert_eq!((target.exists(), copy.exists()), (!whole, false));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A video whose end failed can be mended once its drive is back: its note stays, until the person throws the video
