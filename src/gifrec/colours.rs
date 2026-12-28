@@ -81,36 +81,59 @@ fn error(pal: &[[u8; 3]], pts: &[Point]) -> f64 {
     e / w.max(1.0)
 }
 
-/// One palette for as much of the recording as it serves well, and which palette each scene uses.
-pub(super) fn choose_palettes(scenes: &[Scene], look: &crate::movie::Look) -> Result<(Vec<Vec<[u8; 3]>>, Vec<usize>), String> {
-    let mut out: Vec<Vec<[u8; 3]>> = Vec::new();
-    let mut of = Vec::new();
-    let mut group: Option<(Scene, Vec<[u8; 3]>)> = None;
-    for s in scenes {
-        look.goes_on()?;
+/// The colours of a recording, chosen for one scene after the other. Those that were chosen stay once
+/// there are two scenes, so that pictures can be written with them at once.
+#[derive(Default)]
+pub(super) struct Palettes {
+    pub all: Vec<Vec<[u8; 3]>>,
+    /// Which one each scene uses.
+    of: Vec<usize>,
+    /// All that uses the newest one so far.
+    group: Option<Scene>,
+}
+
+impl Palettes {
+    /// The colours of this scene, if they are chosen.
+    pub fn of(&self, scene: usize) -> Option<usize> {
+        self.of.get(scene).copied()
+    }
+
+    /// Of how many scenes they are chosen.
+    pub fn stretches(&self) -> usize {
+        self.of.len()
+    }
+
+    /// One palette for as many scenes as it serves well.
+    pub fn add(&mut self, s: &Scene) {
         let own = palette(s);
-        group = Some(match group.take() {
-            None => (s.clone(), own),
-            Some((g, gp)) => {
+        // Sharing is fine while a scene isn't visibly worse for it.
+        let serves = |shared: &[[u8; 3]], own: &[[u8; 3]], s: &Scene| {
+            let pts = points(s);
+            error(shared, &pts) <= error(own, &pts) * 1.1 + 2e-6
+        };
+        let (group, new) = match (self.group.take(), self.all.last()) {
+            (Some(g), Some(newest)) => {
                 let both = merge(&g, s);
-                let shared = palette(&both);
-                let (pts, gpts) = (points(s), points(&g));
-                // Sharing is fine while neither side is visibly worse for it.
-                let ok = |shared: f64, alone: f64| shared <= alone * 1.1 + 2e-6;
-                if both.exact.as_ref().is_some_and(|e| e.len() <= COLOURS) || (ok(error(&shared, &pts), error(&own, &pts)) && ok(error(&shared, &gpts), error(&gp, &gpts))) {
-                    (both, shared)
+                // (So few are all kept exactly.)
+                let few = both.exact.as_ref().is_some_and(|e| e.len() <= COLOURS);
+                if if few { own.iter().all(|c| newest.contains(c)) } else { serves(newest, &own, s) } {
+                    (both, None)
                 } else {
-                    out.push(gp);
-                    (s.clone(), own)
+                    // One for this scene and those before it: more of what comes is served by it.
+                    let shared = palette(&both);
+                    if self.of.len() == 1 && (few || serves(&shared, &own, s) && serves(&shared, newest, &g)) {
+                        // (Nothing is written with the first ones yet.)
+                        self.all.clear();
+                    }
+                    if few || serves(&shared, &own, s) { (both, Some(shared)) } else { (s.clone(), Some(own)) }
                 }
             }
-        });
-        of.push(out.len());
+            _ => (s.clone(), Some(own)),
+        };
+        self.group = Some(group);
+        self.all.extend(new);
+        self.of.push(self.all.len() - 1);
     }
-    if let Some((_, p)) = group {
-        out.push(p);
-    }
-    Ok((out, of))
 }
 
 /// The colours (at most 255) that serve a scene best.

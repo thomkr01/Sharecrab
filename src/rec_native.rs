@@ -64,7 +64,7 @@ pub fn encode_gif_frames(frames: &[Vec<u8>], w: u32, h: u32, fps: u32, out: &Pat
     for (i, f) in frames.iter().enumerate() {
         rec.push(f, i as i64 * d)?;
     }
-    rec.finish(out, frames.len() as i64 * d, true).map(|_| ())
+    rec.finish(out, frames.len() as i64 * d, gifrec::Style { dither: true, ..Default::default() }).map(|_| ())
 }
 
 /// The last picture of a video (RGBA, width, height), to compare it with what was recorded.
@@ -83,8 +83,7 @@ pub struct Extras {
     pub camera: Option<Arc<Camera>>,
     #[cfg(windows)]
     pub hdr: HdrMode,
-    /// Mix GIF colours with a fixed pattern where there are more than 255.
-    pub gif_dither: bool,
+    pub gif: gifrec::Style,
     /// Also write an exact copy (lossless animated WebP) here.
     pub exact: Option<PathBuf>,
     /// A ring around the mouse pointer.
@@ -164,7 +163,7 @@ impl Default for Extras {
             camera: None,
             #[cfg(windows)]
             hdr: HdrMode::default(),
-            gif_dither: true,
+            gif: gifrec::Style { dither: true, ..Default::default() },
             exact: None,
             highlight: false,
             #[cfg(windows)]
@@ -354,13 +353,13 @@ pub fn start_with(
     let round = 0.0;
     #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, stop3, discard2, dither, exact_out, exact2, setup, kept) = (clock.clone(), stop.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
+    let (clock2, stop3, discard2, style, exact_out, exact2, setup, kept) = (clock.clone(), stop.clone(), discard.clone(), extras.gif, extras.exact.clone(), exact.clone(), extras.setup(), extras.kept.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             crate::faults::part_of(crate::faults::Code::Record);
             if gif {
-                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, kept)
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, style, round, discard2, exact_out, exact2, kept)
             } else {
                 encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, stop3, || exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2, kept)))
             }
@@ -2003,7 +2002,7 @@ fn encode_mp4(
     written(result, writer.end(), count, lost)
 }
 
-/// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
+/// Pictures for a GIF, kept as they come, and written meanwhile.
 #[allow(clippy::too_many_arguments)]
 fn encode_gif(
     out: &Path,
@@ -2012,14 +2011,16 @@ fn encode_gif(
     frames: Receiver<Frame>,
     free: std::sync::mpsc::Sender<Vec<u8>>,
     ready: std::sync::mpsc::Sender<Result<String, String>>,
-    dither: bool,
+    style: gifrec::Style,
     round: f32,
     discard: Arc<AtomicBool>,
     exact: Option<PathBuf>,
     slot: ExactSlot,
     kept: gifrec::Kept,
 ) -> Result<Written, String> {
-    let mut rec = match GifRecorder::for_recording(w, h, kept, round) {
+    // (Only a whole one comes to its place.)
+    let made = kept.gif.clone().unwrap_or_else(|| crate::savefile::half_name(out));
+    let mut rec = match GifRecorder::for_recording(w, h, kept, round, Some((made.clone(), style))) {
         Ok(r) => r,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
@@ -2042,11 +2043,9 @@ fn encode_gif(
     if discard.load(Ordering::SeqCst) {
         return Ok((0, None, None));
     }
-    // (Only a whole one comes to its place.)
-    let made = crate::savefile::half_name(out);
     // (Also when the program's own fault ends it here.)
     rec.for_later = true;
-    let placed = rec.finish(&made, end, dither).map_err(|e| cut.clone().unwrap_or(e)).and_then(|n| crate::savefile::put_new(&made, out).map(|()| n));
+    let placed = rec.finish(&made, end, style).map_err(|e| cut.clone().unwrap_or(e)).and_then(|n| crate::savefile::put_new(&made, out).map(|()| n));
     rec.for_later = placed.is_err() && rec.stored() > 0;
     let n = placed?;
     rec.done();
@@ -2151,7 +2150,7 @@ mod sound_tests {
             (0..pictures).for_each(|i| tx.send(Frame { px: vec![90; 20 * 10 * 4], time: i }).unwrap());
             tx.send(Frame { px: Vec::new(), time: 1_000_000 }).unwrap();
             let (free, ready) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-            let r = encode_gif(&dir.join(to), 20, 10, frames, free.0, ready.0, false, 0.0, Arc::default(), None, Default::default(), kept);
+            let r = encode_gif(&dir.join(to), 20, 10, frames, free.0, ready.0, Default::default(), 0.0, Arc::default(), None, Default::default(), kept);
             assert_eq!((r.is_ok(), path.exists()), (to == "free.gif", stays), "{to}");
             let _ = std::fs::remove_file(path);
         }
@@ -3485,7 +3484,7 @@ pub mod tests {
                 for (i, f) in bgra.iter().enumerate() {
                     rec.push(f, i as i64 * 666_666).unwrap();
                 }
-                rec.finish(&out, 20_000_000, false).unwrap();
+                rec.finish(&out, 20_000_000, Default::default()).unwrap();
                 let b = std::fs::read(&out).unwrap();
                 let _ = std::fs::remove_file(&out);
                 b

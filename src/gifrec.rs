@@ -1,7 +1,7 @@
 //! GIFs with steady colours. While recording, only the changed part of each picture is kept
-//! (exactly, LZ4-compressed, in a temporary file) together with which colours were used. At the
-//! end, one set of colours is chosen for the whole recording (one per scene when the scenes
-//! really differ) and every frame is written with it, so nothing flickers:
+//! (exactly, LZ4-compressed, in a temporary file) together with which colours were used. One set of
+//! colours serves as much of the recording as it can (a new one is only chosen for what would look
+//! worse with it), and the pictures are written with it meanwhile (gifrec/writing.rs), so nothing flickers:
 //! - a pixel that didn't change in the recording never changes in the GIF;
 //! - the same colour at the same place always gets the same GIF colour (in-between colours are
 //!   mixed with a pattern fixed to the picture, not with noise that moves).
@@ -11,20 +11,23 @@
 //! - the first picture (often the whole still background) may have its own set.
 
 use crate::area::Rect;
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::ops::RangeInclusive;
-use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod apng;
 mod colours;
 mod left;
 mod room;
-use colours::{choose_palettes, Mapper};
+mod writing;
+use colours::Palettes;
 pub use left::{finish_left, is_done, Kept};
 pub use room::needs;
 use room::{end_at, Room};
+pub use writing::Style;
+use writing::{Film, Follower, Shape, Step};
 
 /// Colour bins: 6 bits per channel.
 const BINS: usize = 1 << 18;
@@ -50,6 +53,7 @@ struct Scene {
     exact: Option<Vec<(u32, u64)>>,
 }
 
+#[derive(Clone)]
 struct Meta {
     rect: Rect,
     time: i64,
@@ -89,7 +93,14 @@ pub struct GifRecorder {
     /// The most bytes a file can take (a full drive in tests).
     most: u64,
     store: Option<std::thread::JoinHandle<Stored>>,
-    to_store: Option<std::sync::mpsc::SyncSender<(Rect, i64, Vec<u8>)>>,
+    /// Chooses the colours, and writes the GIF meanwhile if it's known where.
+    writer: Option<std::thread::JoinHandle<Follower>>,
+    to_writer: Option<std::sync::mpsc::Sender<Step>>,
+    /// Where that is.
+    written_to: Option<(PathBuf, Style)>,
+    /// That thread is to end: the rest is done by another one, or isn't wanted.
+    writer_ends: Arc<AtomicBool>,
+    to_store: Option<std::sync::mpsc::SyncSender<(Meta, Vec<u8>)>>,
     spare: std::sync::mpsc::Receiver<Vec<u8>>,
     // The current scene.
     bins: Vec<Bin>,
@@ -98,7 +109,7 @@ pub struct GifRecorder {
     counts: Option<Counts>,
     /// Frames in the current scene.
     in_scene: usize,
-    scenes: Vec<Scene>,
+    scenes: usize,
 }
 
 /// Where each picture is in the temporary file and its size, and why no more could be written.
@@ -197,12 +208,13 @@ pub fn exact_fits(w: usize, h: usize) -> Result<(), String> {
 
 impl GifRecorder {
     pub fn new(w: u32, h: u32) -> Result<GifRecorder, String> {
-        Self::with(w, h, true, u64::MAX, Kept::new(), None)
+        Self::with(w, h, true, u64::MAX, Kept::new(), None, None)
     }
 
     /// For a recording, whose temporary file the next start can finish (`finish_left`). `round`: see there.
-    pub fn for_recording(w: u32, h: u32, kept: Kept, round: f32) -> Result<GifRecorder, String> {
-        let mut rec = Self::with(w, h, true, u64::MAX, kept, Some(round))?;
+    /// `to`: the GIF is written there meanwhile, so that little is left for `finish` with the same name and style.
+    pub fn for_recording(w: u32, h: u32, kept: Kept, round: f32, to: Option<(PathBuf, Style)>) -> Result<GifRecorder, String> {
+        let mut rec = Self::with(w, h, true, u64::MAX, kept, Some(round), to)?;
         rec.short = true;
         Ok(rec)
     }
@@ -214,10 +226,10 @@ impl GifRecorder {
 
     /// The same with its pictures in a file that is known.
     pub fn for_exact_in(w: u32, h: u32, kept: Kept) -> Result<GifRecorder, String> {
-        Self::with(w, h, false, u64::MAX, kept, None)
+        Self::with(w, h, false, u64::MAX, kept, None, None)
     }
 
-    fn with(w: u32, h: u32, colours: bool, most: u64, kept: Kept, recording: Option<f32>) -> Result<GifRecorder, String> {
+    fn with(w: u32, h: u32, colours: bool, most: u64, kept: Kept, recording: Option<f32>, to: Option<(PathBuf, Style)>) -> Result<GifRecorder, String> {
         // (A GIF file can say that it's 0 pixels wide.)
         if w == 0 || h == 0 {
             return Err("the picture has no size".into());
@@ -227,9 +239,24 @@ impl GifRecorder {
         let mut file = Room { file: std::fs::File::create(&kept.path).map_err(|e| e.to_string())?, left: most };
         let keeper = recording.and_then(|_| crate::keeper::Keeper::of(&kept.path));
         let round = recording.unwrap_or_default();
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(Rect, i64, Vec<u8>)>(3);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Meta, Vec<u8>)>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
         let code = crate::faults::of_this_thread();
+        let (to_writer, steps) = std::sync::mpsc::channel();
+        let writer_ends = Arc::new(AtomicBool::new(false));
+        let written_to = to.clone();
+        let shape = Shape { size: (w as usize, h as usize), round, repeat: gif::Repeat::Infinite, most };
+        let writer = colours.then(|| {
+            let (mut follower, ends) = (Follower::new(steps, &kept, shape, to), writer_ends.clone());
+            std::thread::Builder::new().name("gif-write".into()).spawn(move || {
+                crate::faults::part_of(code);
+                crate::os::pc::step_back();
+                follower.go_on(true, || ends.load(Ordering::Relaxed));
+                follower
+            })
+        });
+        let writer = writer.transpose().map_err(|e| e.to_string())?;
+        let is_stored = colours.then(|| to_writer.clone());
         let store = std::thread::Builder::new()
             .name("gif-store".into())
             .spawn(move || {
@@ -240,15 +267,17 @@ impl GifRecorder {
                 if let Err(e) = file.write_all(&left::head(w, h, round)) {
                     return (list, no_room(e));
                 }
-                for (rect, time, block) in rx {
+                for (mut meta, block) in rx {
                     let packed = lz4_flex::block::compress(&block);
-                    let head = left::picture_head(rect, time, packed.len() as u32);
+                    let head = left::picture_head(meta.rect, meta.time, packed.len() as u32);
                     if let Err(e) = file.write_all(&head).and_then(|()| file.write_all(&packed)) {
                         return (list, no_room(e));
                     }
-                    list.push((at + head.len() as u64, packed.len() as u32));
+                    (meta.offset, meta.len) = (at + head.len() as u64, packed.len() as u32);
+                    list.push((meta.offset, meta.len));
                     at += (head.len() + packed.len()) as u64;
                     stored.store(at, Ordering::Relaxed);
+                    let _ = is_stored.as_ref().map(|to| to.send(Step::Picture(meta)));
                     let _ = spare_tx.send(block);
                 }
                 (list, None)
@@ -271,6 +300,10 @@ impl GifRecorder {
             repeat: gif::Repeat::Infinite,
             most,
             store: Some(store),
+            writer,
+            to_writer: Some(to_writer),
+            written_to,
+            writer_ends,
             to_store: Some(tx),
             spare,
             bins: vec![Bin::default(); if colours { BINS } else { 0 }],
@@ -278,7 +311,7 @@ impl GifRecorder {
             coarse_total: 0,
             counts: colours.then(Counts::new),
             in_scene: 0,
-            scenes: Vec::new(),
+            scenes: 0,
         })
     }
 
@@ -350,8 +383,9 @@ impl GifRecorder {
         self.coarse = coarse;
         self.coarse_total += total + run;
         self.in_scene += 1;
-        self.frames.push(Meta { rect, time, offset: 0, len: 0, scene: self.scenes.len(), holes: self.holes.clone(), cleared });
-        match self.to_store.as_ref().map(|t| t.send((rect, time, block))) {
+        let meta = Meta { rect, time, offset: 0, len: 0, scene: self.scenes, holes: self.holes.clone(), cleared };
+        self.frames.push(meta.clone());
+        match self.to_store.as_ref().map(|t| t.send((meta, block))) {
             Some(Ok(())) => Ok(()),
             _ => Err("the recording's temporary file can't be written".into()),
         }
@@ -363,8 +397,8 @@ impl GifRecorder {
             return;
         }
         // After the first picture, and every 2 seconds or so, a new stretch: it keeps sharing the
-        // colours chosen before it unless it'd be worse for it (see choose_palettes).
-        if self.scenes.is_empty() || self.in_scene >= 30 {
+        // colours chosen before it unless it'd be worse for it (see `Palettes`).
+        if self.scenes == 0 || self.in_scene >= 30 {
             return self.close_scene();
         }
         let row = self.w * 4;
@@ -405,7 +439,8 @@ impl GifRecorder {
             v
         });
         self.counts = Some(Counts::new());
-        self.scenes.push(Scene { bins, exact });
+        self.scenes += 1;
+        let _ = self.to_writer.as_ref().map(|to| to.send(Step::Scene(Scene { bins, exact })));
     }
 
     /// Bytes stored so far.
@@ -537,8 +572,8 @@ impl GifRecorder {
         Ok(shown.len() as u64)
     }
 
-    /// Choose the colours and write the GIF; the last picture lasts until `end`.
-    pub fn finish(&mut self, out: &Path, end: i64, dither: bool) -> Result<u64, String> {
+    /// Write the GIF; the last picture lasts until `end`. How many pictures it has.
+    pub fn finish(&mut self, out: &Path, end: i64, style: Style) -> Result<u64, String> {
         if self.frames.is_empty() {
             return Err("nothing was recorded".into());
         }
@@ -546,12 +581,27 @@ impl GifRecorder {
         self.seal()?;
         // (For the next start, should this not come to its end. Without it, a still end would be lost.)
         let _ = left::say_end(&self.kept, end);
-        let (palettes, of_scene) = choose_palettes(&self.scenes, &self.look)?;
-        self.scenes = Vec::new();
         self.bins = Vec::new();
         self.counts = None;
+        // (That thread steps back for all others. Now somebody waits, so the rest is done here.)
+        self.writer_ends.store(true, Ordering::Relaxed);
+        let _ = self.to_writer.take().map(|to| to.send(Step::End(end)));
+        let mut follower = self.writer.take().ok_or("already finished")?.join().map_err(|_| "the GIF's colours failed")?;
+        follower.go_on(false, || self.look.goes_on().is_err());
+        let (palettes, made) = follower.end();
+        let written = self.written_to.as_ref().is_some_and(|(to, of)| to == out && *of == style);
+        match (made, &self.written_to) {
+            (Some(pictures), _) if written => return Ok(pictures),
+            // (Another one is wanted now.)
+            (Some(_), Some((to, _))) => {
+                let _ = std::fs::remove_file(to);
+            }
+            _ => {}
+        }
+        self.look.goes_on()?;
+        // (It wasn't written meanwhile, or something was in the way then.)
         let mut safe = (0, 0);
-        let r = self.write(out, end, dither, &palettes, &of_scene, &mut safe);
+        let r = self.write(out, end, style, &palettes, &mut safe);
         r.or_else(|why| {
             let (pictures, bytes) = safe;
             if self.short && pictures > 0 && self.look.goes_on().is_ok() && end_at(out, bytes).is_ok() {
@@ -564,183 +614,16 @@ impl GifRecorder {
     }
 
     /// `safe`: how many pictures are in the file for certain, and where the last of them ends.
-    fn write(&self, out: &Path, end: i64, dither: bool, palettes: &[Vec<[u8; 3]>], of_scene: &[usize], safe: &mut (u64, u64)) -> Result<u64, String> {
-        let table = |p: &[[u8; 3]]| -> Vec<u8> {
-            // Index 255 is "leave as it is".
-            let mut t: Vec<u8> = p.iter().flatten().copied().collect();
-            if p.len() < COLOURS {
-                // Few colours: the next free index is the transparent one (smaller codes).
-                t.extend_from_slice(&[0, 0, 0]);
-            } else {
-                t.resize(768, 0);
-            }
-            t
-        };
-        let first = &palettes[0];
-        let file = Room { file: std::fs::File::create(out).map_err(|e| e.to_string())?, left: self.most };
-        let side = |long: usize| u16::try_from(long).map_err(|_| format!("a GIF holds at most 65535×65535 pixels, this one has {}×{}", self.w, self.h));
-        let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), side(self.w)?, side(self.h)?, &table(first)).map_err(|e| e.to_string())?;
-        if self.repeat != gif::Repeat::Finite(0) {
-            enc.set_repeat(self.repeat).map_err(|e| e.to_string())?;
-        }
-        let mappers: Vec<Mapper> = palettes.iter().map(|p| Mapper::new(p, dither)).collect();
-        let mut src = std::fs::File::open(&self.kept.path).map_err(|e| e.to_string())?;
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
-        // The recording's pictures (B,G,R) and what the GIF shows (a colour, or NOTHING).
-        let mut picture = vec![0u8; self.w * self.h * 3];
-        let mut shown = vec![NOTHING; self.w * self.h];
-        let lasting = self.lasting(end, 100_000, 2);
-        // A picture that is left out: what changed in it waits for the next one.
-        let mut waiting: Option<(Rect, Vec<u8>)> = None;
-        let mut written = 0;
-        // The picture before is taken away when its time is over.
-        let mut goes = self.frames[0].cleared;
-        // What each thread found out about the colours of palette `known_of`.
-        let (mut known, mut known_of) = (Vec::new(), 0);
-        let mut batch: Vec<(gif::Frame<'static>, Option<Vec<u8>>)> = Vec::new();
-        for (i, m) in self.frames.iter().enumerate() {
+    fn write(&self, out: &Path, end: i64, style: Style, palettes: &Palettes, safe: &mut (u64, u64)) -> Result<u64, String> {
+        let shape = Shape { size: (self.w, self.h), round: self.round, repeat: self.repeat, most: self.most };
+        let mut film = Film::new(out, &self.kept.path, shape, style, palettes, false)?;
+        let next = self.frames.iter().skip(1).map(|m| Some(m.time)).chain([None]);
+        for (i, (m, next)) in self.frames.iter().zip(next).enumerate() {
             self.goes_on(i)?;
-            let mut packed = vec![0u8; m.len as usize];
-            src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
-            let delta = lz4_flex::block::decompress(&packed, (m.rect.w * m.rect.h) as usize * 3).map_err(|e| e.to_string())?;
-            let (mut rect, delta) = match waiting.take() {
-                Some(before) => both_changes(before, (m.rect, delta)),
-                None => (m.rect, delta),
-            };
-            let Some(mut lasts) = lasting[i] else {
-                waiting = Some((rect, delta));
-                continue;
-            };
-            // (Those that are left out after this one count for it too.)
-            let next = lasting[i + 1..].iter().position(Option::is_some).map_or(i, |n| i + 1 + n);
-            let cleared = |from: usize, to: usize| self.frames[from..=to].iter().any(|m| m.cleared);
-            let (rw, rh) = (rect.w as usize, rect.h as usize);
-            let which = of_scene[m.scene];
-            let map = &mappers[which];
-            let clear = (palettes[which].len().min(COLOURS)) as u8;
-            let mut idx = vec![0u8; rw * rh];
-            let mut idx_clear = vec![0u8; rw * rh];
-            let whole = written == 0;
-            if goes {
-                shown.fill(NOTHING);
-            }
-            // Rows are independent: spread them over the processor's cores when there's much to do.
-            let rows_per = if rw * rh < 60_000 { rh } else { rh.div_ceil(cores) }.max(1);
-            let (x0, y0, w) = (rect.x as usize, rect.y as usize, self.w);
-            let all_same = std::sync::atomic::AtomicBool::new(true);
-            {
-                let pic_rows = &mut picture[y0 * w * 3..(y0 + rh) * w * 3];
-                let shown_rows = &mut shown[y0 * w..(y0 + rh) * w];
-                let (h, round) = (self.h, self.round);
-                // Outside the window's round corners.
-                let outside = |x: usize, y: usize| {
-                    let from_edge = |v: usize, size: usize| round - (v.min(size - 1 - v) as f32 + 0.5);
-                    let (dx, dy) = (from_edge(x, w), from_edge(y, h));
-                    dx > 0.0 && dy > 0.0 && dx.hypot(dy) > round
-                };
-                let hole = |x: usize, y: usize| m.holes.as_ref().is_some_and(|h| h[(y * w + x) / 8] >> ((y * w + x) % 8) & 1 != 0);
-                if known_of != which {
-                    known.clear();
-                    known_of = which;
-                }
-                known.resize_with(rh.div_ceil(rows_per).max(known.len()), || map.cache());
-                let work = |k: usize, cache: &mut colours::Cache, pic: &mut [u8], shown: &mut [u32], idx: &mut [u8], idx_clear: &mut [u8]| {
-                    let mut same = true;
-                    for y in 0..idx.len() / rw {
-                        let delta = &delta[(k * rows_per + y) * rw * 3..][..rw * 3];
-                        let pic = &mut pic[(y * w + x0) * 3..][..rw * 3];
-                        let shown = &mut shown[y * w + x0..][..rw];
-                        let (idx, idx_clear) = (&mut idx[y * rw..][..rw], &mut idx_clear[y * rw..][..rw]);
-                        let py = y0 + k * rows_per + y;
-                        let at_corners = (py.min(h - 1 - py) as f32) < round;
-                        for x in 0..rw {
-                            let (d, p) = (&delta[x * 3..][..3], &mut pic[x * 3..][..3]);
-                            let changed = whole || d != [0, 0, 0] || shown[x] == NOTHING;
-                            for c in 0..3 {
-                                p[c] ^= d[c];
-                            }
-                            if at_corners && outside(x0 + x, py) || hole(x0 + x, py) {
-                                (idx[x], idx_clear[x]) = (clear, clear);
-                                continue;
-                            }
-                            let n = map.pick(cache, [p[2], p[1], p[0]], x0 + x, py);
-                            let colour = map.rgb[n as usize];
-                            idx[x] = n;
-                            if !changed && colour != shown[x] {
-                                // Didn't change: it keeps the colour it has.
-                                same = false;
-                                idx_clear[x] = clear;
-                            } else if colour == shown[x] {
-                                idx_clear[x] = clear;
-                            } else {
-                                idx_clear[x] = n;
-                                shown[x] = colour;
-                            }
-                        }
-                    }
-                    if !same {
-                        all_same.store(false, std::sync::atomic::Ordering::Relaxed);
-                    }
-                };
-                if rows_per >= rh {
-                    work(0, &mut known[0], pic_rows, shown_rows, &mut idx, &mut idx_clear);
-                } else {
-                    std::thread::scope(|s| {
-                        let parts = pic_rows
-                            .chunks_mut(rows_per * w * 3)
-                            .zip(shown_rows.chunks_mut(rows_per * w))
-                            .zip(idx.chunks_mut(rows_per * rw).zip(idx_clear.chunks_mut(rows_per * rw)));
-                        for ((k, cache), ((p, sh), (a, b))) in known.iter_mut().enumerate().zip(parts) {
-                            let work = &work;
-                            s.spawn(move || work(k, cache, p, sh, a, b));
-                        }
-                    });
-                }
-            }
-            // Writing unchanged pixels again (when that gives exactly the same picture) sometimes
-            // compresses better than leaving them out: both are tried, the smaller one is kept.
-            let mut other = (!whole && all_same.into_inner()).then_some(idx);
-            // The next one has see-through pixels where this one is seen: after its time all of the picture goes.
-            goes = next > i && cleared(i + 1, next);
-            if goes {
-                idx_clear = placed(&idx_clear, rect, self.whole(), clear);
-                other = other.map(|o| placed(&o, rect, self.whole(), clear));
-                rect = self.whole();
-            }
-            let frame = gif::Frame {
-                transparent: Some(clear),
-                left: rect.x as u16,
-                top: rect.y as u16,
-                width: rect.w as u16,
-                height: rect.h as u16,
-                palette: (which != 0).then(|| table(&palettes[which])),
-                ..Default::default()
-            };
-            let mut pixels = (idx_clear, other);
-            loop {
-                // A picture stands for at most 655 s: a longer one goes on with one that changes nothing.
-                let part = if lasts > LONGEST { (lasts - 2).min(LONGEST) } else { lasts };
-                lasts -= part;
-                let dispose = if goes && lasts == 0 { gif::DisposalMethod::Background } else { gif::DisposalMethod::Keep };
-                let (idx_clear, other) = std::mem::take(&mut pixels);
-                pixels.0 = if lasts > 0 { vec![clear; idx_clear.len()] } else { Vec::new() };
-                batch.push((gif::Frame { delay: part as u16, dispose, buffer: idx_clear.into(), ..frame.clone() }, other));
-                if lasts == 0 {
-                    break;
-                }
-            }
-            written += 1;
-            if batch.len() >= cores {
-                write_batch(&mut enc, &mut batch)?;
-                let file = enc.get_mut();
-                file.flush().map_err(|e| e.to_string())?;
-                *safe = (written, file.get_mut().file.stream_position().map_err(|e| e.to_string())?);
-            }
+            film.picture(m, palettes, next.unwrap_or(end), next.is_none())?;
+            *safe = film.safe;
         }
-        write_batch(&mut enc, &mut batch)?;
-        let mut file = enc.into_inner().map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        Ok(written)
+        film.end()
     }
 
     /// How long each picture is shown, in parts of a second of `unit` ticks. Programs play a time below `least` of them
@@ -787,10 +670,7 @@ impl GifRecorder {
 impl Meta {
     /// Put what changed into `picture` (B,G,R, `w` wide).
     fn put_on(&self, src: &mut std::fs::File, picture: &mut [u8], w: usize) -> Result<(), String> {
-        let mut packed = vec![0u8; self.len as usize];
-        src.seek(SeekFrom::Start(self.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
-        let (rw, rh) = (self.rect.w as usize, self.rect.h as usize);
-        let delta = lz4_flex::block::decompress(&packed, rw * rh * 3).map_err(|e| e.to_string())?;
+        let (rw, delta) = (self.rect.w as usize, self.change(src)?);
         for (row, from) in delta.chunks_exact(rw * 3).enumerate() {
             let at = ((self.rect.y as usize + row) * w + self.rect.x as usize) * 3;
             picture[at..][..from.len()].iter_mut().zip(from).for_each(|(to, d)| *to ^= d);
@@ -830,14 +710,16 @@ impl Drop for GifRecorder {
         if let Some(s) = self.store.take() {
             let _ = s.join();
         }
+        self.writer_ends.store(true, Ordering::Relaxed);
+        drop(self.to_writer.take());
+        if let Some(mut follower) = self.writer.take().and_then(|writer| writer.join().ok()) {
+            follower.remove();
+        }
         if !self.for_later {
             let _ = std::fs::remove_file(&self.kept.path);
         }
     }
 }
-
-/// The most time that a GIF can give one picture, in hundredths of a second.
-const LONGEST: i64 = u16::MAX as i64;
 
 /// The pixels of `rect` in a larger picture that is `clear` all around.
 fn placed(pixels: &[u8], rect: Rect, whole: Rect, clear: u8) -> Vec<u8> {
@@ -873,40 +755,11 @@ fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32
     }
 }
 
-fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<'static>, Option<Vec<u8>>)>) -> Result<(), String> {
-    let frames = std::mem::take(batch);
-    let ready: Result<Vec<gif::Frame>, _> = std::thread::scope(|s| {
-        let jobs: Vec<_> = frames
-            .into_iter()
-            .map(|(mut a, other)| {
-                s.spawn(move || {
-                    crate::os::pc::step_back();
-                    let b = other.map(|buf| {
-                        let mut f = a.clone();
-                        f.buffer = buf.into();
-                        f.make_lzw_pre_encoded();
-                        f
-                    });
-                    a.make_lzw_pre_encoded();
-                    match b {
-                        Some(b) if b.buffer.len() < a.buffer.len() => b,
-                        _ => a,
-                    }
-                })
-            })
-            .collect();
-        jobs.into_iter().map(|j| j.join()).collect()
-    });
-    // (One that is missing would damage all after it.)
-    for f in ready.map_err(|_| "a picture of it failed")? {
-        enc.write_lzw_pre_encoded_frame(&f).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub const MIXED: Style = Style { dither: true };
 
     fn record(frames: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
         let out = std::env::temp_dir().join(format!("sharecrab-gt-{}.gif", crate::naming::random_u64()));
@@ -915,7 +768,7 @@ pub(crate) mod tests {
         for (i, f) in frames.iter().enumerate() {
             g.push(f, i as i64 * d).unwrap();
         }
-        g.finish(&out, frames.len() as i64 * d, true).unwrap();
+        g.finish(&out, frames.len() as i64 * d, MIXED).unwrap();
         let b = std::fs::read(&out).unwrap();
         let _ = std::fs::remove_file(&out);
         b
@@ -980,7 +833,7 @@ pub(crate) mod tests {
         const S: i64 = 10_000_000;
         g.push(&[9; 256], 0).unwrap();
         g.push(&[200; 256], 1800 * S).unwrap();
-        g.finish(&out, 1801 * S, false).unwrap();
+        g.finish(&out, 1801 * S, Style::default()).unwrap();
         let shown = play(&std::fs::read(&out).unwrap());
         let time = |light: bool| shown.iter().filter(|(p, _)| (p[0] > 99) == light).map(|(_, cs)| *cs as u64).sum::<u64>();
         assert_eq!((time(false), time(true)), (180_000, 100));
@@ -994,11 +847,11 @@ pub(crate) mod tests {
         let out = std::env::temp_dir().join(format!("sharecrab-full-{}.gif", crate::naming::random_u64()));
         let pictures: Vec<Vec<u8>> = (0..60).map(|t| (0..160 * 120 * 4).map(|i| noise(i, t, 1)).collect()).collect();
         let made = |most: u64, room_after: u64, short: bool| {
-            let mut g = GifRecorder::with(160, 120, true, most, Kept::new(), None).unwrap();
+            let mut g = GifRecorder::with(160, 120, true, most, Kept::new(), None, None).unwrap();
             g.short = short;
             let lost = pictures.iter().zip(0i64..).any(|(px, t)| g.push(px, t * 1_000_000).is_err());
             g.most = room_after;
-            let n = g.finish(&out, 60_000_000, true);
+            let n = g.finish(&out, 60_000_000, MIXED);
             // (Nothing is left of the pictures that the temporary file didn't take.)
             assert!(n.is_err() || most == u64::MAX || n == Ok(g.frames.len() as u64));
             (n, g.cut.is_some() || lost)
@@ -1015,6 +868,49 @@ pub(crate) mod tests {
         assert!(made(1000, u64::MAX, true).0.is_err() && made(u64::MAX, 1000, true).0.is_err() && !out.exists(), "not one picture");
         assert_eq!(made(u64::MAX, u64::MAX, true), (Ok(60), false));
         let _ = std::fs::remove_file(&out);
+    }
+
+    /// A GIF that is written while it's recorded is the same as one that is written afterwards, also when it can't be
+    /// written there. One that is given up leaves nothing.
+    #[test]
+    fn a_gif_written_meanwhile_is_the_same() {
+        let folder = std::env::temp_dir().join(format!("sharecrab-meanwhile-{}", crate::naming::random_u64()));
+        std::fs::create_dir(&folder).unwrap();
+        let (out, other, late) = (folder.join("a.gif"), folder.join("b.gif"), folder.join("late.gif"));
+        // (The colours change after a second, so there are several sets.)
+        let picture = |t: u32| (0..160 * 120).flat_map(|i| [noise(i, t, 1) / 4, if t < 40 { 200 } else { 9 }, (i / 160 + t) as u8, 0]).collect::<Vec<u8>>();
+        let recorded = |to: &Path| {
+            let mut g = GifRecorder::for_recording(160, 120, Kept::new(), 0.0, Some((to.into(), MIXED))).unwrap();
+            (0..90).for_each(|t| g.push(&picture(t), i64::from(t) * 660_000).unwrap());
+            g
+        };
+        let meanwhile = |to: &Path| recorded(to).finish(to, 60_000_000, MIXED).unwrap();
+        assert_eq!(meanwhile(&out), 90);
+        recorded(&folder.join("c.gif")).finish(&other, 60_000_000, MIXED).unwrap();
+        // (There is no such folder.)
+        recorded(&folder.join("none/c.gif")).finish(&late, 60_000_000, MIXED).unwrap();
+        let gifs = [&out, &other, &late].map(|gif| std::fs::read(gif).unwrap());
+        assert!(gifs[0] == gifs[1] && gifs[0] == gifs[2], "{:?}", gifs.map(|g| g.len()));
+        assert_eq!(play(&gifs[0]).len(), 90);
+        [&out, &other, &late].into_iter().for_each(|gif| std::fs::remove_file(gif).unwrap());
+        drop(recorded(&out));
+        // (Neither has the one whose GIF got another name in the end.)
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "a file is left");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// With at most 255 colours each is kept, also one that comes late in a few pixels beside much else that changes.
+    #[test]
+    fn a_late_small_colour_is_exact() {
+        let picture = |t: u32| -> Vec<u8> {
+            (0..160 * 120).flat_map(|i| if t == 50 && i < 20 { [215, 100, 0, 0] } else { [[215, 120, 0, 0], [240, 240, 240, 0], [30, 30, 30, 0]][(i / 40 + t) as usize % 3] }).collect()
+        };
+        let pictures: Vec<Vec<u8>> = (0..80).map(picture).collect();
+        let shown = play(&record(&pictures, 160, 120, 10));
+        assert_eq!(shown.len(), 80);
+        for ((shown, _), was) in shown.iter().zip(&pictures) {
+            assert!(shown.chunks(4).zip(was.chunks(4)).all(|(a, b)| a[..3] == [b[2], b[1], b[0]]));
+        }
     }
 
     /// A GIF is less than half as large as its temporary file: `needs` counts on it.
@@ -1045,7 +941,7 @@ pub(crate) mod tests {
                 g.push(&px, i64::from(t) * 1_000_000).unwrap();
             }
             let out = std::env::temp_dir().join(format!("sharecrab-share-{}.gif", crate::naming::random_u64()));
-            g.finish(&out, 40_000_000, true).unwrap();
+            g.finish(&out, 40_000_000, MIXED).unwrap();
             let (gif, stored) = (std::fs::metadata(&out).unwrap().len(), g.stored());
             println!("{name}: stored {stored}, GIF {gif}, {:.2}", gif as f64 / stored as f64);
             assert!(gif < needs(stored), "{name}");
@@ -1057,7 +953,7 @@ pub(crate) mod tests {
     #[test]
     fn a_cancelled_animation_leaves_no_file() {
         let out = std::env::temp_dir().join(format!("sharecrab-cancelled-{}.gif", crate::naming::random_u64()));
-        let ways: [fn(&mut GifRecorder, &Path) -> Result<u64, String>; 3] = [|g, out| g.finish_exact(out, 1_000_000, &Default::default()), |g, out| g.finish_apng(out, 1_000_000), |g, out| g.finish(out, 1_000_000, true)];
+        let ways: [fn(&mut GifRecorder, &Path) -> Result<u64, String>; 3] = [|g, out| g.finish_exact(out, 1_000_000, &Default::default()), |g, out| g.finish_apng(out, 1_000_000), |g, out| g.finish(out, 1_000_000, MIXED)];
         for way in ways {
             let mut g = GifRecorder::new(160, 120).unwrap();
             for t in 0..24 {
@@ -1087,7 +983,7 @@ pub(crate) mod tests {
         for i in 0..3u8 {
             g.push(&vec![40 * i + 10; (w * h * 4) as usize], i as i64 * 1_000_000).unwrap();
         }
-        g.finish(&out, 3_000_000, true).unwrap();
+        g.finish(&out, 3_000_000, MIXED).unwrap();
         let shown = play(&std::fs::read(&out).unwrap());
         let _ = std::fs::remove_file(&out);
         assert_eq!(shown.len(), 3);
@@ -1180,7 +1076,7 @@ pub(crate) mod tests {
                 times.iter().enumerate().for_each(|(n, ms)| g.push(&picture(n), ms * 10_000).unwrap());
                 let end = 10_000_000;
                 let made = match ending {
-                    "gif" => g.finish(&to, end, false),
+                    "gif" => g.finish(&to, end, Style::default()),
                     "png" => g.finish_apng(&to, end),
                     _ => g.finish_exact(&to, end, &Default::default()),
                 };
@@ -1211,7 +1107,7 @@ pub(crate) mod tests {
         for (w, made) in [(65_535, true), (65_536, false)] {
             let mut g = GifRecorder::new(w, 1).unwrap();
             g.push(&vec![90; w as usize * 4], 0).unwrap();
-            assert_eq!(g.finish(&out, 1_000_000, false).is_ok(), made, "{w}");
+            assert_eq!(g.finish(&out, 1_000_000, Style::default()).is_ok(), made, "{w}");
             assert_eq!(std::fs::remove_file(&out).is_ok(), made, "{w}");
         }
     }

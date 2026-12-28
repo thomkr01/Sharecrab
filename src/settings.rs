@@ -984,6 +984,10 @@ impl Settings {
         Self::read(&Self::path()).map(|(s, _)| s.editor_format).unwrap_or_default()
     }
 
+    pub fn gif_style(&self) -> crate::gifrec::Style {
+        crate::gifrec::Style { dither: !self.plain_gifs() }
+    }
+
     /// GIFs get only their own 255 colours, without a pattern that mixes them.
     pub fn plain_gifs(&self) -> bool {
         self.gif_dither == "none"

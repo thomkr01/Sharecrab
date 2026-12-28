@@ -1,7 +1,7 @@
 //! The temporary file of a GIF that is recorded. It says itself what is in it, so the next start can make a GIF
 //! of one that was left behind.
 
-use super::GifRecorder;
+use super::{GifRecorder, Style};
 use crate::area::Rect;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -15,12 +15,15 @@ pub struct Kept {
     pub path: PathBuf,
     /// Bytes in it so far.
     pub stored: Arc<AtomicU64>,
+    /// Where its GIF is written before it comes to its place, and how large that file is.
+    pub gif: Option<PathBuf>,
+    pub written: Arc<AtomicU64>,
 }
 
 impl Kept {
     /// One that isn't there yet.
     pub fn new() -> Kept {
-        Kept { path: crate::os::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64())), stored: Default::default() }
+        Kept { path: crate::os::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64())), stored: Default::default(), gif: None, written: Default::default() }
     }
 }
 
@@ -122,7 +125,7 @@ fn said_end(file: &mut (impl Read + Seek)) -> Option<i64> {
 
 /// Makes the GIF of a recording that broke off, from its temporary file. How many pictures there were; without any
 /// there's no GIF.
-pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String> {
+pub fn finish_left(kept: &Path, out: &Path, style: Style) -> Result<u64, String> {
     let mut file = BufReader::new(File::open(kept).map_err(|e| e.to_string())?);
     let mut head = [0; HEAD];
     if !fill(&mut file, &mut head)? || head[..4] != BEGINS {
@@ -149,7 +152,7 @@ pub fn finish_left(kept: &Path, out: &Path, dither: bool) -> Result<u64, String>
     }
     if pictures > 0 {
         end = said_end(&mut file).map_or(end, |said| said.max(end));
-        if let Err(e) = rec.finish(out, end, dither).and_then(|_| reads(out)) {
+        if let Err(e) = rec.finish(out, end, style).and_then(|_| reads(out)) {
             let _ = std::fs::remove_file(out);
             return Err(e);
         }
@@ -167,6 +170,7 @@ fn reads(gif: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gifrec::tests::MIXED;
 
     /// Nothing moved any more for some seconds before the stop, and the GIF couldn't be written then.
     #[test]
@@ -174,14 +178,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sharecrab-still-end-{:x}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         let (whole, made, left) = (dir.join("whole.gif"), dir.join("made.gif"), dir.join("left.tmp"));
-        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0).unwrap();
+        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0, None).unwrap();
         (0..3).for_each(|i| rec.push(&[60 * i as u8; 800], i * 1_000_000).unwrap());
-        assert!(rec.finish(&dir.join("gone/film.gif"), 50_000_000, true).is_err());
+        assert!(rec.finish(&dir.join("gone/film.gif"), 50_000_000, MIXED).is_err());
         std::fs::copy(&rec.kept.path, &left).unwrap();
-        assert_eq!(finish_left(&left, &made, true), Ok(3));
-        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0).unwrap();
+        assert_eq!(finish_left(&left, &made, MIXED), Ok(3));
+        let mut rec = GifRecorder::for_recording(20, 10, Kept::new(), 0.0, None).unwrap();
         (0..3).for_each(|i| rec.push(&[60 * i as u8; 800], i * 1_000_000).unwrap());
-        rec.finish(&whole, 50_000_000, true).unwrap();
+        rec.finish(&whole, 50_000_000, MIXED).unwrap();
         assert!(std::fs::read(&whole).unwrap() == std::fs::read(&made).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -198,7 +202,7 @@ mod tests {
         let (whole, made, left) = (own("whole"), own("made"), own("left"));
         let record = |count: u32| {
             let kept = Kept::new();
-            let mut rec = GifRecorder::for_recording(w, h, kept.clone(), 8.0).unwrap();
+            let mut rec = GifRecorder::for_recording(w, h, kept.clone(), 8.0, None).unwrap();
             (0..count).for_each(|i| rec.push(&picture(i), i64::from(i) * 1_000_000).unwrap());
             rec.seal().unwrap();
             std::fs::copy(&kept.path, &left).unwrap();
@@ -216,18 +220,18 @@ mod tests {
                 now.truncate(cut as usize);
                 now.extend(vec![0; blank]);
                 std::fs::write(&left, now).unwrap();
-                assert_eq!(finish_left(&left, &made, true), Ok(n as u64 + 1), "{cut} {blank}");
+                assert_eq!(finish_left(&left, &made, MIXED), Ok(n as u64 + 1), "{cut} {blank}");
             }
-            let mut rec = GifRecorder::for_recording(w, h, Kept::new(), 8.0).unwrap();
+            let mut rec = GifRecorder::for_recording(w, h, Kept::new(), 8.0, None).unwrap();
             (0..=n as u32).for_each(|i| rec.push(&picture(i), i64::from(i) * 1_000_000).unwrap());
-            rec.finish(&whole, n as i64 * 1_000_000, true).unwrap();
+            rec.finish(&whole, n as i64 * 1_000_000, MIXED).unwrap();
             assert!(std::fs::read(&whole).unwrap() == std::fs::read(&made).unwrap(), "{n}");
         }
         // Nothing yet.
         for len in [0, 10, HEAD as u64, HEAD as u64 + 40] {
             drop(record(1));
             File::options().write(true).open(&left).unwrap().set_len(len).unwrap();
-            assert_eq!(finish_left(&left, &made, true), Ok(0));
+            assert_eq!(finish_left(&left, &made, MIXED), Ok(0));
         }
         [whole, made, left].iter().for_each(|p| _ = std::fs::remove_file(p));
     }

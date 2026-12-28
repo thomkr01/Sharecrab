@@ -170,7 +170,7 @@ pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f6
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
     rec.look = edit.look.clone();
     let count = match format {
-        Format::Gif => rec.finish(to, end, !edit.plain_colours)?,
+        Format::Gif => rec.finish(to, end, crate::gifrec::Style { dither: !edit.plain_colours, ..Default::default() })?,
         Format::WebP => rec.finish_exact(to, end, &Default::default())?,
         _ => rec.finish_apng(to, end)?,
     };
@@ -287,7 +287,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
     let mut rec = rec.ok_or("nothing of the GIF is in that time")?;
     rec.repeat = said.repeat();
     let all = std::iter::from_fn(|| said.next_frame_info().ok().flatten().map(drop)).count();
-    rec.finish(to, last, false)?;
+    rec.finish(to, last, Default::default())?;
     Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
 

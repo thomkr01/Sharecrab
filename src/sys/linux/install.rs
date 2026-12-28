@@ -251,7 +251,7 @@ fn a_no_keeps_a_gif_that_broke_off() {
     }
     let kept = crate::os::files::working_folder().join("sharecrab-gif-1.tmp");
     std::fs::write(&kept, b"pictures").unwrap();
-    let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true });
+    let gif = Some(Gif { kept: kept.to_string_lossy().into_owned(), dither: true, half: None });
     // (Its pictures are there, so the note stays.)
     drop(note(&About { path: "film.gif".into(), gif, ..Default::default() }));
     assert!(take_away(true, |_| Err("no".into())).is_err());

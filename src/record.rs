@@ -5,6 +5,7 @@
 use crate::capture::PickedWindow;
 use crate::capture::Rect;
 use crate::faults::{self, Code};
+use crate::gifrec::Kept;
 use crate::hardware::{self, Hardware, Here};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
@@ -13,13 +14,13 @@ use crate::sys::awake::Awake;
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use crate::unfinished::{self, About, Gif};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 pub struct Recording {
     native: crate::rec_native::NativeRec,
     target: PathBuf,
-    /// What there is of it until it's done: a GIF only has its temporary file by then, and `target` can be the name
+    /// What there is of it until it's done: a GIF only has its temporary files by then, and `target` can be the name
     /// of another one meanwhile.
     begun: PathBuf,
     /// The .wav file of each sound, when these were asked for.
@@ -51,9 +52,9 @@ fn no_room_to_work() -> bool {
 }
 
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
-/// the network can take its time.) Ends with the recording. `stored`: a GIF is written at the end, from a
-/// temporary file that has so many bytes now.
-fn watch_room(target: &Path, stored: Option<Arc<AtomicU64>>) -> Arc<OnceLock<&'static str>> {
+/// the network can take its time.) Ends with the recording. `kept`: a GIF is written from this temporary file, and a
+/// part of it is there already.
+fn watch_room(target: &Path, kept: Option<Kept>) -> Arc<OnceLock<&'static str>> {
     let full = Arc::new(OnceLock::new());
     let (seen, target) = (Arc::downgrade(&full), target.to_path_buf());
     faults::spawn(Code::Record, move || {
@@ -61,10 +62,10 @@ fn watch_room(target: &Path, stored: Option<Arc<AtomicU64>>) -> Arc<OnceLock<&'s
         // (As much is kept free in the file as on the drive.)
         let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::savefile::LEAST_ROOM);
         while let Some(full) = seen.upgrade() {
-            let later = stored.as_ref().map_or(0, |s| crate::gifrec::needs(s.load(Ordering::Relaxed)));
+            let later = kept.as_ref().map_or(0, |k| crate::gifrec::needs(k.stored.load(Ordering::Relaxed)).saturating_sub(k.written.load(Ordering::Relaxed)));
             let why = if crate::savefile::room(folder).is_some_and(|free| free < crate::savefile::LEAST_ROOM + later) {
                 Some("the drive is almost full")
-            } else if stored.is_some() && no_room_to_work() {
+            } else if kept.is_some() && no_room_to_work() {
                 Some("the drive with the temporary files is almost full")
             } else {
                 target.metadata().is_ok_and(|m| m.len() > most).then_some("a file on this drive can't be larger than 4 GB")
@@ -150,7 +151,8 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
     let h = (region.h / 2 * 2).max(2);
-    let info = NameInfo { width: w as u32, height: h as u32, ..info };
+    let (style, size) = (s.gif_style(), (w as u32, h as u32));
+    let info = NameInfo { width: size.0, height: size.1, ..info };
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
     let ext = if gif { "gif" } else { crate::movie::RECORDED };
     let plan = crate::audio::AudioPlan::of(&s);
@@ -189,15 +191,17 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     // video is gone can have left its sounds.)
     let target = crate::tasks::new_path_with(&s, &info, false, ext, |target| sounds_of(target).into_iter().chain(copied.then(|| copy_of(target))).collect());
     let (exact, sounds) = (copied.then(|| copy_of(&target)), sounds_of(&target));
-    let kept = crate::gifrec::Kept::new();
+    let mut kept = Kept::new();
+    let half = gif.then(|| crate::savefile::half_name(&target));
+    kept.gif = half.clone();
     let begun = if gif { kept.path.clone() } else { target.clone() };
     let window_name = info.window();
     let note = unfinished::note(&About {
         path: target.to_string_lossy().into_owned(),
-        size: (w as u32, h as u32),
+        size,
         window: window_name.clone(),
         exact: copied,
-        gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: !s.plain_gifs() }),
+        gif: gif.then(|| Gif { kept: kept.path.to_string_lossy().into_owned(), dither: style.dither, half: half.map(|half| half.to_string_lossy().into_owned()) }),
         copys: (copied && !gif).then(|| kept.path.to_string_lossy().into_owned()),
         ..Default::default()
     });
@@ -206,7 +210,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             camera: camera.clone(),
             #[cfg(windows)]
             hdr: s.hdr_mode,
-            gif_dither: !s.plain_gifs(),
+            gif: style,
             exact: exact.clone(),
             highlight: s.record_highlight,
             #[cfg(windows)]
@@ -240,14 +244,14 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     awake.keep(true);
     Ok(Recording {
         awake,
-        full: watch_room(&target, gif.then_some(kept.stored)),
+        full: watch_room(&target, gif.then_some(kept)),
         exact,
         native,
         target,
         begun,
         sounds,
         gif,
-        size: (w as u32, h as u32),
+        size,
         limit: s.record_length_secs as u64,
         #[cfg(windows)]
         game,
@@ -555,10 +559,10 @@ fn a_gif_that_is_thrown_away_takes_no_other_along() {
     let (tx, _rx) = std::sync::mpsc::channel();
     let shared = Arc::new(Shared { settings: Default::default(), tx: crate::locks::Mutex::new(tx), wake: Default::default() });
     let area = Rect { x: 0, y: 0, w: 64, h: 64 };
-    let kept = crate::gifrec::Kept::new();
+    let kept = Kept::new();
     let begun = kept.path.clone();
     let notes = dir.join("notes");
-    let gif = Some(Gif { kept: begun.to_string_lossy().into_owned(), dither: true });
+    let gif = Some(Gif { kept: begun.to_string_lossy().into_owned(), dither: true, half: None });
     let note = unfinished::note_in(&notes, &About { path: target.to_string_lossy().into_owned(), gif, ..Default::default() }).ok();
     assert!(note.is_some());
     let extras = crate::rec_native::Extras { kept, ..Default::default() };

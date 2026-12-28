@@ -14,7 +14,7 @@ const WITHOUT_A_CODE: &[(&str, usize, &str)] = &[
     ("extras.rs", 2, "the search for a code in a picture, a program of its own, and the wait for it"),
     ("frames.rs", 1, "the pictures of a video that is looked at"),
     ("gamecap.rs", 1, "lets go of the graphics card after a while"),
-    ("gifrec.rs", 1, "the recorder of a GIF"),
+    ("gifrec.rs", 2, "the recorder of a GIF, and what writes it"),
     ("glass/live.rs", 1, "draws the glass"),
     ("history.rs", 1, "writes later what couldn't be written"),
     ("main.rs", 3, "the work at a start, and a test start that ends itself"),
