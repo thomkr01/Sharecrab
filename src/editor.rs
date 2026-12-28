@@ -1097,6 +1097,10 @@ impl Editor {
         if drawn.width() < self.slip() || drawn.height() < self.slip() || !r.is_positive() {
             return;
         }
+        // (A crop to the whole picture changes nothing.)
+        if tool == Tool::Crop && self.shapes.is_empty() && (r.width() as u32, r.height() as u32) == self.base.dimensions() {
+            return;
+        }
         if let Does::Change(change) = tool.info().does {
             self.snapshot();
             change(self, (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32));
@@ -2536,6 +2540,13 @@ mod tests {
         assert!(e.unsaved());
         e.undo();
         assert_eq!(e.saved(), Some(6));
+    }
+
+    #[test]
+    fn a_crop_to_the_whole_picture_changes_nothing() {
+        let mut e = white(200, 100);
+        e.raster_op(Tool::Crop, pos2(0.0, 0.0), pos2(200.0, 100.0));
+        assert!(!e.unsaved() && !e.steps.can_undo());
     }
 
     #[test]
