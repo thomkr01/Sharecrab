@@ -145,6 +145,10 @@ fn is_new(what: usize, number: usize) -> bool {
 
 /// Open a picture in the running Sharecrab's editor. False when none is running.
 pub fn edit_in_running(p: &std::path::Path) -> bool {
+    // (One that is closing opens nothing any more: this start waits for its end.)
+    if [crate::updates::FINISHING, crate::updates::LEAVING].into_iter().any(crate::updates::held) {
+        return false;
+    }
     let path = std::path::absolute(p).unwrap_or_else(|_| p.into());
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     send_running(EDIT_FILE, path.as_os_str(), *ONCE)
