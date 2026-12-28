@@ -2,7 +2,7 @@
 //! drops and slow moments show up.
 
 use crate::locks::Mutex;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,13 +38,18 @@ pub struct Monitor {
 /// What each ping carries.
 const DATA: &[u8; 32] = b"sharecrab-ping-32-bytes-of-data!";
 
-/// One ping: milliseconds, or None without an answer within a second.
-fn ping(host: &str) -> Option<f32> {
-    let ip = (host, 0).to_socket_addrs().ok()?.find_map(|a| match a.ip() {
+fn address(host: &str) -> Option<Ipv4Addr> {
+    (host, 0).to_socket_addrs().ok()?.find_map(|a| match a.ip() {
         IpAddr::V4(v) => Some(v),
         _ => None,
-    })?;
-    crate::os::ping::ping(ip, DATA, Duration::from_secs(1))
+    })
+}
+
+/// One ping: milliseconds, or None without an answer within a second. A name is looked up only until it's found
+/// (`known`): without a network that can take many seconds.
+fn ping(host: &str, known: &mut Option<Ipv4Addr>) -> Option<f32> {
+    *known = known.or_else(|| address(host));
+    crate::os::ping::ping((*known)?, DATA, Duration::from_secs(1))
 }
 
 impl Monitor {
@@ -70,12 +75,13 @@ impl Monitor {
         self.running = running.clone();
         let watches = self.watches.clone();
         std::thread::spawn(move || {
+            let hosts: Vec<String> = watches.lock().map(|w| w.iter().map(|x| x.host.clone()).collect()).unwrap_or_default();
+            let mut known = vec![None; hosts.len()];
             while running.load(Ordering::SeqCst) {
                 let started = std::time::Instant::now();
-                let hosts: Vec<String> = watches.lock().map(|w| w.iter().map(|x| x.host.clone()).collect()).unwrap_or_default();
                 // All at once, each on its own thread.
                 let answers: Vec<Option<f32>> = std::thread::scope(|s| {
-                    let jobs: Vec<_> = hosts.iter().map(|h| s.spawn(move || ping(h))).collect();
+                    let jobs: Vec<_> = hosts.iter().zip(&mut known).map(|(h, known)| s.spawn(move || ping(h, known))).collect();
                     jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
                 });
                 if let Ok(mut w) = watches.lock() {
@@ -112,9 +118,12 @@ mod tests {
         if !crate::sys::can_have(crate::sys::Depends::NetworkMonitor) {
             return;
         }
-        let me = super::ping("127.0.0.1");
+        let mut known = None;
+        let me = super::ping("127.0.0.1", &mut known);
         assert!(me.is_some_and(|ms| ms < 50.0), "{me:?}");
-        assert_eq!(super::ping("no-such-host.invalid"), None);
+        // (No name is looked up again.)
+        assert!(known.is_some() && super::ping("no-such-host.invalid", &mut known).is_some());
+        assert_eq!(super::ping("no-such-host.invalid", &mut None), None);
         eprintln!("router: {:?}", crate::ping::router());
         let w = super::Watch { name: "x".into(), host: "x".into(), answers: vec![Some(10.0), None, Some(20.0), Some(30.0)] };
         assert_eq!(w.summary(), (Some(20.0), 0.25));
