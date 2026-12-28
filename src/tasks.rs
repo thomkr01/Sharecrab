@@ -1031,7 +1031,12 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     let needs_file = st.save || st.upload || st.print || st.actions || st.copy_file || st.copy_file_path || st.copy_folder_path || st.show_in_folder;
     if !needs_file {
         if st.copy_image && faults::attempt(Code::CopyPicture, || copy_image(&img)).is_some() {
-            shared.send(Event::Status("Copied to clipboard".into()));
+            const COPIED: &str = "Copied to clipboard";
+            shared.send(Event::Status(COPIED.into()));
+            // (No file is saved, so nothing else says that it worked when the window is closed.)
+            if s.show_notification && source != AUTO && crate::native::running() {
+                crate::native::message(crate::APP_NAME, COPIED);
+            }
         }
         tell_codes();
         return true;
