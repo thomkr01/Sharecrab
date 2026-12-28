@@ -220,7 +220,10 @@ pub fn close_pins(shared: &Arc<Shared>, _: bool) {
 
 pub fn toggle_hotkeys(shared: &Arc<Shared>, _: bool) {
     let off = !HOTKEYS_OFF.fetch_xor(true, Ordering::SeqCst);
-    shared.send(Event::Status(if off { "Hotkeys are off. The same hotkey switches them on again." } else { "Hotkeys are on again." }.into()));
+    let says = if off { "Hotkeys are off. The same hotkey switches them on again." } else { "Hotkeys are on again." };
+    shared.send(Event::Status(says.into()));
+    // (Nothing else shows it when the window is closed.)
+    native::message("Hotkeys", says);
     native::reload_hotkeys();
 }
 
