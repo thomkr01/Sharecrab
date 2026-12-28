@@ -528,14 +528,12 @@ impl App {
             return;
         }
         if let Ok(mut g) = self.shared.settings.lock() {
-            // Keep a value the helper may have just changed (last region).
-            if s.last_region == before.last_region {
-                s.last_region = g.last_region;
+            // Keep what other threads may have just changed (`Shared::change` and the captures), such as replay, which
+            // goes off by itself when the desktop's sharing is ended.
+            macro_rules! keep {
+                ($($name:ident)*) => { $(if s.$name == before.$name { s.$name = g.$name.clone(); })* };
             }
-            // (Replay goes off by itself when the desktop's sharing is ended.)
-            if s.replay == before.replay {
-                s.replay = g.replay;
-            }
+            keep!(last_region custom_region replay hotkeys toolbar_actions toolbar_open toolbar_place editor_format update_failed admin_keys admin_keys_asked);
             *g = s.clone();
         }
         if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind, &s.glass_tone) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind, &before.glass_tone) {
