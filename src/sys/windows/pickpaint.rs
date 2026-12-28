@@ -207,7 +207,6 @@ impl Paint {
             }
             DeleteObject(brush as _);
         }
-        now.name.iter().for_each(|name| self.draw_label(look, name));
         if let Some((x, y)) = now.lines {
             let pen = CreatePen(PS_DOT, 1, 0x00FFFFFF);
             let old = SelectObject(dc, pen as _);
@@ -219,9 +218,11 @@ impl Paint {
             SelectObject(dc, old);
             DeleteObject(pen as _);
         }
+        self.draw_label(look, &now.help);
+        // (Over the help: the area can be under it.)
+        now.name.iter().for_each(|name| self.draw_label(look, name));
         self.draw_magnifier(look, now);
         self.draw_label(look, &now.info);
-        self.draw_label(look, &now.help);
     }
 
     unsafe fn draw_magnifier(&self, look: &Look, now: &Shown) {
@@ -454,6 +455,28 @@ mod tests {
             for (x, y) in [(100, 500), (298, 250), (402, 210), (350, 302), (899, 599)] {
                 assert_eq!(paint.shows(x, y), was(x as u32, y as u32).map(dim_value));
             }
+        }
+    }
+
+    /// Near the top of the screen, the size of the area is where the help is.
+    #[test]
+    fn the_size_is_over_the_help() {
+        let img = screens();
+        let look = Look::on(vec![(ALL, 96)], (850, 550));
+        unsafe {
+            let size_in = |help| {
+                let mut paint = Paint::new(&img, ALL).unwrap();
+                paint.draw(&State { look: &look, cursor: (850, 550), area: Some(Rect { x: 500, y: 60, w: 350, h: 490 }), lines: false, help });
+                let Shown { name, help, .. } = paint.shown.take().unwrap();
+                let at = name.unwrap().1;
+                let pixels: Vec<_> = (at.y..at.y + at.h).flat_map(|y| (at.x..at.x + at.w).map(move |x| (x, y))).map(|(x, y)| paint.shows(x, y)).collect();
+                (pixels, at.intersect(&help.1).is_some())
+            };
+            let (alone, under) = size_in(vec!["Esc"]);
+            assert!(!under, "the short help is beside the size");
+            let (size, under) = size_in(vec!["Drag = area", "Click = window", "F = this screen", "Enter = everything", "Esc = cancel"]);
+            assert!(under, "the help is where the size is");
+            assert!(size == alone, "the help covers the size");
         }
     }
 }
