@@ -611,15 +611,21 @@ impl Stitch {
     /// page before is where it was, and what changed is little, like falling snow, or nearly all of it is close together,
     /// as lines of a page aren't. (Rows that are like the one before them look the same after a move too.)
     fn rests(&self, now: &[Row]) -> bool {
-        let (mut stayed, mut changed, mut rows) = (0, 0, Vec::new());
+        let (mut stayed, mut changed, mut rows) = ([0; PARTS], [0; PARTS], Vec::new());
         for (i, moved) in self.moved.iter().enumerate() {
-            let new = (0..PARTS).filter(|p| moved[*p] && now[i].parts[*p] != self.hashes[i].parts[*p]).count();
-            changed += new;
-            stayed += (0..PARTS).filter(|p| moved[*p] && i > 0 && now[i].parts[*p] == self.hashes[i].parts[*p] && now[i].parts[*p] != now[i - 1].parts[*p]).count();
-            if new > 0 {
+            let new = |p: &usize| now[i].parts[*p] != self.hashes[i].parts[*p];
+            let there = |p: &usize| moved[*p];
+            (0..PARTS).filter(there).filter(new).for_each(|p| changed[p] += 1);
+            (0..PARTS).filter(there).filter(|p| !new(p) && i > 0 && now[i].parts[*p] != now[i - 1].parts[*p]).for_each(|p| stayed[p] += 1);
+            if (0..PARTS).filter(there).any(|p| new(&p)) {
                 rows.push(i);
             }
         }
+        // (A list at the side can move with the page at first and then stay, while all beside it goes on. A box that
+        // scrolls by itself is the smaller part.)
+        let parts = |of: fn(usize, usize) -> bool| (0..PARTS).filter(|p| of(changed[*p], stayed[*p])).count();
+        let goes_on = || parts(|changed, stayed| changed >= 8 && stayed * 8 <= changed) * 2 > parts(|changed, stayed| changed + stayed >= 8) && anchored_shift(&self.hashes, now).is_some();
+        let [stayed, changed] = [stayed, changed].map(|parts| parts.iter().sum::<usize>());
         let few = rows.len() / 8;
         let near = rows.is_empty() || (0..=few).any(|from| (rows[from + rows.len() - 1 - few] - rows[from]) * 2 < now.len());
         // (In a list of equal rows most looks as if it stayed. There all of it fits at another distance.)
@@ -627,7 +633,7 @@ impl Stitch {
         let all = |lo: usize, hi: usize, by: i32| fits(&self.hashes[lo..=hi], &now[lo..=hi], by) && now[lo + (-by).max(0) as usize..=hi - by.max(0) as usize].iter().filter(|r| !r.plain()).count() >= 8;
         let moves = |lo: usize, hi: usize| (1..=JUMP.min((hi - lo).saturating_sub(24)) as i32).any(|by| all(lo, hi, by) || all(lo, hi, -by));
         let moves = || self.moved.iter().position(page).zip(self.moved.iter().rposition(page)).is_some_and(|(lo, hi)| moves(lo, hi) || moves(0, now.len() - 1));
-        self.period.is_none() && stayed > changed && (near || stayed > 8 * changed) && !moves()
+        self.period.is_none() && stayed > changed && (near || stayed > 8 * changed) && !moves() && !goes_on()
     }
 
     /// The newest picture couldn't be joined, and `look_around` hasn't been asked yet.
@@ -1260,6 +1266,33 @@ mod tests {
         assert!((0..out.height()).all(|y| (0..500).step_by(7).all(|x| out.get_pixel(x, y) == page.get_pixel(x, y))));
     }
 
+    /// A list at the side goes with the page until it reaches the edge, and stays there. The few lines beside it tell how
+    /// far the page went, there and back.
+    #[test]
+    fn a_page_goes_on_beside_a_list_that_stops() {
+        let ink = |x: u32, y: u32, of: i32| y % 22 < 14 && hash([(x / 3) as i32, y as i32, of]) % 3 == 0;
+        let shot = |at: u32| {
+            let list = 160u32.saturating_sub(at).max(20);
+            RgbaImage::from_fn(600, 700, |x, y| match (x, y.checked_sub(list)) {
+                (30..200, Some(row)) if ink(x, row, 8) => image::Rgba([0, 60, 160, 255]),
+                (220..560, _) if (at + y) / 22 % 4 == 0 && ink(x, at + y, 5) => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        // (It stops between two pictures, and just where one was taken.)
+        for steps in [[0, 60, 120, 180, 240, 330, 450], [0, 60, 140, 170, 200, 290, 410]] {
+            let mut s = Stitch::new(shot(steps[0]));
+            let there = steps.windows(2).map(|by| (by[1], by[1] - by[0]));
+            let back = steps.windows(2).rev().map(|by| (by[0], by[1] - by[0]));
+            for (at, by) in there.chain(back) {
+                assert_eq!(s.add(shot(at)), Some(by), "{at} of {steps:?}");
+            }
+            let (out, right) = (s.finish(), |img: &RgbaImage, high| crop(img, 0, high).pixels().skip(220).step_by(600).copied().collect::<Vec<_>>());
+            assert_eq!(out.height(), 700 + steps[6]);
+            assert_eq!(right(&out, 700), right(&shot(0), 700));
+        }
+    }
+
     /// A list of contents scrolls by itself to where the page is, further than the page goes in that picture.
     #[test]
     fn a_page_goes_on_beside_a_list_that_scrolls_itself() {
@@ -1283,6 +1316,23 @@ mod tests {
             _ => image::Rgba([250, 250, 252, 255]),
         });
         assert_ne!(Stitch::new(wide((0, 0))).add(wide((36, 116))), Some(116));
+    }
+
+    /// A box that moved with the page scrolls by itself while the page rests, like a chat: it doesn't take the page along.
+    #[test]
+    fn a_page_rests_beside_a_box_that_scrolls_itself() {
+        let ink = |x: u32, y: u32, of: i32| y % 22 < 14 && hash([(x / 3) as i32, y as i32, of]) % 3 == 0;
+        let shot = |at: u32, chat: u32| {
+            RgbaImage::from_fn(900, 700, |x, y| match (at + y).checked_sub(200) {
+                Some(row @ ..260) if x >= 700 => if ink(x, row + chat, 8) { image::Rgba([0, 60, 160, 255]) } else { image::Rgba([240, 244, 250, 255]) },
+                _ if (30..660).contains(&x) && ink(x, at + y, 5) => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        let mut s = Stitch::new(shot(0, 0));
+        for (at, chat, by) in [(60, 0, 60), (60, 32, 0), (60, 64, 0), (90, 64, 30)] {
+            assert_eq!(s.add(shot(at, chat)), Some(by), "{at} {chat}");
+        }
     }
 
     /// A wide page scrolled right and back past the start with Shift: joined exactly.
