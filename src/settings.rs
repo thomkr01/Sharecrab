@@ -689,7 +689,7 @@ impl Default for Settings {
             shrink_png: true,
             bitrate_restored: true,
             program_in_name: true,
-            ocr_language: "en".into(),
+            ocr_language: String::new(),
             ocr_scale: 2.0,
             ocr_single_line: false,
             ocr_auto_copy: false,

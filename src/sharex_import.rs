@@ -791,7 +791,8 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             st.ffmpeg_path = p;
         }
         let ocr = s(&t, &["CaptureSettings", "OCROptions"]).cloned().unwrap_or(Value::Null);
-        if let Some(l) = text(&ocr, &["Language"]) {
+        // (English is what nobody chose there. It stays the system's own languages.)
+        if let Some(l) = text(&ocr, &["Language"]).filter(|l| l != "en") {
             st.ocr_language = l;
         }
         if let Some(v) = s(&ocr, &["ScaleFactor"]).and_then(|x| x.as_f64()) {

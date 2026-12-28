@@ -1,6 +1,6 @@
 //! Reading text from a picture (OCR): with the text reader built into Windows 10/11, elsewhere with
 //! the one that the search in pictures uses (textread.rs).
-//! By default: language "en", picture enlarged 2x first, multi-line text.
+//! By default: the languages of the system, picture enlarged 2x first, multi-line text.
 
 use image::RgbaImage;
 
