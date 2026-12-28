@@ -157,11 +157,12 @@ impl movefiles::Held for Holding<'_> {
             places.moved(old, new);
             *version = items.version();
         }
-        for v in self.app.after_upload.iter_mut().filter(|v| crate::os::files::one_name(Path::new(&v.item.path)) == crate::os::files::one_name(old)) {
+        let is_it = |i: &Item| crate::os::files::one_name(Path::new(&i.path)) == crate::os::files::one_name(old);
+        for v in self.app.after_upload.iter_mut().filter(|v| is_it(&v.item)) {
             v.item.path = new.to_string_lossy().into_owned();
         }
         // (Removed ones can come back.)
-        for it in self.app.undo.iter_mut().flat_map(|u| u.items()).filter(|i| Path::new(&i.path) == old) {
+        for it in self.app.undo.iter_mut().flat_map(|u| u.items()).filter(|i| is_it(i)) {
             it.moved_to(new);
         }
         self.old.push(old.to_string_lossy().into_owned());
