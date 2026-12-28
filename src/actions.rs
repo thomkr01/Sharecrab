@@ -115,6 +115,8 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
     }
     match does {
         Does::Do(what) | Does::AtOnce(what) => what(&shared, from_ui),
+        // (From the window it's in front already.)
+        Does::Open(_) if over_a_game(&shared, from_ui) => not_in_game(action.label()),
         Does::Open(place) => {
             native::show_main();
             shared.send(Event::OpenPage(place));
@@ -223,7 +225,10 @@ pub fn exit(shared: &Arc<Shared>, _: bool) {
     shared.send(Event::Exit { ask: true });
 }
 
-pub fn test_monitor(_: &Arc<Shared>, _: bool) {
+pub fn test_monitor(shared: &Arc<Shared>, from_ui: bool) {
+    if over_a_game(shared, from_ui) {
+        return not_in_game(Action::MonitorTest.label());
+    }
     native::test_monitor();
 }
 
