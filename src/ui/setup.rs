@@ -172,6 +172,7 @@ impl App {
             failure_covered: false,
             front_later: false,
             update_later: false,
+            back_later: false,
             failure_told: None,
             ticking: false,
             unseen: false,

@@ -159,6 +159,8 @@ pub struct App {
     front_later: bool,
     /// The question about an update came during a capture: it is asked after it.
     update_later: bool,
+    /// The window comes back once the capture is over: an update that it was closed for ended.
+    back_later: bool,
     failure_told: Option<(String, Instant)>,
     /// Drawn again shortly: a toast goes, the recording's time runs.
     ticking: bool,

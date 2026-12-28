@@ -198,8 +198,9 @@ impl App {
         if self.update_ready.is_some() {
             self.update_ready = crate::updates::pending();
         }
-        // (Not over a game.)
-        if crate::gamecap::fullscreen_foreground().is_none() {
+        // (Not into a capture, and not over a game.)
+        self.back_later = crate::native::busy();
+        if !self.back_later && crate::gamecap::fullscreen_foreground().is_none() {
             self.bring_to_front(cx);
         }
     }

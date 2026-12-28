@@ -83,6 +83,10 @@ impl App {
                 self.show_update_window(cx);
             }
         }
+        if self.back_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
+            self.back_later = false;
+            self.bring_to_front(cx);
+        }
         // (Not into a capture either, which tells when it is over.)
         if self.front_later && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
             self.front_later = false;
