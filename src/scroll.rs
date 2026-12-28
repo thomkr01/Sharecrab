@@ -590,7 +590,10 @@ impl Stitch {
         }
         let hashes = rows(&next);
         // (Asked first: a picture in the page can itself move up or down.)
-        let moved = if self.rests(&hashes) { Some((0, 0, 0)) } else { movement(&self.hashes, &hashes) };
+        // (Something can have come up over the page while it rested, like a preview under the pointer. Then the picture
+        // from before that has too little in common with this one, and the last one tells.)
+        let since = || Some(rows(&self.last)).filter(|was| was.iter().zip(&self.hashes).any(|(a, b)| a.parts != b.parts)).and_then(|was| movement(&was, &hashes));
+        let moved = if self.rests(&hashes) { Some((0, 0, 0)) } else { movement(&self.hashes, &hashes).or_else(since) };
         let Some((top, bottom, dy)) = moved else {
             if self.missed.as_ref().is_none_or(|(missed, _)| *missed != next) {
                 self.missed = Some((next, false));
@@ -1333,6 +1336,24 @@ mod tests {
         for (at, chat, by) in [(60, 0, 60), (60, 32, 0), (60, 64, 0), (90, 64, 30)] {
             assert_eq!(s.add(shot(at, chat)), Some(by), "{at} {chat}");
         }
+    }
+
+    /// A preview comes up under the pointer while the page rests, and more of it changes than stays. Then it goes on with the page.
+    #[test]
+    fn a_page_goes_on_with_a_preview_that_came_up() {
+        let ink = |x: u32, y: u32, of: i32| y % 22 < 14 && hash([(x / 3) as i32, y as i32, of]) % 3 == 0;
+        let shot = |at: u32, preview: bool| {
+            RgbaImage::from_fn(700, 700, |x, y| match (at + y).checked_sub(300) {
+                Some(row @ ..240) if preview && (60..420).contains(&x) => if ink(x, row, 8) { image::Rgba([0, 0, 0, 255]) } else { image::Rgba([255; 4]) },
+                _ if (30..660).contains(&x) && (at + y) / 22 % 5 == 0 && ink(x, at + y, 5) => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([228, 240, 255, 255]),
+            })
+        };
+        let mut s = Stitch::new(shot(0, false));
+        for (to, by) in [((60, false), 60), ((60, true), 0), ((80, true), 20), ((140, true), 60), ((110, true), 30)] {
+            assert_eq!(s.add(shot(to.0, to.1)), Some(by), "{to:?}");
+        }
+        assert_eq!(s.finish().height(), 840);
     }
 
     /// A wide page scrolled right and back past the start with Shift: joined exactly.
