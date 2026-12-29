@@ -1,5 +1,6 @@
 # Tests that the run on GitHub leaves out, one on each line: where | name | why.
-# "where" is all, linux or windows. run.py stops when a name matches no test, and when a test that the
+# "where" is all, linux, windows or github-windows. The last one is only GitHub's machine: every other
+# Windows PC runs these tests. run.py stops when a name matches no test, and when a test that the
 # code ignores has no reason, in the code (#[ignore = "why"]) or here.
 
 # A real screen or graphics card
@@ -37,6 +38,27 @@ windows | sys::windows::capture::tests::grabs_the_screen | reads the real screen
 windows | tasks::tests::clipboard_content_is_smaller_and_quicker | takes a picture of the real screen
 windows | sys::windows::capture::window_only::prints_a_window_alone | reads a window of the real screen, named in SHARECRAB_TEST_WINDOW
 windows | testimage::tests::shown_and_captured_exactly | fills the real screen and reads it back
+
+# Windows Server on GitHub: it has no decoder for VP9, no encoder for H.265 and no graphics card
+github-windows | convert::tests::a_part_ends_where_it_was_asked_to | plays a VP9 video, which needs Windows' own decoder
+github-windows | mixfirst::tests::a_muted_voice_is_gone_from_the_mix | plays a VP9 video, which needs Windows' own decoder
+github-windows | mixfirst::tests::both_sounds_are_in_the_first_track | plays a VP9 video, which needs Windows' own decoder
+github-windows | mixfirst::tests::tracks_to_choose_from_are_not_played_at_once | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::a_part_of_a_file_without_an_index_is_found | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::a_part_with_vp9_is_copied | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::a_video_can_change_its_size | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::a_vp9_video_goes_on_without_the_card | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::an_mp4_in_parts_can_be_edited_from_anywhere | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::pictures_get_the_shape_that_is_meant | plays a VP9 video, which needs Windows' own decoder
+github-windows | oddvideos::webm_colours_go_by_the_right_mark | plays a VP9 video, which needs Windows' own decoder
+github-windows | playback::tests::hidden_columns_and_rows_are_left_out | plays a VP9 video, which needs Windows' own decoder
+github-windows | playback::tests::turned_videos_are_upright | plays a VP9 video, which needs Windows' own decoder
+github-windows | vidtools::tests::both_sound_tracks_are_played_and_kept | plays a VP9 video, which needs Windows' own decoder
+github-windows | convert::tests::converts_to_every_kind | needs an H.265 encoder
+github-windows | vidtools::tests::a_gif_keeps_to_the_setting | needs a video with more exact colours than this machine makes
+github-windows | playback::tests::a_kept_picture_keeps_its_size | needs a graphics card
+github-windows | playback::tests::colours_the_file_means | needs a graphics card
+github-windows | playback::tests::pictures_come_as_large_as_the_window | needs a graphics card
 
 # Keys and the mouse
 windows | sys::windows::keyhook::tests::the_hook_is_put_back | sends a real key press

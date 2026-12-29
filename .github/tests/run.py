@@ -14,6 +14,8 @@ sys.dont_write_bytecode = True
 import notes
 
 SYSTEM = "windows" if os.name == "nt" else "linux"
+# GitHub's Windows is a server without a graphics card: left-out.txt has lines for it alone.
+SERVER = SYSTEM == "windows" and os.environ.get("GITHUB_ACTIONS") == "true"
 KIND = sys.argv[1] if len(sys.argv) == 2 else ""
 if KIND not in ("h264", "webm"):
     sys.exit(__doc__)
@@ -121,12 +123,12 @@ def left_out():
         if not line.strip() or line.startswith("#"):
             continue
         where, name, why = (cell.strip() for cell in line.split("|"))
-        if where not in ("all", "linux", "windows") or not why or name in rules:
+        if where not in ("all", "linux", "windows", "github-windows") or not why or name in rules:
             sys.exit("left-out.txt has a wrong line: " + line)
         # (Also those of the other system, which this run doesn't build.)
         if not in_the_code(name):
             sys.exit(f"left-out.txt: no test in the code is named {name}. Was it renamed or removed?")
-        if where in ("all", SYSTEM):
+        if where in ("all", SYSTEM) or SERVER and where == "github-windows":
             rules[name] = why
     return rules
 
