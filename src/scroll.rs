@@ -391,7 +391,15 @@ fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize,
     // (Of a page with boxes, the sides of a box can look like a header: then only the whole pictures tell.)
     let other = |dy: i32, most: usize| another_way(&ra[lo..hi], &rb[lo..hi], dy, most) || another_way(ra, rb, dy, most);
     // (After a longer way less is left to compare, in a list of cards maybe only what all of them have.)
-    let right = |dy: i32| !other(dy, most) || !other(dy, most.min(dy.unsigned_abs() as usize)) && certain(&ra[lo..hi], &rb[lo..hi], dy);
+    // (What goes on evenly up to a header, like a large picture that isn't there yet, is page too. With it, fewer other
+    // ways fit than in the part that changed.)
+    let even = |i: usize| ra[i].parts == ra[i + 1].parts;
+    let from = (0..lo.saturating_sub(1)).rev().take_while(|i| even(*i)).last().unwrap_or(lo.saturating_sub(1));
+    let to = (hi..ra.len() - 1).take_while(|i| even(*i)).last().map_or(hi, |i| i + 1) + 1;
+    let right = |dy: i32| {
+        let sure = |from: usize, to: usize, most: usize| !another_way(&ra[from..to], &rb[from..to], dy, most) && !another_way(ra, rb, dy, most) && certain(&ra[from..to], &rb[from..to], dy);
+        !other(dy, most) || sure(lo, hi, most.min(dy.unsigned_abs() as usize)) || sure(from, to.min(ra.len()), most)
+    };
     // (In a list with little that differs, the few rows that do can be too few to vote. All of them fitting tells it too.)
     let fitting = || (1..=JUMP.min((hi - lo) * 3 / 4) as i32).flat_map(|by| [by, -by]).find(|by| certain(&ra[lo..hi], &rb[lo..hi], *by)).filter(|dy| !other(*dy, most));
     likely(ra, rb, (lo, hi)).filter(|dy| right(*dy)).or_else(fitting).map(|dy| (top, bottom, dy))
@@ -1447,6 +1455,43 @@ mod tests {
         let mut s = Stitch::new(shot(0));
         assert_eq!(s.add(shot(60)), None);
         assert_eq!(s.add(shot(0)), Some(0));
+    }
+
+    /// Large even areas, like pictures that aren't there yet, reach to the edges of the view or to a header. What is
+    /// between them is enough to tell the way.
+    #[test]
+    fn a_page_goes_on_between_even_pictures() {
+        for head in [0, 40] {
+            let shot = |at: u32| {
+                RgbaImage::from_fn(700, 700 + head, |x, y| match y.checked_sub(head).map(|y| (y + at, (y + at) % 700)) {
+                    None => image::Rgba([40, 90, (x / 90) as u8, 255]),
+                    Some((_, 70..)) if (30..670).contains(&x) => image::Rgba([228, 230, 234, 255]),
+                    Some((y, 10..62)) if (30..500).contains(&x) && y % 22 < 14 && hash([(x / 3) as i32, y as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                    _ => image::Rgba([250, 250, 252, 255]),
+                })
+            };
+            for down in [true, false] {
+                let place = |n: u32| if down { 280 + n * 120 } else { 520 - n * 120 };
+                let mut s = Stitch::new(shot(place(0)));
+                for n in 1..3 {
+                    assert_eq!(s.add(shot(place(n))), Some(120), "head {head} down {down} step {n}");
+                }
+            }
+        }
+    }
+
+    /// Of equal cards, the next one's lines can look like the ones that are gone: then it isn't known how far the page went.
+    #[test]
+    fn equal_cards_with_even_pictures_are_not_joined_the_wrong_way() {
+        let shot = |at: u32| {
+            RgbaImage::from_fn(700, 700, |x, y| match (y + at) % 500 {
+                70.. if (30..670).contains(&x) => image::Rgba([228, 230, 234, 255]),
+                row @ 10..62 if (30..500).contains(&x) && row % 22 < 14 && hash([x as i32 / 3, row as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        let moved = Stitch::new(shot(240)).add(shot(600));
+        assert!(moved.is_none_or(|by| by == 360), "{moved:?}");
     }
 
     /// An even bar that comes into view isn't a picture that came in: the page moved.
