@@ -96,6 +96,10 @@ impl Stitch {
             }
             if went > stayed {
                 taken.extend_from_slice(run);
+                // (What is under a thing that stays can come out later.)
+                let under = run.iter().filter(|(p, at)| seen(at - self.position).is_some_and(|y| self.stays.is_in(self.across(*p), y)));
+                let left: Vec<_> = under.filter(|(_, at)| seen(at - self.position - dy).is_some()).copied().collect();
+                self.late.extend(left);
             } else if stayed == 0 {
                 self.late.extend(run.iter().filter(|(_, at)| seen(at - self.position - dy).is_some()));
             }
@@ -103,24 +107,31 @@ impl Stitch {
         self.write_late(&taken);
     }
 
-    /// Takes these rows of parts from the last picture.
+    /// The columns of a part. (The edges go with the first and the last one.)
+    fn across(&self, p: usize) -> std::ops::Range<usize> {
+        let w = self.last.width() as usize;
+        let m = margin(w);
+        let edge = |p: usize| if p == 0 { 0 } else if p == PARTS { w } else { m + (w - 2 * m) * p / PARTS };
+        edge(p)..edge(p + 1)
+    }
+
+    /// Takes these rows of parts from the last picture, but nothing that stays in the view: with an even edge, it looks
+    /// as if it went with the page.
     pub(super) fn write_late(&mut self, rows: &[(usize, i32)]) {
         if rows.is_empty() {
             return;
         }
-        let (w, h) = (self.last.width() as usize, self.last.height() as i32);
-        let m = margin(w);
-        // (The edges go with the first and the last part.)
-        let edge = |p: usize| if p == 0 { 0 } else if p == PARTS { w } else { m + (w - 2 * m) * p / PARTS };
+        // (Not from under what the page keeps at the top and at the bottom.)
+        let page = self.edges.0 as i32..self.last.height() as i32 - self.edges.1 as i32;
         let last = self.last.clone();
         for (p, at) in rows {
             let y = at - self.position;
-            if (0..h).contains(&y) {
-                self.write_row(&last, y as usize, edge(*p)..edge(p + 1));
+            if page.contains(&y) {
+                // (A thing that is in the long picture where it was first stays whole there.)
+                let first = |x: std::ops::Range<usize>| usize::try_from(*at).map(|at| self.first.free(x.clone(), at)).unwrap_or(vec![x]);
+                let free: Vec<_> = self.stays.free(self.across(*p), y as usize).into_iter().flat_map(first).collect();
+                free.into_iter().for_each(|x| self.write_row(&last, y as usize, x));
             }
-        }
-        if !self.placed.contains(&self.position) {
-            self.placed.push(self.position);
         }
     }
 }
