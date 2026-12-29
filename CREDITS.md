@@ -594,11 +594,11 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [yoke-derive](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [zbus](https://github.com/z-galaxy/zbus) | 5.19.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
-| [zbus](https://github.com/z-galaxy/zbus) | 6.8.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
+| [zbus](https://github.com/z-galaxy/zbus) | 6.9.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | [zbus-lockstep](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | The authors of zbus-lockstep |
 | [zbus-lockstep-macros](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | The authors of zbus-lockstep-macros |
 | [zbus_macros](https://github.com/z-galaxy/zbus) | 5.19.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
-| [zbus_macros](https://github.com/z-galaxy/zbus) | 6.8.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
+| [zbus_macros](https://github.com/z-galaxy/zbus) | 6.9.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | [zbus_names](https://github.com/z-galaxy/zbus) | 4.3.5 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | [zbus_utils](https://github.com/z-galaxy/zbus) | 6.2.0 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | [zbus_xml](https://github.com/z-galaxy/zbus) | 5.2.1 | MIT | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |

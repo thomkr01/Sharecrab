@@ -56,6 +56,7 @@ A fork is a copy of a library that we changed. Each one is pinned to an exact co
 | | 0.4.8 | `5c9e98085c` | `video-surfaces` |
 | | 0.5.0 | `8151d59891` | `linux-windows` |
 | | after 0.5.0 | `fde7015df5` | `linux-windows` |
+| [zbus](https://github.com/thomkr01/zbus) | after 0.5.0 | `73d6ac56` | `5.19-unknown-header` |
 | [rusty_h264](https://github.com/thomkr01/rusty_h264) | 0.4.8 and 0.5.0 | `1a31e1b4` | `main` |
 | [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.4.8 | `b35dc8b3` | `main` |
 | | 0.5.0 | `07d804e6` | `main` |
@@ -123,6 +124,20 @@ Tests after a move: all tests of Sharecrab on Linux and on Windows, the screen t
 the app on X11, Sway and GNOME, the memory while the app waits in the tray, video playback, the
 glass, and the tooltips and drags.
 
+### zbus 5 (talks to the desktop, Linux)
+
+- Original: the part `zbus` of [zbus](https://github.com/z-galaxy/zbus) 5.19.0, MIT.
+- The first commit of the branch is the package from crates.io without a change.
+
+| Change | Why |
+|---|---|
+| Ignore header fields and flags that zbus does not know | Any peer on the bus could cut the connection (RUSTSEC-2026-0724) |
+
+Drop the fork when no part of the program needs zbus 5 any more: `cargo tree -i zbus@5.19.0` names them. The library
+check does not report notices for a library from Git, so read the notices of zbus when you change libraries.
+
+Tests after a change: `cargo test --features p2p --test unknown_header` in the fork.
+
 ### rusty_h264 (reads H.264 video)
 
 - Original: [remade-with-rust/rusty_h264](https://github.com/remade-with-rust/rusty_h264), BSD-2-Clause.
@@ -187,7 +202,7 @@ Their commits change only when GPUI moves.
 
 ## If a source disappears
 
-A build needs crates.io and these five Git addresses. crates.io does not remove published
+A build needs crates.io and these six Git addresses. crates.io does not remove published
 versions, but a Git address can go away.
 
 - Before it happens: for each release, run `cargo vendor` and keep the result in two places. It

@@ -172,6 +172,9 @@ overflow-checks = false
 
 # oxipng compresses with libdeflate (C). This stand-in does the same job in Rust.
 [patch.crates-io]
+# zbus 5, changed: it ignores header fields and flags that it does not know (RUSTSEC-2026-0724). Version 6.9.0 has the
+# correction, but the screen reader part of GPUI, the tray icon and the file window still need version 5.
+zbus = { git = "https://github.com/thomkr01/zbus", rev = "73d6ac56f2d99f1ed3f98085ab83a26dd8289568" }
 libdeflater = { path = "crates/libdeflater" }
 # nanocodec's search for movement, changed: it can be told how far a page scrolled.
 nanocodec-analysis = { git = "https://github.com/thomkr01/rusty_vp9", rev = "72d85e17018857bb02625cc7cc52c21667ce0562" }
