@@ -110,6 +110,10 @@ def same_for_all():
     elif (other := mark.read_text(encoding="utf-8")) != here:
         sys.exit(f"{target} was built from {other}, and this is {here}. Give each copy its own CARGO_TARGET_DIR. (Was the folder moved? Remove {mark}.)")
     if SYSTEM == "windows":
+        # A long user name is there in its short form (RUNNER~1), and Windows gives the long one back.
+        for name in ("TMP", "TEMP"):
+            if folder := os.environ.get(name):
+                os.environ[name] = os.path.realpath(folder)
         return
     # The tests have no screen, on a desktop too: there they would use its clipboard and windows.
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):

@@ -59,6 +59,7 @@ github-windows | vidtools::tests::a_gif_keeps_to_the_setting | needs a video wit
 github-windows | playback::tests::a_kept_picture_keeps_its_size | needs a graphics card
 github-windows | playback::tests::colours_the_file_means | needs a graphics card
 github-windows | playback::tests::pictures_come_as_large_as_the_window | needs a graphics card
+github-windows | rec_native::tests::a_change_waits_for_no_refresh | films a window, and this machine gives no pictures of one
 
 # Keys and the mouse
 windows | sys::windows::keyhook::tests::the_hook_is_put_back | sends a real key press
