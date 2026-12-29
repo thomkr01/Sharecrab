@@ -474,7 +474,11 @@ fn full_shift<'a>(a: &'a [Row], b: &'a [Row], edges: &Edges<'a>) -> Option<i32> 
         }
     }
     let best = fits.iter().filter(|fit| fit.looked >= need && fit.tells).max_by(|a, b| a.quality().total_cmp(&b.quality()))?;
-    let as_good = |other: &Fit| other.dy != best.dy && other.quality() > best.quality() - 0.04 && (other.pinned * 2 >= best.pinned || other.agree == other.looked);
+    // (Also one that tells nothing by itself, where this one fits only in part.)
+    let as_good = |other: &Fit| {
+        let more = other.quality() - best.quality();
+        other.dy != best.dy && more > -0.04 && (more > 0.2 || other.pinned * 2 >= best.pinned || other.agree == other.looked)
+    };
     (!fits.iter().any(as_good)).then_some(best.dy)
 }
 
@@ -1492,6 +1496,29 @@ mod tests {
         };
         let moved = Stitch::new(shot(240)).add(shot(600));
         assert!(moved.is_none_or(|by| by == 360), "{moved:?}");
+    }
+
+    /// Of a large even picture and what is above and below it, only the lines below look like those above. That fits in
+    /// part, and the picture that goes on fits in full: neither of them tells where the page is.
+    #[test]
+    fn lines_that_look_alike_are_not_the_way() {
+        let screen = |at: u32, count: i32| {
+            RgbaImage::from_fn(700, 900, |x, y| {
+                let ink = |of: i32| hash([x as i32 / 3, y as i32, of]) % 3 == 0;
+                match (y, (y + at) % 737) {
+                    (..100, _) => image::Rgba([40, 90, (x / 90) as u8, 255]),
+                    (850..860, _) if ink(count) => image::Rgba([250, 250, 252, 255]),
+                    (840.., _) => image::Rgba([30, 30, 40, 255]),
+                    (_, 90..) if (30..600).contains(&x) => image::Rgba([228, 230, 234, 255]),
+                    (_, row @ 10..24) if (30..160).contains(&x) && hash([x as i32 / 3, row as i32, if x < 60 { ((y + at) / 737) as i32 } else { 9 }]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                    (_, 40) => image::Rgba([210, 212, 216, 255]),
+                    (_, row @ 50..64) if (30..90 + 60 * ((y + at) / 737)).contains(&x) && hash([x as i32 / 3, row as i32, ((y + at) / 737) as i32]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                    _ => image::Rgba([250, 250, 252, 255]),
+                }
+            })
+        };
+        let moved = movement_within(&rows(&screen(620, 1)), &rows(&screen(848, 2)), 800);
+        assert!(moved.is_none_or(|(.., dy)| dy == 228), "{moved:?}");
     }
 
     /// An even bar that comes into view isn't a picture that came in: the page moved.
