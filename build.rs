@@ -95,8 +95,9 @@ fn main() {
     for f in [".git/HEAD", ".git/packed-refs"].iter().filter(|f| std::path::Path::new(f).exists()) {
         println!("cargo:rerun-if-changed={f}");
     }
-    if let Some(r) = std::fs::read_to_string(".git/HEAD").ok().and_then(|h| h.trim().strip_prefix("ref: ").map(str::to_string)) {
-        println!("cargo:rerun-if-changed=.git/{r}");
+    // (git can put the ref into packed-refs and remove its file. The next commit makes the file again.)
+    if let Some(r) = std::fs::read_to_string(".git/HEAD").ok().and_then(|h| h.trim().strip_prefix("ref: ").map(|r| format!(".git/{r}"))) {
+        println!("cargo:rerun-if-changed={}", if std::path::Path::new(&r).exists() { &r } else { ".git/refs/heads" });
     }
     let commit = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
