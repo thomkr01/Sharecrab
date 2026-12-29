@@ -29,6 +29,12 @@ pointer.
 When you stop a recording, a notification shows **Click to open when ready**. Click it, and the recording opens when the
 file is complete.
 
+If Sharecrab or the PC stops during a recording, the next start of Sharecrab recovers the recording and puts it into the
+Gallery. The last seconds can be missing.
+
+A video with the sound of the PC and your microphone has a mix of both in its first track, so that browsers play both.
+Each sound also has a track of its own.
+
 ## Replay
 
 Replay keeps the last 15 seconds, 30 seconds or 1 minute of your main screen. It also keeps the sound of the PC. Turn it on in

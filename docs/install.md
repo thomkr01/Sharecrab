@@ -84,6 +84,11 @@ An update waits until you finish your work in Sharecrab. If the new version does
 You can also run the setup, or `install.sh`, of any version over your installed Sharecrab. This repairs a damaged copy.
 Your settings and pictures stay.
 
+## If something goes wrong
+
+When one task fails, usually only that task stops. In rare cases Sharecrab starts again. A window says what failed and what you can do, with a short code such as
+`SAVE-02`. You can copy the code and open the log. Nothing is sent anywhere.
+
 ## Uninstall on Windows
 
 Open **Settings › Apps** in Windows, select **Sharecrab** and select **Uninstall**. If the editor, the viewer or a

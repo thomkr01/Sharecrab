@@ -32,7 +32,7 @@ its folder.
 | Delete | Move the file to the Recycle Bin (on Linux, the Trash), after a question |
 
 To read a long capture or to see small details, zoom in with **Ctrl** and the mouse wheel. The wheel then moves the
-picture, and you can drag it with the mouse. GIFs and videos have no zoom.
+picture, and you can drag it with the mouse. A pinch zooms too. Animations and videos have no zoom.
 
 ## Edit a video
 
