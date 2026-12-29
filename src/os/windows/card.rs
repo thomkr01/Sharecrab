@@ -83,6 +83,13 @@ pub fn device(adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>, vi
     Some((device?, ctx?))
 }
 
+/// Whether Windows draws with the processor there. (It doesn't always say so: where nothing else has a screen, only
+/// the numbers of its maker and kind tell.)
+pub fn by_processor(card: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> bool {
+    use windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE;
+    unsafe { card.GetDesc1() }.is_ok_and(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (d.VendorId, d.DeviceId) == (0x1414, 0x8c))
+}
+
 /// A picture-sized texture on the graphics card, `gdi`: one that Windows' older drawing can draw on.
 pub fn texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u32, h: u32, gdi: bool) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
     use windows::Win32::Graphics::Direct3D11::*;

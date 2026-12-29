@@ -529,8 +529,7 @@ impl Cover {
         let ready = READY.lock().ok().and_then(|mut ready| ready.take());
         let brush = ready.map_or_else(Brush::new, Ok)?;
         // (Without a graphics card, the processor would take too long for each picture.)
-        let card = unsafe { brush.device.cast::<IDXGIDevice>()?.GetAdapter()?.cast::<IDXGIAdapter1>()?.GetDesc1()? };
-        if card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+        if crate::os::card::by_processor(&unsafe { brush.device.cast::<IDXGIDevice>()?.GetAdapter()?.cast()? }) {
             return Err(windows::core::Error::new(E_FAIL, "there is no graphics card"));
         }
         let (w, h) = size(at);
