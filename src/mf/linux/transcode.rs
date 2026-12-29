@@ -244,6 +244,26 @@ mod tests {
 
     const S: f64 = 1e7;
 
+    /// An MKV can leave out how many pictures a second it has: they are counted.
+    #[test]
+    fn a_rate_that_is_not_said_is_found() {
+        use crate::testvideos::{exact_pictures, mkv, stored, temp, HD, PLAIN};
+        let (file, kind) = (temp("no-rate"), if crate::movie::WEBM_ONLY { Kind::WebM(30) } else { Kind::Windows(Codec::H264, 0.1) });
+        exact_pictures(&file, 320, 240, PLAIN, &[HD; 60]);
+        let mut tracks = stored(&file, &[]);
+        (0..).zip(&mut tracks[0].packets).for_each(|(i, p)| p.0 = (i * 1000 + 30) / 60);
+        mkv(&file, &tracks);
+        let mut data = std::fs::read(&file).unwrap();
+        // (As an element that nobody knows.)
+        let said = data.windows(3).position(|d| d == [0x23, 0xE3, 0x83]).unwrap();
+        data[said + 2] = 0x84;
+        std::fs::write(&file, data).unwrap();
+        let to = file.with_extension("made");
+        let made = transcode(&file, &to, kind, 0, 0, 0, false, &Edit::default()).unwrap();
+        [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        assert!(made.fps == 60 && (0.95..1.05).contains(&(made.length as f64 / S)), "{} a second, {} long", made.fps, made.length);
+    }
+
     /// A video of these pictures (when each begins, and how light it is), of which the last one ends at `ends`. Its
     /// sound lasts `long` seconds, with a tone from `tone` on.
     fn film(name: &str, codec: Codec, pictures: &[(f64, u8)], ends: f64, long: u32, tone: u32) -> std::path::PathBuf {
