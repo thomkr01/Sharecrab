@@ -59,6 +59,9 @@ impl<T> Sent<T> {
 // How many of this thread's next reads after a jump aren't answered while `SILENT` is held.
 #[cfg(test)]
 thread_local!(pub static DEAF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+// So many times, a reader of this thread finds at its second read that Windows' video system has ended.
+#[cfg(test)]
+thread_local!(pub static ENDED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 #[cfg(test)]
 pub static SILENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -350,6 +353,11 @@ impl Reader {
 
     /// The next sample of `stream` (it can be any): its stream, flags and time.
     pub unsafe fn read(&mut self, stream: u32) -> Result<Read> {
+        #[cfg(test)]
+        if self.begun && ENDED.get() > 0 {
+            ENDED.set(ENDED.get() - 1);
+            return Err(MF_E_SHUTDOWN.into());
+        }
         self.begun = true;
         if self.stuck {
             return Err(silent());

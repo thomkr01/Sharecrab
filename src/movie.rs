@@ -218,6 +218,55 @@ impl Look {
     }
 }
 
+/// Why the making of a file stopped, and at which step.
+pub struct Fault {
+    pub step: &'static str,
+    pub why: String,
+    /// Another way to make it can still work, whatever this one said.
+    pub other_way: bool,
+}
+
+impl<T: Into<String>> From<T> for Fault {
+    fn from(why: T) -> Fault {
+        Fault::at("making it", why.into())
+    }
+}
+
+impl Fault {
+    pub fn at(step: &'static str, why: String) -> Fault {
+        Fault { step, why, other_way: false }
+    }
+
+    /// Windows' video system ended something that was still in use. That says nothing about the video or the PC:
+    /// it came once in a save and not again. (`MF_E_SHUTDOWN`, as Windows' errors end.)
+    pub fn passes(&self) -> bool {
+        self.why.contains("(0xC00D3E85)")
+    }
+
+    /// (`ERROR_DISK_FULL`, `ERROR_HANDLE_DISK_FULL`)
+    fn is_full(&self) -> bool {
+        ["(0x80070070)", "(0x80070027)"].iter().any(|code| self.why.contains(code))
+    }
+}
+
+/// Makes a file, and after a fault that can pass once more from the start: `make` gets the fault then. When that
+/// fails too, the first fault is the answer.
+pub fn twice<T>(look: &Look, make: impl Fn(Option<&Fault>) -> Result<T, Fault>) -> Result<T, String> {
+    let first = match make(None) {
+        Ok(made) => return Ok(made),
+        Err(fault) => fault,
+    };
+    if first.is_full() || !(first.other_way || first.passes()) {
+        return Err(first.why);
+    }
+    look.goes_on()?;
+    crate::applog::line(&format!("A video is saved once more. The first fault, at {}: {}", first.step, first.why));
+    make(Some(&first)).map_err(|second| {
+        crate::applog::line(&format!("It failed again, at {}: {}", second.step, second.why));
+        look.goes_on().err().unwrap_or(first.why)
+    })
+}
+
 /// Where the time `t` of the source comes in what `parts` save, and what's silent there.
 pub fn place(parts: &[(i64, i64, u32)], t: i64) -> Option<(i64, u32)> {
     let mut before = 0i64;
@@ -303,6 +352,45 @@ mod tests {
         assert_eq!(maker.name().as_deref(), Some("card"));
         BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(maker.name().as_deref(), Some("card"), "a yes stays");
+    }
+
+    /// A save that fails by a passing fault is made once more, and no other one.
+    #[test]
+    fn a_passing_fault_is_tried_once_more() {
+        const PASSES: &str = "The request is invalid because Shutdown() has been called. (0xC00D3E85)";
+        let look = Look::default();
+        // How often it was made, and what came out, when the first tries end in these faults.
+        let tried = |look: &Look, faults: &[fn() -> Fault]| {
+            let count = std::cell::Cell::new(0usize);
+            let made = twice(look, |before| {
+                let n = count.replace(count.get() + 1);
+                assert_eq!(before.map(|f| f.step), n.checked_sub(1).map(|n| faults[n]().step), "what the try before met");
+                faults.get(n).map_or(Ok(n), |fault| Err(fault()))
+            });
+            (count.get(), made)
+        };
+        let (reads, writes) = (|| Fault::at("reading", PASSES.into()), || Fault { other_way: true, ..Fault::at("writing a picture", "no room on the card".into()) });
+        assert_eq!(tried(&look, &[]), (1, Ok(0)));
+        assert_eq!(tried(&look, &[reads]), (2, Ok(1)));
+        assert_eq!(tried(&look, &[writes]), (2, Ok(1)));
+        // Never a third time. The first fault is what is said.
+        assert_eq!(tried(&look, &[reads, writes, reads]), (2, Err(PASSES.into())));
+        assert_eq!(tried(&look, &[|| PASSES.into(), || "another".into()]), (2, Err(PASSES.into())));
+        // The film, the drive or the person: another try changes nothing.
+        let damaged: fn() -> Fault = || Fault::at("reading", "The data is invalid. (0xC00D36B4)".into());
+        let full: fn() -> Fault = || Fault { other_way: true, ..Fault::at("writing a picture", "There is not enough space on the disk. (0x80070070)".into()) };
+        for fault in [damaged, full, || ENDS_BEFORE.into()] {
+            assert_eq!(tried(&look, &[fault]), (1, Err(fault().why)));
+        }
+        look.stop();
+        assert_eq!(tried(&look, &[reads]), (1, Err("Cancelled.".into())));
+        // Stopped during the second try.
+        let look = Look::default();
+        let made = twice(&look, |before| {
+            before.inspect(|_| look.stop());
+            Err::<(), _>(reads())
+        });
+        assert_eq!(made, Err("Cancelled.".into()));
     }
 
     /// All of a video ends where its last picture does.

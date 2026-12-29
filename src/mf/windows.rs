@@ -380,23 +380,27 @@ enum Sink {
     WebM { movie: rusty_webm::Movie<std::io::BufWriter<std::fs::File>>, w: usize, h: usize },
 }
 
-/// Why `transcode` stopped.
-enum Fault {
-    /// Windows' writer, so perhaps the graphics card's encoder.
-    Writer(String),
-    Other(String),
+/// Who makes the pictures of the new file.
+#[derive(Clone, Copy, PartialEq)]
+enum Encoder {
+    Card,
+    Processor,
+    /// The processor, or the card where only that makes this kind.
+    Either,
 }
 
-impl<T: Into<String>> From<T> for Fault {
-    fn from(why: T) -> Fault {
-        Fault::Other(why.into())
-    }
+/// The step at which a new file is opened. A kind that this PC doesn't make fails here.
+const OPENING: &str = "opening the new file";
+
+/// A fault of Windows' writer, so perhaps of the graphics card's encoder.
+fn by_writer(step: &'static str) -> impl Fn(String) -> Fault {
+    move |why| Fault { other_way: true, ..Fault::at(step, why) }
 }
 
 impl Sink {
     fn write(&mut self, px: &[u8], time: i64, duration: i64) -> Result<(), Fault> {
         match self {
-            Sink::Windows(to, _) => to.write(px, time, duration).map_err(Fault::Writer),
+            Sink::Windows(to, _) => to.write(px, time, duration).map_err(by_writer("writing a picture")),
             Sink::WebM { movie, w, h } => movie.picture(&crate::gpu::to_nv12(px, *w, *h), time.max(0) as u64 * 100).map_err(|e| e.to_string().into()),
         }
     }
@@ -404,7 +408,7 @@ impl Sink {
     fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), Fault> {
         match self {
             // (Silence where the video has no sound: not every encoder keeps a hole.)
-            Sink::Windows(to, whole) => whole[track].put(start, pcm, |at, piece| to.write_audio(track, at, piece)).map_err(Fault::Writer),
+            Sink::Windows(to, whole) => whole[track].put(start, pcm, |at, piece| to.write_audio(track, at, piece)).map_err(by_writer("writing sound")),
             Sink::WebM { .. } if pcm.is_empty() => Ok(()),
             Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string().into()),
         }
@@ -419,7 +423,7 @@ impl Sink {
 
     fn finish(self, end: i64) -> Result<(), Fault> {
         match self {
-            Sink::Windows(to, _) => to.finish().map_err(Fault::Writer),
+            Sink::Windows(to, _) => to.finish().map_err(by_writer("finishing the new file")),
             Sink::WebM { movie, .. } => movie.finish(end.max(0) as u64 * 100).and_then(|mut file| std::io::Write::flush(&mut file)).map_err(|e| e.to_string().into()),
         }
     }
@@ -436,21 +440,26 @@ pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width
     // refuses one more, mostly only at its first pictures. The processor's encoder then makes the file.
     // (A writer whose card is gone can hold its file for long: the first try has a name of its own.)
     let first = to.with_file_name(format!("{}{:x}.{}", crate::imgtools::MADE, crate::naming::random_u64(), crate::plaintext::extension(to)));
-    let make = |card, to: &std::path::Path| transcode_on(card, from, to, kind, width, start, end, sound, edit);
-    let made = make(true, &first).and_then(|made| {
+    let make = |by, to: &std::path::Path| transcode_on(by, from, to, kind, width, start, end, sound, edit);
+    let on_card = || make(Encoder::Card, &first).and_then(|made| {
         let moved = crate::savefile::when_free(std::time::Duration::from_secs(5), crate::os::files::used, || std::fs::rename(&first, to));
         // (Another program that only reads it can hold it for longer.)
         moved.or_else(|_| std::fs::copy(&first, to).map(drop)).map(|()| made).map_err(|e| e.to_string().into())
     });
-    let _ = std::fs::remove_file(&first);
-    match made {
-        Err(Fault::Writer(why)) => make(false, to).map_err(|_| edit.look.goes_on().err().unwrap_or(why)),
-        done => done.map_err(|(Fault::Writer(why) | Fault::Other(why))| why),
-    }
+    twice(&edit.look, |before| match before {
+        None => {
+            let made = on_card();
+            let _ = std::fs::remove_file(&first);
+            made
+        }
+        // (Not on the card again when it didn't even open the new file. For H.265 and AV1 there is often nothing else.)
+        Some(fault) if fault.step == OPENING && !fault.passes() => make(Encoder::Processor, to),
+        Some(_) => make(Encoder::Either, to),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, Fault> {
+fn transcode_on(by: Encoder, from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, Fault> {
     let e = |e: windows::core::Error| e.to_string();
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
@@ -493,9 +502,12 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
                 kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
                 // (With 192 kbps of sound.)
                 super::has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * sounds.tracks(tracks) as u32) * long as f64 / 80_000.) as u64))?;
-                let setup = Setup { codec, tuned: true, card, sounds, ..OURS };
-                let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
-                let to = to.map_err(Fault::Writer)?;
+                let open = |card| {
+                    let setup = Setup { codec, tuned: true, card, sounds, ..OURS };
+                    if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) }
+                };
+                let to = open(by == Encoder::Card).or_else(|why| if by == Encoder::Either { open(true) } else { Err(why) });
+                let to = to.map_err(by_writer(OPENING))?;
                 Sink::Windows(to, (0..tracks).map(|_| Default::default()).collect())
             }
             Kind::WebM(quality) => {
@@ -505,7 +517,7 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
         };
         let (late, _) = crate::mp4meta::starts_at(from);
         if start > 0 {
-            reader.jump(start + late).map_err(e)?;
+            reader.jump(start + late).map_err(|why| Fault::at("jumping to the start", e(why)))?;
         }
         let frame = 10_000_000 / fps as i64;
         // Where what's saved begins, in the source and in its parts, once there is a picture. (Where sound comes
@@ -522,7 +534,8 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
         let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
         while open > 0 {
             edit.look.goes_on()?;
-            let Some((idx, flags, time, sample)) = next_sample(&mut reader, at)? else { break };
+            let read = next_sample(&mut reader, at).map_err(|why| Fault::at("reading", why))?;
+            let Some((idx, flags, time, sample)) = read else { break };
             at = at.max(time);
             let video = idx == vs;
             let time = time - if video { late } else { audio.late(idx) };
@@ -546,7 +559,7 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
                     let heard = || early.iter().map(|s| s.2).min().or_else(|| (sound && new > LATE).then(|| first_sound(from, start)).flatten());
                     let b = base.get_or_insert_with(|| crate::movie::begins(&parts, (source, new), heard())).1;
                     edit.look.saved(new - b, long - b);
-                    let mut px = cut(crate::gpu::fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
+                    let mut px = cut(crate::gpu::fit(pictures.bgrx(&s).map_err(|why| Fault::at("reading a picture", why))?, pictures.size(), all)?, all.0, part);
                     px = crate::gpu::stretched(px, (w, h), (ow, oh))?;
                     // Each picture lasts until the next one. (Never back: some joined files start over.)
                     let mut t = 0;
@@ -568,7 +581,7 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
             }
             let Some((b, _)) = base else { continue };
             for (idx, s, time) in early.drain(..).filter(|s| s.2 >= b) {
-                let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
+                let Some((track, first, out)) = audio.read(idx, &s, time - b).map_err(|why| Fault::at("reading sound", why))? else { continue };
                 let mut put = |start: u64, pcm: &[i16]| match &mut mix {
                     Some(mix) => mix.through(crate::sound::Chunk { track, start, samples: pcm.to_vec() }, |start, pcm| writer.write_audio(0, start, &pcm)),
                     None => writer.write_audio(track, start, pcm),
@@ -599,7 +612,7 @@ fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: 
                 ended_now = vec![0];
             }
             if let (None, Sink::Windows(to, _)) = (&mix, &writer) {
-                ended_now.drain(..).try_for_each(|track| to.sound_ends(track)).map_err(Fault::Writer)?;
+                ended_now.drain(..).try_for_each(|track| to.sound_ends(track)).map_err(by_writer("ending the sound"))?;
             }
         }
         last = edit.over(&parts, base.map_or(0, |b| b.1), last);
@@ -1804,6 +1817,10 @@ pub fn remux_from(from: &std::path::Path, to: &std::path::Path, key: i64, sound:
 }
 
 fn remux_with(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64, own: Option<(i64, &[i16])>) -> Result<i64, String> {
+    twice(&Default::default(), |_| remux_once(from, to, start, end, own).map_err(|why| Fault::at("copying", why)))
+}
+
+fn remux_once(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64, own: Option<(i64, &[i16])>) -> Result<i64, String> {
     let e = |e: windows::core::Error| e.to_string();
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;

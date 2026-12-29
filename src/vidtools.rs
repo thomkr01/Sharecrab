@@ -5,6 +5,7 @@
 use crate::mf::{self, has_room};
 use crate::playback;
 use crate::convert::Format;
+use crate::movie::{twice, Fault};
 use image::{AnimationDecoder, RgbaImage};
 use std::path::Path;
 
@@ -158,6 +159,11 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
 /// The same as a GIF, WebP or PNG.
 #[allow(clippy::too_many_arguments)]
 pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
+    twice(&edit.look, |_| animation_once(from, to, format, start, secs, fps, width, edit).map_err(|why| Fault::at("making the pictures", why)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn animation_once(from: &Path, to: &Path, format: Format, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let end = frames(from, start, secs, fps.clamp(1.0, format.most_rate()), width, &edit.look, edit.crop, &edit.parts, |img, t| {
         let r = match rec.as_mut() {
@@ -575,6 +581,45 @@ mod tests {
         let (mixed, plain) = (made(false), made(true));
         assert!(mixed.iter().zip(&plain).all(|(mixed, plain)| *mixed > 50 && *mixed > 4 * plain), "{mixed:?} {plain:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When Windows' video system ends under a save, it is made once more, whatever is saved. When that ends
+    /// too, it says so, and only the video is there, as it was.
+    #[test]
+    #[cfg(windows)]
+    fn a_save_goes_on_after_a_passing_fault() {
+        use crate::reading::ENDED;
+        let dir = std::env::temp_dir().join(format!("sharecrab-ended-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("film.mp4");
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 320, 240, 30, 1000, 0).unwrap();
+            for i in 0..60i64 {
+                wr.write(&[i as u8 * 3; 320 * 240 * 4], i * 333_333, 333_333).unwrap();
+            }
+            wr.finish().unwrap();
+        }
+        let whole = std::fs::read(&src).unwrap();
+        for format in Format::EDITED {
+            if format == Format::H265 && mf::H265.name().is_none() {
+                continue;
+            }
+            let save = |faults: u32| {
+                ENDED.set(faults);
+                let made = export(&src, format, true, &mf::Edit { parts: vec![(0, 10_000_000, 0)], ..Default::default() });
+                (made, ENDED.replace(0))
+            };
+            let (made, left) = save(1);
+            assert_eq!(left, 0, "{format:?}: the fault didn't come");
+            assert!(std::fs::metadata(made.as_ref().unwrap()).unwrap().len() > 200, "{format:?}");
+            std::fs::remove_file(made.unwrap()).unwrap();
+            let (made, left) = save(3);
+            assert!(left == 1 && made.as_ref().is_err_and(|why| why.contains("(0xC00D3E85)")), "{format:?}, {left} left: {made:?}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{format:?}: something is left");
+        }
+        assert!(std::fs::read(&src).unwrap() == whole);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Which of the two tones each sound track of `file` has, in the file's order.
