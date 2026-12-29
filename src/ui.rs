@@ -429,7 +429,7 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     cx.spawn(async move |cx| match made.await {
         Ok(window) => drop(window.update(cx, |app, window, cx| app.placed(size, aside, opens, window, cx))),
         Err(e) => {
-            crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
+            window::not_opened(&e, cx).await;
             cx.update(|cx| cx.quit());
         }
     })

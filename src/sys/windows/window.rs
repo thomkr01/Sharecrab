@@ -355,3 +355,8 @@ pub fn middle(size: gpui::Size<gpui::Pixels>, cx: &gpui::App) -> gpui::Bounds<gp
 pub fn for_desktop(options: gpui::WindowOptions) -> gpui::WindowOptions {
     options
 }
+
+/// A window couldn't be opened, and the program ends without it.
+pub async fn not_opened(why: &impl std::fmt::Display, _: &gpui::AsyncApp) {
+    crate::applog::line(&format!("Error: the window couldn't be opened: {why}"));
+}

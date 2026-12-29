@@ -121,7 +121,7 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                     });
                 }
                 Err(e) => {
-                    not_opened(&e);
+                    not_opened(&e, cx).await;
                     cx.update(|cx| cx.quit());
                 }
             }
@@ -185,9 +185,15 @@ fn is_drawn(cx: &mut App) {
 /// Longer than any shutter plays.
 const SHUTTER_TAKES: Duration = Duration::from_secs(15);
 
-fn not_opened(why: &impl std::fmt::Display) {
+/// A window couldn't be opened, and the program ends without it. There is nothing to say that in but the desktop's
+/// messages, and the terminal it was started from.
+pub async fn not_opened(why: &impl std::fmt::Display, cx: &AsyncApp) {
     crate::faults::log(crate::faults::Code::Program, format!("the window couldn't be opened: {why}"));
-    super::native::message("Sharecrab's window couldn't be opened", "The hotkeys still work.");
+    let says = "The window couldn't be opened, as this system can't draw it. Install your system's Mesa drivers for Vulkan and OpenGL. They also work without a graphics card.";
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}: {says}\n", crate::APP_NAME));
+    super::native::failure(says);
+    // (The message goes out from a thread of its own.)
+    cx.background_executor().timer(Duration::from_secs(1)).await;
     // An update that watches this start puts the version from before back.
     if std::env::args_os().any(|a| a == "--after-update") {
         std::process::exit(1);
@@ -207,7 +213,7 @@ pub async fn try_one(cx: &mut AsyncApp) {
         })
     });
     if let Err(e) = made.await {
-        not_opened(&e);
+        not_opened(&e, cx).await;
     }
 }
 

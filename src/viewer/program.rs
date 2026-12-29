@@ -80,7 +80,13 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, fills: String) {
         });
         cx.spawn(async move |cx| {
             let made = made.await;
-            let Ok(made) = made else { return cx.update(|cx| cx.quit()) };
+            let made = match made {
+                Ok(made) => made,
+                Err(e) => {
+                    crate::sys::window::not_opened(&e, cx).await;
+                    return cx.update(|cx| cx.quit());
+                }
+            };
             match (instead, made.update(cx, |_, window, _| crate::sys::window::hwnd_of(window))) {
                 (Some(old), Ok(new)) => {
                     if take_place(new, old, before, &fills) {
