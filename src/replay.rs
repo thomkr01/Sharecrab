@@ -967,7 +967,14 @@ pub mod tests {
     /// a normal MP4 from the rest, with its sound.
     #[test]
     fn a_clip_plays() {
-        plays(320, 240);
+        plays(320, 240, Easel::new);
+    }
+
+    /// Without a graphics card, replay's pictures are drawn and encoded by the processor.
+    #[test]
+    #[cfg(windows)]
+    fn a_clip_plays_without_a_graphics_card() {
+        plays(320, 240, |size| Easel::on(crate::os::card::without_a_card(), size));
     }
 
     /// H.264 can't have a screen that is so wide.
@@ -980,16 +987,16 @@ pub mod tests {
         let can = mf::Writer::new(&dir.join("can.mp4"), w, h, 30, 4000, 0).map(drop);
         let _ = std::fs::remove_dir_all(dir);
         match can {
-            Ok(()) => plays(w, h),
+            Ok(()) => plays(w, h, Easel::new),
             Err(e) => println!("skipped: {e}"),
         }
     }
 
-    fn plays(w: u32, h: u32) {
+    fn plays(w: u32, h: u32, easel: fn((u32, u32)) -> Result<Easel, String>) {
         let fps = 30i64;
         let _s = mf::Session::start().unwrap();
         let shelf = Arc::new(Mutex::new(Shelf::new((w, h), 2, 50 << 20)));
-        let Ok(mut easel) = Easel::new((w, h)) else { return };
+        let mut easel = easel((w, h)).unwrap();
         let mut press = easel.press(&shelf, fps as u32, 4000).unwrap();
         for i in 0..8 * fps {
             // (Not quite even, as real ones are.)

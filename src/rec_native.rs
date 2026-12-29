@@ -1389,6 +1389,8 @@ fn record_direct(
         Err(e) => return fail(e),
     };
     let mut d = match Direct::open(area, fps, cursor, game, &extras) {
+        // (Windows' own drawing with the processor could do it too. The other way is made for the processor.)
+        Ok(d) if !crate::os::card::has_video(d.device()) => return fail("no graphics card for video here".into()),
         Ok(d) => d,
         Err(e) => return fail(e),
     };

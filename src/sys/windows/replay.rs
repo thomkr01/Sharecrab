@@ -375,7 +375,10 @@ pub mod tests {
 
     impl Easel {
         pub fn new(size: (u32, u32)) -> Result<Easel, String> {
-            let (device, _) = mf::gpu_manager().ok_or("no graphics card")?;
+            Easel::on(mf::shared_device().ok_or("no graphics device")?, size)
+        }
+
+        pub fn on(device: ID3D11Device, size: (u32, u32)) -> Result<Easel, String> {
             let painter = crate::gpu::Painter::new(&device)?;
             let picture = painter.picture_texture(size.0, size.1).ok_or("no picture")?;
             Ok(Easel { _trim: mf::Trim(device.clone()), device, painter, picture, size })

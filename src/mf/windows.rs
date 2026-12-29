@@ -316,7 +316,8 @@ fn encoder_params(setup: Setup, fps: u32, bitrate: u32) -> Option<IMFAttributes>
         }
         // The encoder on the processor keeps a picture back for each of its threads, and has as many as the processor:
         // with 16, a crash cost 9 s of a still screen. Four are as fast, up to 4K, and the pictures as good.
-        if setup.live && setup.codec == Codec::H264 {
+        // (So do the pictures that replay keeps.)
+        if !setup.tuned && !setup.low_latency && setup.codec == Codec::H264 {
             let _ = a.SetUINT32(&CODECAPI_AVEncNumWorkerThreads, 4);
         }
         Some(a)
@@ -1085,7 +1086,8 @@ unsafe fn picture_by_picture(reader: &IMFSourceReader, stream: u32) {
 /// A graphics-card device for the video pipeline, so Windows converts the frames' colours
 /// (RGB to the encoder's NV12) on the graphics card instead of the processor.
 pub fn gpu_manager() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)> {
-    let device = shared_device()?;
+    // (Windows' own drawing with the processor isn't one: what is made for the processor is used then.)
+    let device = shared_device().filter(crate::os::card::has_video)?;
     let mgr = manager_for(&device).ok()?;
     Some((device, mgr))
 }
@@ -1097,21 +1099,8 @@ pub fn shared_device() -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Dev
 
 /// The same on this graphics card.
 fn device_on(card: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
-    use windows::core::Interface;
-    use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
-    use windows::Win32::Graphics::Direct3D11::*;
-    unsafe {
-        let mut device: Option<ID3D11Device> = None;
-        let kind = if card.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-        D3D11CreateDevice(card, kind, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).ok()?;
-        let device = device?;
-        // The pipeline uses the device from several threads.
-        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-            let _ = mt.SetMultithreadProtected(true);
-        }
-        Some(device)
-    }
+    // The pipeline uses the device from several threads.
+    crate::os::card::device(card, true).and_then(|(device, _)| crate::os::card::shared(device))
 }
 
 /// Windows' video pipeline gets this graphics-card device to work with.
@@ -1337,7 +1326,7 @@ impl Writer {
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
             let mut takes = writer.SetInputMediaType(stream, &input, params.as_ref());
             // (A graphics card's encoder has no use for it, and could refuse it.)
-            if let (Err(_), Some(params)) = (&takes, params.as_ref().filter(|p| setup.live && p.DeleteItem(&CODECAPI_AVEncNumWorkerThreads).is_ok())) {
+            if let (Err(_), Some(params)) = (&takes, params.as_ref().filter(|p| !setup.tuned && p.DeleteItem(&CODECAPI_AVEncNumWorkerThreads).is_ok())) {
                 takes = writer.SetInputMediaType(stream, &input, params);
             }
             // (Windows can take another one, such as for a size that the card's refuses, and an encoder's

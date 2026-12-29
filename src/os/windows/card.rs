@@ -71,16 +71,27 @@ pub fn film(
     Ok((device, pool, session, size))
 }
 
-/// A graphics device of one's own. `video`: one that Windows' video pipeline can use too.
+/// A graphics device of one's own. `video`: one that Windows' video pipeline can use too. (On a PC without a
+/// graphics card Windows draws with the processor, and that device takes no order for video. It makes video
+/// pictures and gives them to an encoder all the same.)
 pub fn device(adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>, video: bool) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
     use windows::Win32::Graphics::Direct3D11::*;
-    let (mut device, mut ctx) = (None, None);
     let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
-    unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()? };
-    Some((device?, ctx?))
+    let make = |flags| {
+        let (mut device, mut ctx) = (None, None);
+        unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()? };
+        device.zip(ctx)
+    };
+    let with_video = if video { make(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) } else { None };
+    with_video.or_else(|| make(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+}
+
+/// Is it a graphics card that takes orders for video? (Windows' drawing with the processor isn't.)
+pub fn has_video(device: &Card) -> bool {
+    use windows::{core::Interface, Win32::Graphics::Direct3D11::ID3D11VideoDevice};
+    device.cast::<ID3D11VideoDevice>().is_ok()
 }
 
 /// Whether Windows draws with the processor there. (It doesn't always say so: where nothing else has a screen, only
@@ -130,4 +141,15 @@ pub fn as_now(old: &windows::Win32::Graphics::Dxgi::IDXGIOutput1) -> Option<(win
 pub fn turned(screen: &windows::Win32::Graphics::Dxgi::IDXGIOutput) -> bool {
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
     unsafe { screen.GetDesc() }.is_ok_and(|d| d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED)
+}
+
+/// What Sharecrab gets for the video pipeline on a PC without a graphics card: Windows has that device beside
+/// every card.
+#[cfg(test)]
+pub fn without_a_card() -> Card {
+    use windows::{core::Interface, Win32::Graphics::Dxgi::*};
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.unwrap();
+    let mut all = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok());
+    let of_windows = all.find(by_processor).expect("Windows' own");
+    device(Some(&of_windows.cast().unwrap()), true).and_then(|(device, _)| shared(device)).expect("a device of the processor")
 }
