@@ -5,11 +5,13 @@ The [first steps](../README.md#install) are in the README. This page has the det
 ## Windows
 
 The setup installs Sharecrab for your Windows account only. The program goes to
-`%LOCALAPPDATA%\Programs\Sharecrab`. The setup adds a shortcut to the Start menu, and one to the desktop if you select
-it. You also choose two things:
+`%LOCALAPPDATA%\Programs\Sharecrab`. The setup adds a shortcut to the Start menu. You choose these things:
 
 - whether Sharecrab starts with Windows
-- whether the Print Screen key goes to Sharecrab instead of the Snipping Tool of Windows.
+- whether the Print Screen key goes to Sharecrab instead of the Snipping Tool of Windows
+- whether you get a shortcut on the desktop
+- whether updates install silently
+- whether images and videos open in Sharecrab.
 
 If your account is an administrator, Windows asks for permission once after the first start. This is for a small helper
 in `C:\Program Files\Sharecrab`. With the helper, hotkeys also work when a program that runs as administrator is in
@@ -30,7 +32,8 @@ In PowerShell, use `Get-FileHash Sharecrab-Setup.exe`.
 
 ### Install without questions
 
-`Sharecrab-Setup.exe --install --quiet` installs Sharecrab with the usual choices.
+`Sharecrab-Setup.exe --install --quiet` installs Sharecrab with the usual choices. An installed copy keeps its
+choices.
 
 ## Linux
 

@@ -661,7 +661,8 @@ The layered glass (`src/glass/layered.rs`) is Sharecrab's own. Some of its value
 
 ## Licence texts
 
-The source code of each library is at its link above, and on [crates.io](https://crates.io).
+The source code of each library is at its link above. Most are also on [crates.io](https://crates.io).
+For the libraries that we changed, the link above goes to the original. These are GPUI (all names that start with `gpui`), zbus 5.19.0, rusty_h264 (three parts) and nanocodec-analysis. [Our forks](https://github.com/thomkr01/Sharecrab/blob/main/docs/dependencies.md#our-forks) have the changed source.
 
 - Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
 - BSL-1.0: https://www.boost.org/LICENSE_1_0.txt

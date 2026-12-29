@@ -2,7 +2,8 @@
 
 ## Use Sharecrab as your viewer
 
-Turn on **Use the built-in viewer** in the setup or in Settings. Sharecrab then opens your captures in its own viewer.
+Turn on **Use the built-in viewer** in **Settings › General**. Sharecrab then opens your captures in its own
+viewer. In the Windows setup, the same choice is **Open images and videos in Sharecrab**.
 
 On Windows, Sharecrab also adds itself to **Open with**. File types for which you never chose a program then open in
 Sharecrab. For the other types, choose Sharecrab Viewer in **Default apps** of Windows. On Linux, choose Sharecrab Viewer in

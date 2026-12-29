@@ -55,12 +55,12 @@ A fork is a copy of a library that we changed. Each one is pinned to an exact co
 | [gpui](https://github.com/thomkr01/gpui) | 0.3.1 to 0.4.7 | `cde15d2b` | `windows-idle` |
 | | 0.4.8 | `5c9e98085c` | `video-surfaces` |
 | | 0.5.0 | `8151d59891` | `linux-windows` |
-| | after 0.5.0 | `fde7015df5` | `linux-windows` |
-| [zbus](https://github.com/thomkr01/zbus) | after 0.5.0 | `73d6ac56` | `5.19-unknown-header` |
-| [rusty_h264](https://github.com/thomkr01/rusty_h264) | 0.4.8 and 0.5.0 | `1a31e1b4` | `main` |
+| | 0.5.1 | `fde7015df5` | `linux-windows` |
+| [zbus](https://github.com/thomkr01/zbus) | 0.5.1 | `73d6ac56` | `5.19-unknown-header` |
+| [rusty_h264](https://github.com/thomkr01/rusty_h264) | 0.4.8 to 0.5.1 | `1a31e1b4` | `main` |
 | [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.4.8 | `b35dc8b3` | `main` |
-| | 0.5.0 | `07d804e6` | `main` |
-| [nanocodec-analysis](https://github.com/thomkr01/rusty_vp9/tree/scroll-hint) | after 0.5.0 | `72d85e17` | `scroll-hint` of rusty_vp9 |
+| | 0.5.0 and 0.5.1 | `07d804e6` | `main` |
+| [nanocodec-analysis](https://github.com/thomkr01/rusty_vp9/tree/scroll-hint) | 0.5.1 | `72d85e17` | `scroll-hint` of rusty_vp9 |
 
 ### GPUI (the user interface)
 

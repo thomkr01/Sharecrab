@@ -132,7 +132,7 @@ Choose one of 21 themes in **Settings › Appearance**. Each has a dark and a li
 ## New in 0.5.1
 
 - **Draw on the frozen screen** right after you pick an area.
-- **Zoom** in the viewer and in the picture editor.
+- **Zoom** in the viewer and in the image editor.
 - **Select several captures** to copy, upload or delete them, and undo a removal.
 - **A recording survives** a crash or a power cut.
 - **Replay can keep all your screens.**

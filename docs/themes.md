@@ -79,7 +79,7 @@ A theme with one look has only `dark` or only `light`.
 
 `logo` is the id of the theme whose logo you use: `coral`, `ember`, `sunset`, `urchin`, `lagoon`,
 `kelp`, `reef`, `silver`, `aurora`, `candy`, `tropic`, `peacock`, `neon`, `berry`, `crimson`,
-`rose`, `gold`, `copper`, `jade` or `arctic`.
+`rose`, `gold`, `copper`, `jade`, `arctic` or `classic`.
 
 A theme with its own logo has `logo_picture` in place of `logo`: a PNG picture of 256 × 256 pixels,
 in base64. Sharecrab writes it when you save a theme with your own logo.
@@ -87,10 +87,13 @@ in base64. Sharecrab writes it when you save a theme with your own logo.
 # Make a glass
 
 With **Glass effect** on, the main window lets the screen behind it through. This needs Windows 11,
-version 24H2 or later. On Linux it needs a desktop that blurs what is behind a window, such as KDE or
-GNOME 51. There the desktop makes the blur, so the glasses with a bend or a blur of their own are not
-in the list. You can use one of the ready-made glasses, or make your own and share it as a
-glass file. **Light or dark** below the glasses is a setting of Sharecrab and is not in the file.
+version 24H2 or later. On Linux, [your desktop](capture.md#linux-desktops) decides. X11 desktops,
+KDE Plasma from 6.6 and Sway from 1.12 have all glasses. On GNOME from 51, and on Wayland with an older
+KDE Plasma, the desktop makes the blur. There, **Acrylic**, **HyperGlass style** and **Clear water** are
+not in the list.
+
+You can use one of the ready-made glasses, or make your own and share it as a glass file. **Light or
+dark** below the glasses is a setting of Sharecrab and is not in the file.
 
 1. Open **Settings › Appearance** and set **Glass effect** to on.
 2. Click **Custom** after the glasses. Your glass starts as a copy of the glass that you used before.
