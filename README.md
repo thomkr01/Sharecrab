@@ -78,8 +78,8 @@ stop. Add your webcam. A video can also have the sound of the PC and your microp
 ### Replay
 
 Something good happened, and you did not record it? Turn on **Replay**. It keeps the last 15 seconds, 30 seconds or
-1 minute of your main screen, with the sound of the PC. Press **Ctrl + Shift + F10** to save them as a video. Replay is
-off until you turn it on.
+1 minute of your main screen or of all your screens, with the sound of the PC. Press **Ctrl + Shift + F10** to save them
+as a video, or as one video for each screen. Replay is off until you turn it on.
 
 ![The Screen recording settings: Replay is on and keeps 30 seconds](docs/images/replay.webp)
 
