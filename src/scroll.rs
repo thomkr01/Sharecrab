@@ -157,13 +157,16 @@ fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
     if let Some(dy) = beside_a_list(&by_part, &changed) {
         return Some((dy, true));
     }
-    let (best, &count) = votes.iter().enumerate().max_by_key(|(_, n)| **n)?;
-    if evidence[best] < 8 || count * 2 <= votes.iter().sum::<usize>() {
+    let (best, _) = votes.iter().enumerate().max_by_key(|(_, n)| **n)?;
+    // (A browser rounds the place of each picture and of the text by itself: one of them can go a pixel further.)
+    let beside = [best.wrapping_sub(1), best + 1].into_iter().filter(|n| evidence.get(*n).is_some_and(|rows| *rows >= 8)).map(|n| votes[n]).max();
+    let (count, all) = (votes[best] + beside.unwrap_or(0), votes.iter().sum::<usize>());
+    if evidence[best] < 8 || count * 2 <= all {
         return None;
     }
     let dy = best as i32 - h as i32;
     // (A picture that came in on the way tells nothing about it. Where votes are for another distance too, it may be none.)
-    let clear = count * 10 >= votes.iter().sum::<usize>() * 9;
+    let clear = count * 10 >= all * 9;
     let pictures = if clear { came_in(a, b, dy, HIGH) } else { vec![[false; PARTS]; h] };
     let d = dy.unsigned_abs() as usize;
     let new = |i: usize| if dy > 0 { i } else { i + d };
@@ -1496,6 +1499,24 @@ mod tests {
         };
         let moved = Stitch::new(shot(240)).add(shot(600));
         assert!(moved.is_none_or(|by| by == 360), "{moved:?}");
+    }
+
+    /// A browser rounds the place of a picture and of the text by itself. While the next picture comes in, the text and
+    /// the picture a pixel further still tell the same way.
+    #[test]
+    fn a_picture_can_go_a_pixel_further_than_the_text() {
+        let shot = |at: u32, further: u32, came: bool| {
+            RgbaImage::from_fn(700, 700, |x, y| match y + at {
+                500.. if (30..670).contains(&x) && came => image::Rgba([(x / 4) as u8, (y / 4) as u8, hash([x as i32 / 9, (y + at) as i32 / 9, 7]) as u8, 255]),
+                500.. if (30..670).contains(&x) => image::Rgba([228, 230, 234, 255]),
+                y @ 380..500 if (30..500).contains(&x) && y % 22 < 14 && hash([x as i32 / 3, y as i32, 5]) % 3 == 0 => image::Rgba([30, 30, 40, 255]),
+                y @ ..370 if (30..160).contains(&x) => image::Rgba([90, 120, 100 + hash([x as i32 / 5, (y + further) as i32, 3]) as u8 % 12, 255]),
+                _ => image::Rgba([250, 250, 252, 255]),
+            })
+        };
+        for further in [0, 1] {
+            assert_eq!(Stitch::new(shot(20, 0, false)).add(shot(170, further, true)), Some(150), "further {further}");
+        }
     }
 
     /// Of a large even picture and what is above and below it, only the lines below look like those above. That fits in
