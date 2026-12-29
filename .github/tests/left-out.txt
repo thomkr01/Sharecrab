@@ -26,12 +26,6 @@ windows | rec_native::tests::videos_have_the_chosen_frame_rate | records the rea
 windows | rec_native::tests::webcam_is_in_the_recording | records the real screen with a camera
 windows | rec_native::tests::h265_of_every_size | needs the H.265 encoder of a graphics card
 windows | rec_native::tests::very_big_recordings_are_h265 | needs the H.265 encoder of a graphics card
-windows | replay::tests::a_clip_plays | needs a graphics card to draw the clip
-windows | replay::tests::saves_the_last_seconds | needs a graphics card
-windows | replay::tests::a_locked_pc_is_not_kept | needs a graphics card
-windows | replay::tests::the_microphone_is_mixed_in | needs a graphics card
-windows | replay::tests::starts_again_by_itself | needs a graphics card
-windows | replay::tests::nothing_is_left_after_off | needs a graphics card
 windows | viewer::video::tests::a_hidden_video_lets_go_of_the_graphics_card | needs a graphics card
 windows | glass::live::tests::a_window_gets_a_layer_and_a_film_without_itself | needs a graphics card and films the real screen
 windows | sys::windows::capture::tests::grabs_the_screen | reads the real screen
