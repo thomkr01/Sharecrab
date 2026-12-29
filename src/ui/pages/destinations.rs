@@ -87,7 +87,7 @@ impl App {
             Ask::Check { id, text, get, set } => check(id, get(s), text, App::put(cx, set)).into_any_element(),
             Ask::OneOf { name, of, get, set } => wrap().child(name).children(of.iter().map(|t| pick(cx, *t, get(s) == *t, move |s| set(s, t.to_string())))).into_any_element(),
             Ask::Says(text) => small(text).into_any_element(),
-            Ask::OwnUploader => row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader)))).into_any_element(),
+            Ask::OwnUploader => row().child(btn("Settings › Custom uploader…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader)))).into_any_element(),
         }
     }
 

@@ -518,7 +518,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     let mut used = Vec::new();
     for (i, hk) in settings.hotkeys.iter().enumerate() {
         // A row repeating an earlier row's keys is Sharecrab's own clash, not another
-        // program's: the earlier row keeps the keys (Hotkey settings points the repeat out).
+        // program's: the earlier row keeps the keys (Settings › Hotkeys points the repeat out).
         if lent || hk.key == 0 || used.contains(&hk.combo()) {
             continue;
         }

@@ -186,7 +186,7 @@ impl App {
             });
             out.push(choose.chosen(s.upload_image && s.service == svc));
         }
-        out.extend([Mi::Line, line(cx, "Destination settings…", |app, _| app.go(Page::Destinations))]);
+        out.extend([Mi::Line, line(cx, "Settings › Destinations…", |app, _| app.go(Page::Destinations))]);
         out
     }
 

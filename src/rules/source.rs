@@ -188,6 +188,12 @@ fn tokens(text: &str) -> Vec<Token> {
                     'n' | 'r' | 't' => said.push(' '),
                     // The text goes on in the next line, without what stands before it there.
                     gap if gap.is_whitespace() => i += c[i + 2..].iter().take_while(|c| c.is_whitespace()).count(),
+                    // A sign by its number: "\u{203A}".
+                    'u' if at(i + 2) == '{' => {
+                        let number: String = c[i + 3..].iter().take_while(|c| **c != '}').collect();
+                        said.extend(u32::from_str_radix(&number.replace('_', ""), 16).ok().and_then(char::from_u32));
+                        i += number.chars().count() + 2;
+                    }
                     letter => said.push(letter),
                 }
                 i += 2;

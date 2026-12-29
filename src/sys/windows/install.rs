@@ -48,7 +48,7 @@ pub struct Options {
     pub desktop: bool,
     pub autostart: bool,
     pub print_screen: bool,
-    /// Sharecrab installs new versions by itself, silently ("Update by itself").
+    /// Sharecrab installs new versions by itself, silently ("Install silently").
     pub auto_update: bool,
 }
 
@@ -1582,7 +1582,7 @@ pub(crate) mod setup {
 
         fn choice(
             &self,
-            label: &'static str,
+            label: gpui::SharedString,
             on: bool,
             action: Action,
             cx: &Context<Self>,
@@ -1590,7 +1590,7 @@ pub(crate) mod setup {
             let p = pal();
             let (tile, tile_hover) = (Color32::from_rgba_unmultiplied(255, 255, 255, 14), Color32::from_rgba_unmultiplied(255, 255, 255, 30));
             div()
-                .id(label)
+                .id(label.clone())
                 .block_mouse_except_scroll()
                 .cursor_pointer()
                 .flex()
@@ -1740,18 +1740,19 @@ pub(crate) mod setup {
             if options_shown > 0.0 {
                 let mut list = div().absolute().top(px(below)).left(px(SIDE)).right(px(SIDE)).flex().flex_col().gap(px(6.)).opacity(options_shown);
                 if self.installing {
+                    let updates = format!("{}: {}", crate::sys::Depends::UpdateFound.name(), crate::settings::UPDATE_WHEN[3]);
                     list = list
-                        .child(self.choice("Start Sharecrab when Windows starts", self.options.autostart, Startup, cx))
-                        .child(self.choice("Use the Print Screen key for Sharecrab", self.options.print_screen, Print, cx))
-                        .child(self.choice("Add a desktop shortcut", self.options.desktop, Desktop, cx))
-                        .child(self.choice("Update silently in the background", self.options.auto_update, Updates, cx))
-                        .child(self.choice("Open images and videos in Sharecrab", self.viewer, Viewer, cx));
+                        .child(self.choice(crate::sys::words::STARTS.into(), self.options.autostart, Startup, cx))
+                        .child(self.choice(crate::sys::words::PRINT_SCREEN.into(), self.options.print_screen, Print, cx))
+                        .child(self.choice("Add a desktop shortcut".into(), self.options.desktop, Desktop, cx))
+                        .child(self.choice(updates.into(), self.options.auto_update, Updates, cx))
+                        .child(self.choice(crate::settings::USE_VIEWER.into(), self.viewer, Viewer, cx));
                 } else {
                     list = list.child(div().text_color(weak).child("Sharecrab removes its shortcuts and viewer registration and restores your saved Windows settings."));
                     if let Some(back) = self.restore.clone() {
                         list = list.child(div().text_color(weak).child(back));
                     }
-                    list = list.child(self.choice("Remove settings, history, logs and model", self.remove_data, Data, cx));
+                    list = list.child(self.choice("Remove settings, history, logs and model".into(), self.remove_data, Data, cx));
                 }
                 card = card.child(list);
             }

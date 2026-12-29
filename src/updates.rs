@@ -4,8 +4,8 @@
 //! test versions too") when it isn't this program's version and was published after this program was
 //! built. (Each system only sees its own file of a release, see `install::SETUP`.) Only that request is
 //! made: GitHub sees an ordinary visit from this PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
-//! when the person says so, or by itself with "Download updates automatically" on: the setup is downloaded in the background and checked against the release's SHA-256.
-//! It's installed only when the person chooses Install now (settings and pictures stay).
+//! when the person says so, or by itself with "Download and notify" or "Install silently": the setup is downloaded in the background and checked against the release's SHA-256.
+//! It's installed when the person chooses Install now, or by itself with "Install silently" (settings and pictures stay).
 
 use crate::faults::{self, Code};
 use crate::fetch;
@@ -344,8 +344,8 @@ pub fn can_self_update() -> bool {
 
 /// Look for a newer release and say what was found; with automatic updates on, download it to be
 /// installed when the person chooses Install now.
-/// `background`: the hourly check, which may download by itself ("Download updates
-/// automatically"); a check asked for by hand only looks, and the button then offers Download and
+/// `background`: the hourly check, which may download by itself ("Download and
+/// notify"); a check asked for by hand only looks, and the button then offers Download and
 /// install (with its filling bar).
 pub fn look(shared: &crate::tasks::Shared, background: bool) {
     use crate::tasks::Event;

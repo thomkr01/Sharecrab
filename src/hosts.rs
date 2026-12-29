@@ -107,10 +107,10 @@ impl Service {
                         file.map(|f| format!("catbox:{f}"))
                     },
                     deletes: &[("catbox", |s, id| match s.catbox_userhash.trim() {
-                        "" => Err("Catbox needs the userhash it was uploaded with: paste it in Destination settings.".into()),
+                        "" => Err("Catbox needs the userhash it was uploaded with: paste it in Settings › Destinations.".into()),
                         hash => catbox_delete(CATBOX, hash, id),
                     })],
-                    kept: Some(("files.catbox.moe", "Catbox only deletes uploads made with a userhash (Destination settings)")),
+                    kept: Some(("files.catbox.moe", "Catbox only deletes uploads made with a userhash (Settings › Destinations)")),
                     asks: &[
                         Ask::Typed(Typed { id: "catbox-hash", name: "Userhash", hint: "optional", hidden: true, width: 270.0, get: |s| &s.catbox_userhash, set: |s, v| s.catbox_userhash = v }),
                         Ask::Says("The userhash of a free Catbox account. With it, uploads go into that account and Sharecrab can delete them. Without it, they can't be deleted."),
@@ -153,7 +153,7 @@ impl Service {
                     uploader: |s| {
                         let id = if imgur_web(s) { IMGUR_WEB_ID } else { s.imgur_client_id.trim() };
                         if id.is_empty() {
-                            return Err("Imgur needs a Client ID, and gives out no new ones: paste one you have in Destination settings, or switch on the unofficial way there.".into());
+                            return Err("Imgur needs a Client ID, and gives out no new ones: paste one you have in Settings › Destinations, or switch on the unofficial way there.".into());
                         }
                         Ok(Uploader {
                             name: "Imgur".into(),
@@ -167,7 +167,7 @@ impl Service {
                     key: |s, _, _, answer| read("{json:data.deletehash}", answer).map(|h| format!("{}:{h}", if imgur_web(s) { "imgur-web" } else { "imgur" })),
                     deletes: &[
                         ("imgur", |s, id| match s.imgur_client_id.trim() {
-                            "" => Err("Imgur needs the Client ID it was uploaded with: paste it in Destination settings.".into()),
+                            "" => Err("Imgur needs the Client ID it was uploaded with: paste it in Settings › Destinations.".into()),
                             own => imgur_delete(IMGUR, own, id),
                         }),
                         ("imgur-web", |_, id| imgur_delete(IMGUR, IMGUR_WEB_ID, id)),
@@ -296,7 +296,7 @@ impl Service {
                 sends: Sends::Form(Form {
                     uploader: |s| {
                         if s.uploader.request_url.trim().is_empty() {
-                            return Err("The custom uploader isn't set up yet: open Custom uploader settings.".into());
+                            return Err("The custom uploader isn't set up yet: open Settings › Custom uploader.".into());
                         }
                         Ok(s.uploader.clone())
                     },

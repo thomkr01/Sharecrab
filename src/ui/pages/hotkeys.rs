@@ -34,7 +34,7 @@ pub(super) fn print_screen_card(cx: &Context<App>) -> Div {
         crate::native::reload_hotkeys();
     });
     let sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
-    card_switch("print-screen", "\u{E765}", "Print Screen opens Sharecrab", &sub, crate::autostart::print_screen_is_free(), set)
+    card_switch("print-screen", "\u{E765}", words::PRINT_SCREEN, &sub, crate::autostart::print_screen_is_free(), set)
 }
 
 pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {

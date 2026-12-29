@@ -5,6 +5,7 @@ pub const BIN: &str = "the Recycle Bin";
 /// The key with the system's sign.
 pub const SUPER: &str = "Win";
 pub const STARTS: &str = "Start with Windows";
+pub const PRINT_SCREEN: &str = "Print Screen opens Sharecrab";
 pub const STARTS_HOW: &str = "It's also in Task Manager › Startup apps, where it can be switched too.";
 pub const TO_TRAY: &str = "Keep running in the tray when closed";
 pub const TO_TRAY_HOW: &str = "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.";

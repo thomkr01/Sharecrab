@@ -867,6 +867,9 @@ pub fn auto_bitrate_kbps(w: i32, h: i32, fps: u32) -> u32 {
     ((w.max(1) as f64 * h.max(1) as f64 * fps.max(1) as f64 * 0.14 / 1000.0).round() as u32).clamp(10_000, 80_000)
 }
 
+/// The switch for the viewer, in Settings and in the setup.
+pub const USE_VIEWER: &str = "Use the built-in viewer";
+
 /// "When an update is found" in About: the choices, from the least to the most done by itself.
 pub const UPDATE_WHEN: [&str; 4] = ["Tray dot only", "Notify", "Download and notify", "Install silently"];
 

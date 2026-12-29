@@ -181,6 +181,16 @@ mod tests {
         }
     }
 
+    /// "Back to ..." says the name that the list has.
+    #[test]
+    fn a_page_of_settings_has_one_name() {
+        for part in SETTINGS {
+            if let Part::Page(page) = part.show {
+                assert_eq!(page.title(), part.name);
+            }
+        }
+    }
+
     /// A message that sends the person to a page, a menu or a tool uses the name that is shown there now.
     #[test]
     fn messages_name_places_that_are_there() {
@@ -190,7 +200,7 @@ mod tests {
         let menus = sources.iter().find(|(name, _)| name == "ui/home/menu.rs").unwrap();
         // ("🔗  Upload from a link..." is "Upload from a link" there.)
         let bare = |line: &str| line.rsplit("  ").next().unwrap().trim_end_matches(['.', '\u{2026}']).to_string();
-        let mut of_menus: Vec<String> = crate::rules::source::texts_in(&menus.1).iter().map(|(_, line)| bare(&line.replace("\\u{2026}", "\u{2026}").replace("u{2026}", "\u{2026}"))).filter(|line| line.len() > 3).collect();
+        let mut of_menus: Vec<String> = crate::rules::source::texts_in(&menus.1).iter().map(|(_, line)| bare(line)).filter(|line| line.len() > 3).collect();
         of_menus.extend(crate::toolpage::Tool::ALL.iter().map(|t| t.label().split(" (").next().unwrap().to_string()));
         let settings: Vec<String> = SETTINGS.iter().flat_map(|c| [Some(c.name), c.also.map(|(_, name)| name)]).flatten().map(str::to_string).collect();
         let is_there = |text: &str| {
@@ -215,6 +225,9 @@ mod tests {
         }
         assert!(looked > 15, "only {looked} were found");
         assert!(wrong.is_empty(), "write the name of the page, menu or tool as it is now: {wrong:#?}");
+        // Also a sign that is written as its number.
+        assert_eq!(crate::rules::source::texts_in(r#"say("Settings \u{203A} Updates"); say("\u{E713}")"#).iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["Settings › Updates", "\u{E713}"]);
+        assert!(!is_there("Settings › Updates"));
         for text in ["Settings › Recorder has it", "Destination settings › Sign in", "use Tools › Open the editor", "Uploads › Upload from a link"] {
             assert!(!is_there(text), "not found: {text}");
         }

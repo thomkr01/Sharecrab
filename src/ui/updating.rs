@@ -15,7 +15,7 @@ pub(super) const UPDATE_WHEN_TEXT: [&str; 4] = [
 const GONE: &str = "That version isn't offered any more.";
 
 impl App {
-    /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
+    /// This copy installs updates by itself ("Install silently" is chosen, the installed release).
     pub(super) fn updates_itself(&self) -> bool {
         let s = self.shared.settings();
         let failed = s.update_failed.is_some() && s.update_failed == self.offered();

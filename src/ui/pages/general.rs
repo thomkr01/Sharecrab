@@ -139,7 +139,7 @@ impl App {
             .when(!cfg!(debug_assertions), |d| {
                 d.child(toggle(cx, "to-tray", "\u{E921}", words::TO_TRAY, words::TO_TRAY_HOW, s.close_to_tray, |s, v| s.close_to_tray = v))
                     .child(heading("Sharecrab Viewer"))
-                    .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
+                    .child(card_switch("viewer", "\u{E8B9}", crate::settings::USE_VIEWER, help, s.internal_viewer, viewer))
                     .children(guide)
                     .child(rule().my(px(SPACE_M)))
                     .child(card_switch("autostart", "\u{E7E8}", crate::sys::Depends::StartsWithSystem.name(), words::STARTS_HOW, crate::autostart::is_enabled(), starts))

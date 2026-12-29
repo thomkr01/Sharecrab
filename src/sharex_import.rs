@@ -886,7 +886,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     st.service = c;
                     done.push(format!("uploads go to {}", c.short()));
                     if c == Service::Imgur && st.imgur_client_id.is_empty() {
-                        skipped.push("Imgur sign-in (ShareX's own Imgur key can't be reused: see Imgur in Destination settings)".into());
+                        skipped.push("Imgur sign-in (ShareX's own Imgur key can't be reused: see Imgur in Settings › Destinations)".into());
                     }
                 }
             }
