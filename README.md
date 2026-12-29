@@ -129,14 +129,14 @@ Choose one of 21 themes in **Settings › Appearance**. Each has a dark and a li
 - **Your own theme** has the colours and the logo that you choose. Save it as a file and share it. The
   [theme guide](docs/themes.md) tells how.
 
-## New in 0.5.0
+## New in 0.5.1
 
-- **Sharecrab runs on Linux.** It has captures, recordings, replay, editors, the Gallery, uploads and updates there, too.
-- **Clear water** is a new glass for the window. You set it from clear to tinted.
-- **An unsaved video edit comes back** after a forced shutdown.
-- **iPhone photos (HEIC) open on Windows.** They need two parts from the Microsoft Store.
-- **Updates install faster**, and they wait until you finish your work. If the new version does not start, the old one
-  comes back.
+- **Draw on the frozen screen** right after you pick an area.
+- **Zoom** in the viewer and in the picture editor.
+- **Select several captures** to copy, upload or delete them, and undo a removal.
+- **A recording survives** a crash or a power cut.
+- **Replay can keep all your screens.**
+- **AVIF and JPEG XL pictures open** in Sharecrab.
 
 The [release page](https://github.com/thomkr01/Sharecrab/releases/latest) has the full list.
 
