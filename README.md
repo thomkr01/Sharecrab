@@ -197,5 +197,8 @@ Sharecrab is free software under the GNU General Public License, version 3 ([LIC
 it and share it. Changes that you share stay open, too. Sharecrab uses open-source Rust libraries, and
 [CREDITS.md](CREDITS.md) lists them with their licences.
 
+The licence gives no right to use the name, the logo and the icon of Sharecrab for another program or a changed copy.
+[TRADEMARKS.md](TRADEMARKS.md) has the exact terms.
+
 The photos in the pictures are from NASA ([images.nasa.gov](https://images.nasa.gov)). NASA does not endorse
 Sharecrab.
