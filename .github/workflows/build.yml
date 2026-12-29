@@ -1,5 +1,5 @@
 # Builds Sharecrab on Windows for every push and keeps Sharecrab-Setup.exe as a download on the
-# run's page (Actions › the run › Artifacts). Putting it on a release is done by hand (see docs/building.md).
+# run's page (Actions › the run › Artifacts). Putting it on a release is done by hand.
 name: build
 
 on:

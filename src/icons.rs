@@ -4080,6 +4080,16 @@ pub fn ask_delete(what: impl Into<SharedString>, yes: &'static str, answer: impl
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_guide_names_every_logo() {
+        let guide = include_str!("../docs/themes.md");
+        let list = guide.split_once("whose logo you use:").unwrap().1;
+        let named: Vec<&str> = list.lines().take_while(|line| !line.is_empty()).flat_map(|line| line.split('`').skip(1).step_by(2)).collect();
+        let file: serde_json::Value = serde_json::from_str(include_str!("../assets/brand/app-themes.json")).unwrap();
+        let ids: Vec<&str> = file["themes"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(named, ids, "docs/themes.md has the logos of app-themes.json, in their order");
+    }
+
     /// Shown smaller, a picture is made at just that size; one that fits is shown as it is.
     #[test]
     fn pictures_fit_their_room() {

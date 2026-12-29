@@ -59,8 +59,8 @@ Each Linux desktop decides what a program can see and do. Sharecrab hides what y
 
 | Desktop | Good to know |
 | --- | --- |
-| X11 desktops, such as Xfce | Hotkeys, the icon in the notification area and glass all work. |
-| GNOME | GNOME keeps Print Screen for itself. The first hotkeys are Super + Shift + S (region), F (full screen), W (window) and T (text). Set the hotkeys for recording yourself. Glass needs GNOME 51 or later. GNOME has no notification area. Right-click the icon of Sharecrab among your programs for its menu. |
+| X11 desktops, such as Xfce | Hotkeys, the icon in the tray and glass all work. |
+| GNOME | GNOME keeps Print Screen for itself. The first hotkeys are Super + Shift + S (region), F (full screen), W (window) and T (text). Set the hotkeys for recording yourself. Glass needs GNOME 51 or later. GNOME has no tray. Right-click the icon of Sharecrab among your programs for its menu. |
 | KDE Plasma | KDE can ask for your permission before Sharecrab uses the screen. On Wayland, Plasma 6.6 and later have all glasses, and older versions have fewer. |
 | Sway | Sway gives programs no hotkeys. Bind keys to commands in the settings of Sway, for example `sharecrab --capture region`. **Settings › Hotkeys** in Sharecrab lists all commands. Glass needs Sway 1.12 or later and a wallpaper from swaybg. |
 

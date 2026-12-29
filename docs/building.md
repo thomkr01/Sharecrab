@@ -98,7 +98,8 @@ Behind a proxy, give Docker its settings in `SHARECRAB_BUILD_FLAGS` (for the ima
 ### Without H.264
 
 A build for Linux has an encoder for H.264. Add `--no-default-features` to leave it out of the
-program. Sharecrab then records and saves WebM files with VP9 and Opus.
+program. Sharecrab then records and saves WebM files with VP9 and Opus. It still
+plays H.264. That format is patented, so check if you need a licence before you share a build.
 
 ### Read iPhone photos
 
