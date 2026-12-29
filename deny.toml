@@ -74,7 +74,7 @@ exceptions = [
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
-# Only crates.io and these five addresses, each pinned to an exact commit.
+# Only crates.io and these six addresses, each pinned to an exact commit.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

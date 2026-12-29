@@ -178,9 +178,8 @@ zbus = { git = "https://github.com/thomkr01/zbus", rev = "73d6ac56f2d99f1ed3f980
 libdeflater = { path = "crates/libdeflater" }
 # nanocodec's search for movement, changed: it can be told how far a page scrolled.
 nanocodec-analysis = { git = "https://github.com/thomkr01/rusty_vp9", rev = "72d85e17018857bb02625cc7cc52c21667ce0562" }
-# GPUI as of 22 December 2026 (newer than 0.3.0), with changes for Linux and three for Windows: the graphics card is
-# let go of while no window is shown, it draws video pictures that are on it already, and the lower
-# of a window's two layers is free (glass/draw.rs).
+# GPUI as of 22 December 2026 (newer than 0.3.0), with changes for Windows and Linux. docs/dependencies.md
+# lists them.
 gpui = { git = "https://github.com/thomkr01/gpui", rev = "fde7015df56742b9525ffe6132f85dd009aae9f1" }
 gpui_platform_linux = { git = "https://github.com/thomkr01/gpui", rev = "fde7015df56742b9525ffe6132f85dd009aae9f1" }
 gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "fde7015df56742b9525ffe6132f85dd009aae9f1" }

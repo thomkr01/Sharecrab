@@ -62,7 +62,7 @@ fn licences() {
 }
 
 fn main() {
-    // CREDITS.md, shipped beside the program, names every library of this build with its licence.
+    // CREDITS.md names every library of this build with its licence.
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=CREDITS.md");
