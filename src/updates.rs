@@ -848,6 +848,8 @@ pub fn apply_pending(version: &str, silent: bool) -> Result<std::process::Child,
 static DOWNLOADING: crate::locks::Mutex<Option<String>> = crate::locks::Mutex::new(None);
 static DOWNLOAD_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DOWNLOAD_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// One download at a time: "Install now" during the one in the background waits for it.
+static ONE_DOWNLOAD: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
 
 /// The update being downloaded and how far along it is (0..1; None while the size is unknown).
 pub fn progress() -> Option<(String, Option<f32>)> {
@@ -916,9 +918,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn download_through(agent: &ureq::Agent, r: &Release, dir: &Path) -> Result<PathBuf, String> {
-    // One at a time: "Install now" during the download in the background waits for that one.
-    static ONE: crate::locks::Mutex<()> = crate::locks::Mutex::new(());
-    let _one = ONE.lock();
+    let _one = ONE_DOWNLOAD.lock();
     let url = r.setup.as_ref().ok_or("this release has no file for this system")?;
     let name = setup_file(&r.version);
     let (to, sum_file) = (dir.join(&name), dir.join(format!("{name}.sha256")));
@@ -1329,12 +1329,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let part = dir.join(part_file("7.0.1", &"a".repeat(64)));
         std::fs::write(&part, "x").unwrap();
-        *DOWNLOADING.lock().unwrap() = Some("7.0.1".into());
+        // (No other test's download ends meanwhile.)
+        let one = ONE_DOWNLOAD.lock();
+        let shown = Downloading::start("7.0.1", 0);
         drop_others(&dir, Some("7.0.2"));
         let kept = part.exists();
-        *DOWNLOADING.lock().unwrap() = None;
+        drop(shown);
         drop_others(&dir, Some("7.0.2"));
         let gone = !part.exists();
+        drop(one);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(kept && gone);
     }
