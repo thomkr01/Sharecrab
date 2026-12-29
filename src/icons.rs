@@ -100,6 +100,9 @@ pub const LOOK_COLOURS: [(&str, &str); 14] = [
     ("accent", "Accent"),
 ];
 
+/// The icon in the main theme's colours. It is also the file that a Linux desktop shows, so it has to be right by itself.
+const ICON: &str = include_str!("../assets/brand/icon.svg");
+
 /// The name of the logo's colour `n` (0 to 9) in a theme file.
 pub fn logo_colour_name(n: usize) -> String {
     format!("blade-{}-{}", n / 2 + 1, if n % 2 == 0 { "lit" } else { "shade" })
@@ -180,10 +183,8 @@ impl Theme {
         let logo = match picture {
             Some(p) => Logo::Picture(p),
             None => {
-                let mut drawing = include_str!("../assets/brand/icon.svg").to_string();
-                for (n, c) in logo_colours.iter().enumerate() {
-                    drawing = drawing.replace(&format!("{{{{{}}}}}", logo_colour_name(n)), &crate::geo::hex(*c));
-                }
+                let colours: String = logo_colours.iter().enumerate().map(|(n, c)| format!(".{}{{stop-color:{}}}", logo_colour_name(n), crate::geo::hex(*c))).collect();
+                let drawing = ICON.replace("</defs>", &format!("</defs><style>{colours}</style>"));
                 Logo::Drawn(resvg::usvg::Tree::from_str(&drawing, &Default::default()).map_err(|e| format!("The logo couldn't be drawn: {e}"))?)
             }
         };
@@ -4181,6 +4182,19 @@ mod tests {
             let logo = logo_rgba(i, 64);
             assert!(logo.get_pixel(0, 0)[3] == 0 && logo.get_pixel(8, 36)[3] == 255, "{}", t.name);
         }
+    }
+
+    /// A Linux desktop shows the icon's file as it is, in the menu of the programs and the taskbar.
+    #[test]
+    fn the_icon_has_its_colours_without_a_theme() {
+        let mut main = themes()[find_theme("")].to_file("");
+        main["logo"] = "coral".into();
+        // (Its other colours don't matter here.)
+        let mut alone = Theme::parse(&main, true).unwrap();
+        let coral = alone.logo_rgba(64);
+        alone.logo = Logo::Drawn(resvg::usvg::Tree::from_str(ICON, &Default::default()).unwrap());
+        assert!(alone.logo_rgba(64) == logo_rgba(find_theme(""), 64));
+        assert!(coral == logo_rgba(find_theme("coral"), 64) && coral != alone.logo_rgba(64));
     }
 
     /// The colour-blind colours of every theme: readable as the others, and each blade a clear step from the

@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::zbus::{self, Variant, wire::OwnedObjectPath};
+use futures_lite::future::or;
 use lzma_rust2::XzReader;
 use sha2::{Digest, Sha256};
 use sharecrab_swap::Swap;
@@ -149,7 +150,29 @@ pub fn settle() -> Result<()> {
          Exec={uninstall}\n",
         crate::APP_ID
     );
-    desktop::write(&places.entry, entry.as_bytes())
+    desktop::write(&places.entry, entry.as_bytes())?;
+    let too_long = async {
+        async_io::Timer::after(LISTENS).await;
+        bail!("it took too long")
+    };
+    if let Err(error) = futures_lite::future::block_on(or(icon_changed(), too_long)) {
+        // The installation is right without it.
+        log::info!("KDE may show the icon from before: {error:#}");
+    }
+    Ok(())
+}
+
+/// How long the desktop may take to hear of it.
+const LISTENS: Duration = Duration::from_secs(1);
+
+/// KDE keeps what it once drew of an icon, also after a new sign-in, until a program says that icons
+/// changed. Nobody else listens to this.
+async fn icon_changed() -> Result<()> {
+    const DESKTOP: i32 = 0;
+    let (path, part) = ("/KIconLoader", "org.kde.KIconLoader");
+    let connection = zbus::Connection::session().await?;
+    let nobody = None::<&str>;
+    Ok(connection.emit_signal(nobody, path, part, "iconChanged", &DESKTOP).await?)
 }
 
 /// Starts the installed program from a terminal, with these arguments. It goes on when the terminal is
