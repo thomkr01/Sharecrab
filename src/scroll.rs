@@ -364,12 +364,13 @@ fn fits(a: &[Row], b: &[Row], dy: i32) -> bool {
     a.iter().skip(dy.unsigned_abs() as usize).zip(b).all(|(a, b)| a.parts == b.parts)
 }
 
-/// Everything fits at `dy`, and with it more rows that each picture has only once than a line of text is
-/// high: they are hardly there by chance.
+/// Everything fits at `dy`, and that is hardly by chance.
 fn certain(a: &[Row], b: &[Row], dy: i32) -> bool {
-    if !fits(a, b, dy) {
-        return false;
-    }
+    fits(a, b, dy) && by_no_chance(a, b, dy)
+}
+
+/// More rows that each picture has only once are the same at `dy` than a line of text is high.
+fn by_no_chance(a: &[Row], b: &[Row], dy: i32) -> bool {
     let mut count = std::collections::HashMap::new();
     for (n, rows) in [a, b].into_iter().enumerate() {
         for r in rows.iter().filter(|r| !r.plain()) {
@@ -377,7 +378,9 @@ fn certain(a: &[Row], b: &[Row], dy: i32) -> bool {
         }
     }
     let (from, d) = (dy.max(0) as usize, dy.unsigned_abs() as usize);
-    a[from..from + a.len() - d].iter().filter(|r| count.get(&r.parts) == Some(&[1, 1])).count() >= 24
+    let onto = (-dy).max(0) as usize;
+    let both = a[from..from + a.len() - d].iter().zip(&b[onto..]);
+    both.filter(|(a, b)| a.parts == b.parts && count.get(&a.parts) == Some(&[1, 1])).count() >= 24
 }
 
 /// Signed change in page position. None: it can't be told, or it can as well be another one.
@@ -387,6 +390,81 @@ fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
 
 /// The same when it is known that the page moved no further than `most`.
 fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize, i32)> {
+    movement_of_all(ra, rb, most).or_else(|| {
+        // (What is under a bar in one of two pictures tells nothing, and it can be more than what tells the way.)
+        let (from, to) = beside(&bar(ra, rb)?, ra.len());
+        let (top, bottom, dy) = movement_of_all(&ra[from..to], &rb[from..to], most)?;
+        // (Else it can be a box that scrolls by itself, or advertising that runs through.)
+        let page = (to - from - top - bottom) * 2 >= ra.len();
+        fixed(ra, rb).filter(|_| dy != 0 && page && by_no_chance(ra, rb, dy)).map(|(top, bottom)| (top, bottom, dy))
+    })
+}
+
+/// A bar can lie over the page a little away from its edge, like a question about cookies: the page goes on under it
+/// and shows again behind it. These are its rows, the most that stay together without reaching an edge. (At the edge
+/// itself it is a header or a footer: see `fixed`.)
+fn bar(ra: &[Row], rb: &[Row]) -> Option<std::ops::Range<usize>> {
+    let h = ra.len();
+    let stays = |i: &usize| ra[*i].parts == rb[*i].parts;
+    let (mut bar, mut most, mut i) = (0..0, 23, 0);
+    while i < h {
+        let end = (i..h).take_while(stays).last().map_or(i, |last| last + 1);
+        let lines = ra[i..end].iter().filter(|r| !r.plain()).count();
+        if i > 0 && end < h && lines > most {
+            (bar, most) = (i..end, lines);
+        }
+        i = end.max(i + 1);
+    }
+    (!bar.is_empty()).then_some(bar)
+}
+
+/// The rows at the top and at the bottom that aren't only page, so that what is left still shows all that came in. What
+/// stays in the view while the page moves by `dy` is near an edge, like a question, also with the page beside it.
+fn past_what_stays(ra: &[Row], rb: &[Row], edges: (usize, usize), dy: i32) -> (usize, usize) {
+    let h = ra.len();
+    let kept = |i: usize| (0..PARTS).filter(move |p| rb[i].detail[*p] && ra[i].parts[*p] == rb[i].parts[*p]);
+    let most = |i: usize| (0..PARTS).filter(|p| ra[i].parts[*p] == rb[i].parts[*p]).count() * 2 >= PARTS;
+    // (Lines of the page can look the same after a move, but then they fit at `dy` too.)
+    let from = |i: usize| i.checked_add_signed(dy as isize).filter(|i| (edges.0..h - edges.1).contains(i));
+    let page = |i: usize, p: usize| from(i).is_some_and(|from| ra[from].parts[p] == rb[i].parts[p]);
+    let tells: Vec<usize> = (edges.0..h - edges.1).filter(|i| most(*i) && kept(*i).any(|p| !page(*i, p))).collect();
+    let (mut top, mut bottom) = edges;
+    for lines in tells.chunk_by(|a, b| b - a <= floating::AROUND).filter(|lines| lines.len() >= 24) {
+        let (first, last) = (lines[0], lines[lines.len() - 1]);
+        // (Its parts are those where it is and the page doesn't go on. An empty page beside it can stay the same too. A
+        // list at the side stays whole, and a button is taken away by itself: see `Stitch::keep_one`. What fills more
+        // than half of the view isn't near an edge.)
+        // (With the even rows around its lines: at a small step only its edge tells that it is there.)
+        let up = (edges.0..first).rev().take_while(|i| most(*i)).last().unwrap_or(first);
+        let down = (last + 1..h - edges.1).take_while(|i| most(*i)).last().unwrap_or(last);
+        let near = up.saturating_sub(floating::AROUND).max(edges.0)..(down + 1 + floating::AROUND).min(h - edges.1);
+        let same = |i: usize, p: usize| ra[i].parts[p] == rb[i].parts[p];
+        let is_there = |p: usize| near.clone().any(|i| same(i, p) && !page(i, p) && (rb[i].detail[p] || from(i).is_some()));
+        let goes_on = |p: usize| (first..=last).filter(|i| !same(*i, p)).count() * 3 > last - first;
+        let its: Vec<usize> = (0..PARTS).filter(|p| is_there(*p) && !goes_on(*p)).collect();
+        if its.len() * 2 < PARTS || (last - first) * 2 > h {
+            continue;
+        }
+        // (What is even around its lines is its too, and past its edge its shadow goes on.)
+        let even = |i: usize, beside: usize| its.iter().all(|p| ra[i].parts[*p] == rb[i].parts[*p] && rb[i].parts[*p] == rb[beside].parts[*p]);
+        if first + last < h {
+            top = last + 1 + (last + 1..h).take_while(|i| even(*i, last + 1)).count() + floating::AROUND;
+        } else {
+            bottom = bottom.max(h - first + (0..first).rev().take_while(|i| even(*i, first - 1)).count() + floating::AROUND);
+        }
+    }
+    // (Of a thing that is too high for this step a part is left.)
+    let room = |other: usize| h.saturating_sub(other + dy.unsigned_abs() as usize);
+    if dy > 0 { (edges.0, bottom.min(room(edges.0)).max(edges.1)) } else { (top.min(room(edges.1)).max(edges.0), edges.1) }
+}
+
+/// The rows on the longer side of a bar.
+fn beside(bar: &std::ops::Range<usize>, h: usize) -> (usize, usize) {
+    if bar.start >= h - bar.end { (0, bar.start) } else { (bar.end, h) }
+}
+
+/// How the page moved, from all rows between a header and a footer.
+fn movement_of_all(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize, i32)> {
     let Some((top, bottom)) = fixed(ra, rb) else {
         return Some((0, 0, 0));
     };
@@ -757,6 +835,9 @@ impl Stitch {
         let stride = next.width() as usize * 4;
         let raw = next.as_raw();
         let was = (self.above, self.below);
+        // (What lies over the page would be left in each piece. So all from there to the edge comes from the newest picture.)
+        let edges = (top, bottom);
+        let (top, bottom) = past_what_stays(&self.hashes, &hashes, edges, dy);
         if self.position < -(self.above as i32) {
             let extra = (-self.position) as u32 - self.above;
             self.above += extra;
@@ -773,6 +854,7 @@ impl Stitch {
             self.body
                 .extend(&raw[raw.len() - (bottom + extra as usize) * stride..]);
         }
+        let (top, bottom) = edges;
         self.watch(&next, (top, next.height() as usize - bottom), dy);
         if was != (self.above, self.below) {
             let rows = (top, next.height() as usize - bottom);
@@ -1287,10 +1369,14 @@ mod tests {
                 assert!(!s.floating.is_empty());
                 let (was, high) = (s.body.clone(), s.height() as usize);
                 let next = shot(780);
-                s.place(next, s.hashes.clone(), (0, 0), 60 + wrong);
+                let hashes = rows(&next);
+                s.place(next, hashes, (0, 0), 60 + wrong);
+                // (Up to the line above the button all is from the newest picture.)
+                let kept = (high - 200) * 4000;
+                assert!(wrong == 0 || s.body.range(..kept).eq(was.range(..kept)), "{across:?} {wrong}");
                 // (At the right place, the button before it goes.)
-                let kept = (high - EDGE) * 4000;
-                assert_eq!(s.body.range(..kept).eq(was.range(..kept)), wrong != 0, "{across:?} {wrong}");
+                let red = |body: &std::collections::VecDeque<u8>| body.iter().skip(across.start as usize * 4 + 4).step_by(4000).filter(|v| **v == 200).count();
+                assert!(red(&was) > 0 && (wrong != 0 || red(&s.body) == down.len()), "{across:?} {wrong}");
             }
         }
     }
@@ -1308,6 +1394,54 @@ mod tests {
         let out = s.finish();
         assert!((0..700).all(|y| out.get_pixel(502, y) == shot(0).get_pixel(502, y)));
         assert!((0..out.height()).all(|y| (0..500).step_by(7).all(|x| out.get_pixel(x, y) == page.get_pixel(x, y))));
+    }
+
+    /// A question across the page has its text at one side, with much empty space around it, and the page goes on in small
+    /// steps. It is there once, at the end.
+    #[test]
+    fn a_question_with_little_text_is_there_once() {
+        let ink = |x: u32, y: u32, of: i32| y % 24 < 13 && hash([x as i32 / 3, y as i32, of]) % 3 == 0;
+        let page = |x: u32, y: u32| image::Rgba(if (20..980).contains(&x) && ink(x, y, 1) { [30, 30, 30, 255] } else { [250, 250, 250, 255] });
+        let shot = |at: u32| {
+            RgbaImage::from_fn(1000, 780, |x, y| match (x, y) {
+                (40..340, 650..730) if ink(x, y, 2) => image::Rgba([240, 240, 240, 255]),
+                (10..990, 610..770) => image::Rgba([40, 40, 46, 255]),
+                _ => page(x, at + y),
+            })
+        };
+        let mut s = Stitch::new(shot(0));
+        for n in 1..=30 {
+            assert_eq!(s.add(shot(n * 10)), Some(10));
+        }
+        let out = s.finish();
+        let wrong = (0..300 + 610).filter(|y| (0..1000).any(|x| *out.get_pixel(x, *y) != page(x, *y)));
+        assert_eq!(wrong.count(), 0);
+    }
+
+    /// Beside a list at the side the page can be empty between two pictures. That makes no
+    /// bar across the page of it: the list of the first picture stays whole.
+    #[test]
+    fn a_list_at_the_side_of_an_empty_page_stays_whole() {
+        let ink = |x: u32, y: u32, of: i32| y % 26 < 13 && hash([x as i32 / 3, y as i32, of]) % 3 == 0;
+        let shown = |lit: bool, ground: u8| image::Rgba(if lit { [128, 128, 128, 255] } else { [ground, ground, ground, 255] });
+        let shot = |at: u32| {
+            RgbaImage::from_fn(1160, 780, |x, y| match (x, y) {
+                (_, 0..64) => shown(ink(x, y, 1), 40),
+                (0..240, 64..700) => shown(ink(x, y, 2), 40),
+                _ => shown((290..1100).contains(&x) && (at + y) % 260 < 170 && hash([x as i32 / 3, (at + y) as i32, 3]) % 3 == 0, 250),
+            })
+        };
+        let steps = [0, 74, 194, 227, 323, 563, 614, 688];
+        for down in [true, false] {
+            let way: Vec<u32> = if down { steps.to_vec() } else { steps.iter().rev().copied().collect() };
+            let mut s = Stitch::new(shot(way[0]));
+            for step in way.windows(2) {
+                assert_eq!(s.add(shot(step[1])), Some(step[1].abs_diff(step[0])));
+            }
+            let (out, first) = (s.finish(), shot(way[0]));
+            let other = (64..700).filter(|y| (0..240).any(|x| out.get_pixel(x, way[0] + y) != first.get_pixel(x, *y)));
+            assert_eq!(other.count(), 0, "down {down}");
+        }
     }
 
     /// A list at the side goes with the page until it reaches the edge, and stays there. The few lines beside it tell how
@@ -1540,6 +1674,33 @@ mod tests {
         };
         let moved = movement_within(&rows(&screen(620, 1)), &rows(&screen(848, 2)), 800);
         assert!(moved.is_none_or(|(.., dy)| dy == 228), "{moved:?}");
+    }
+
+    /// A question lies over the page, a little away from its edge. More comes out from under it than there is beside it
+    /// to tell the way, and none of that was seen before. In the long picture it is there once, at the end.
+    #[test]
+    fn a_page_goes_on_under_a_question() {
+        let ink = |x: u32, row: u32| hash([x as i32 / 3, row as i32, 5]) % 3 == 0;
+        let shown = |lit: bool, ground: u8| image::Rgba(if lit { [240, 240, 240, 255] } else { [ground, ground, ground, 255] });
+        let page = |x: u32, row: u32| shown(row % 24 < 14 && x > 30 && x < if row < 1210 { 110 } else { 640 } && ink(x, row), 38);
+        // (The narrower one has the page beside it, also beside its even rows.)
+        for (across, lines, at_the_top) in [(10..690, 528..768, false), (10..690, 528..768, true), (90..610, 570..730, false), (90..610, 570..730, true)] {
+            let turned = |img: RgbaImage| if at_the_top { image::imageops::flip_vertical(&img) } else { img };
+            let shot = |at: u32| {
+                let question = |x: u32, y: u32| (528..768).contains(&y) && across.contains(&x);
+                turned(RgbaImage::from_fn(700, 780, |x, y| if question(x, y) { shown(lines.contains(&y) && y % 20 < 12 && ink(x, y), 60) } else { page(x, y + at) }))
+            };
+            let steps = [600, 620, 700, 780, 860, 890, 980];
+            let mut long = Stitch::new(shot(steps[0]));
+            for step in steps.windows(2) {
+                assert_eq!(long.add(shot(step[1])), Some(step[1] - step[0]), "to {}, {across:?}, at the top {at_the_top}", step[1]);
+            }
+            let long = turned(long.finish());
+            assert_eq!(long.height(), 380 + 780);
+            for (x, y, p) in long.enumerate_pixels().filter(|(_, y, _)| *y < 380 + 528) {
+                assert!(*p == page(x, y + 600), "{x}, {y}, {across:?}, at the top {at_the_top}");
+            }
+        }
     }
 
     /// An even bar that comes into view isn't a picture that came in: the page moved.
