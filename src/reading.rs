@@ -11,8 +11,8 @@ pub struct Reader {
     reader: IMFSourceReader,
     pub path: PathBuf,
     own: Option<Own>,
-    /// Something was read from it.
-    begun: bool,
+    /// How often it was read from.
+    reads: u32,
     /// The VP9 streams when there's a graphics card to decode them, with the time of the picture that
     /// was read last since a jump.
     vp9: Vec<(u32, Option<i64>)>,
@@ -59,9 +59,9 @@ impl<T> Sent<T> {
 // How many of this thread's next reads after a jump aren't answered while `SILENT` is held.
 #[cfg(test)]
 thread_local!(pub static DEAF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-// So many times, a reader of this thread finds at its second read that Windows' video system has ended.
+// So many times, a reader of this thread finds after this many reads that Windows' video system has ended.
 #[cfg(test)]
-thread_local!(pub static ENDED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+thread_local!(pub static ENDED: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 1)) });
 #[cfg(test)]
 pub static SILENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -205,7 +205,7 @@ impl Reader {
                 }
             }
         }
-        Ok(Reader { reader, path: path.into(), own: None, begun: false, vp9, outgrown: None, h264, stuck: false, parts: Default::default() })
+        Ok(Reader { reader, path: path.into(), own: None, reads: 0, vp9, outgrown: None, h264, stuck: false, parts: Default::default() })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -297,7 +297,7 @@ impl Reader {
             }
         }
         if let Err(why) = self.go(&self.reader, from) {
-            return if !self.begun && crate::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
+            return if self.reads == 0 && crate::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
         }
         for (stream, jumped) in &mut self.h264 {
             *jumped = Some(from).filter(|_| self.reader.GetStreamSelection(*stream).is_ok_and(|s| s.as_bool()));
@@ -354,11 +354,14 @@ impl Reader {
     /// The next sample of `stream` (it can be any): its stream, flags and time.
     pub unsafe fn read(&mut self, stream: u32) -> Result<Read> {
         #[cfg(test)]
-        if self.begun && ENDED.get() > 0 {
-            ENDED.set(ENDED.get() - 1);
-            return Err(MF_E_SHUTDOWN.into());
+        {
+            let (left, after) = ENDED.get();
+            if left > 0 && self.reads >= after {
+                ENDED.set((left - 1, after));
+                return Err(MF_E_SHUTDOWN.into());
+            }
         }
-        self.begun = true;
+        self.reads = self.reads.saturating_add(1);
         if self.stuck {
             return Err(silent());
         }

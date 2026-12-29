@@ -605,16 +605,25 @@ mod tests {
             if format == Format::H265 && mf::H265.name().is_none() {
                 continue;
             }
-            let save = |faults: u32| {
-                ENDED.set(faults);
-                let made = export(&src, format, true, &mf::Edit { parts: vec![(0, 10_000_000, 0)], ..Default::default() });
-                (made, ENDED.replace(0))
+            let save = |faults: u32, after: u32, end: i64| {
+                ENDED.set((faults, after));
+                let made = export(&src, format, true, &mf::Edit { parts: vec![(0, end, 0)], ..Default::default() });
+                (made, ENDED.replace((0, 1)).0)
             };
-            let (made, left) = save(1);
+            // (Three pictures before the end, too. A GIF doesn't get every picture.)
+            if format != Format::Gif {
+                let (made, left) = save(1, 57, 20_000_000);
+                let made = made.unwrap();
+                // (Not every Windows can decode what it makes. An encoder may leave out one picture.)
+                let pictures = crate::testvideos::stored(&made, &[])[0].packets.len();
+                assert!(left == 0 && pictures >= 59, "{format:?}: {left} left, {pictures} pictures");
+                std::fs::remove_file(made).unwrap();
+            }
+            let (made, left) = save(1, 1, 10_000_000);
             assert_eq!(left, 0, "{format:?}: the fault didn't come");
             assert!(std::fs::metadata(made.as_ref().unwrap()).unwrap().len() > 200, "{format:?}");
             std::fs::remove_file(made.unwrap()).unwrap();
-            let (made, left) = save(3);
+            let (made, left) = save(3, 1, 10_000_000);
             assert!(left == 1 && made.as_ref().is_err_and(|why| why.contains("(0xC00D3E85)")), "{format:?}, {left} left: {made:?}");
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{format:?}: something is left");
         }
