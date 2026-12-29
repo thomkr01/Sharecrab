@@ -3170,6 +3170,7 @@ pub mod tests {
         let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
         let w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(class.as_ptr(), std::ptr::null()) };
         let area = crate::capture::window_rect(w).unwrap();
+        std::fs::create_dir_all("target").unwrap();
         for ext in ["gif", "mp4"] {
             let out = PathBuf::from(format!("target/window-alone.{ext}"));
             let extras = Extras { window: crate::capture::picked_window(w, area), ..Default::default() };

@@ -1262,7 +1262,7 @@ mod tests {
             return write(Path::new(&p), 100);
         }
         let p = std::env::temp_dir().join(format!("sharecrab-history-{}.jsonl", crate::naming::random_u64()));
-        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut other = crate::convert::hidden(&mut std::process::Command::new(std::env::current_exe().unwrap()))
             .args(["--exact", "history::tests::a_second_sharecrab_writes_too"])
             .env(FILE, &p)
             .stdout(std::process::Stdio::null())

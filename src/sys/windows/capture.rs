@@ -988,6 +988,7 @@ mod window_only {
             crate::imgtools::round_corners(&mut img, rad);
         }
         assert_eq!((img.width(), img.height()), (r.w as u32, r.h as u32));
+        std::fs::create_dir_all("target").unwrap();
         img.save("target/print-window-test.png").unwrap();
         eprintln!("{}x{}, corner alpha {}, middle alpha {}", img.width(), img.height(), img.get_pixel(0, 0)[3], img.get_pixel(img.width() / 2, img.height() / 2)[3]);
     }

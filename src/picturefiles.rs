@@ -453,7 +453,7 @@ mod tests {
     /// A program that never answers. (This one, at a test that isn't run otherwise.)
     fn silent() -> std::process::Command {
         let mut other = std::process::Command::new(std::env::current_exe().unwrap());
-        other.args(["--exact", "picturefiles::tests::says_nothing", "--ignored", "--nocapture"]);
+        crate::convert::hidden(&mut other).args(["--exact", "picturefiles::tests::says_nothing", "--ignored", "--nocapture"]);
         other
     }
 

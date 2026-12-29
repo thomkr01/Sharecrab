@@ -295,8 +295,8 @@ fn sounds_of(tracks: usize, layout: Layout) -> Vec<String> {
     args
 }
 
-/// With no console window.
-fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+/// With no console window. (A program without one opens one for each that it starts.)
+pub fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
     cmd
@@ -558,7 +558,7 @@ mod tests {
             // (Started by another program, as some are.)
             let mut cmd = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
             if cfg!(windows) { cmd.arg("/c") } else { cmd.args(["-c", "\"$0\" \"$@\"; exit"]) }.arg(me);
-            run(cmd.args(["--ignored", "--exact", "--nocapture", "convert::tests::a_slow_ffmpeg"]), S as i64, &ends)
+            run(hidden(cmd.args(["--ignored", "--exact", "--nocapture", "convert::tests::a_slow_ffmpeg"])), S as i64, &ends)
         });
         crate::replay::tests::until("half of it", || look.says().is_some_and(|s| s.ends_with(" 50 %")));
         let half = std::time::Instant::now();

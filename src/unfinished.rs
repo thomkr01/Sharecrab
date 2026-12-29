@@ -657,7 +657,7 @@ mod tests {
         let _s = Session::start().unwrap();
         let dir = own_folder("killed");
         let film = dir.join("film").with_extension(crate::movie::RECORDED);
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut child = crate::convert::hidden(&mut Command::new(std::env::current_exe().unwrap()))
             .args(["--ignored", "--exact", "unfinished::tests::a_recording_to_kill"])
             .env("SHARECRAB_KILL", &film)
             .stdout(std::process::Stdio::piped())

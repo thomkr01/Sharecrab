@@ -397,7 +397,7 @@ fn no_half_file_stays() {
     std::fs::create_dir_all(&temp).unwrap();
     let from = dir.join("video.mp4");
     exact_pictures(&from, 1280, 720, PLAIN, &[Look { colours: &THREE, ..HD }; 300]);
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = crate::convert::hidden(&mut std::process::Command::new(std::env::current_exe().unwrap()))
         .args(["--ignored", "--exact", "oddvideos::a_conversion_to_end"])
         .envs([("SHARECRAB_CONVERT", &from), ("TEMP", &temp), ("TMP", &temp), ("XDG_CACHE_HOME", &temp)])
         .spawn()

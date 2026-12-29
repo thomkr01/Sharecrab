@@ -349,7 +349,7 @@ mod tests {
 
     fn read(img: &image::RgbaImage) -> Vec<String> {
         let mut other = std::process::Command::new(std::env::current_exe().unwrap());
-        super::read_by(other.args(["--exact", "extras::tests::the_other_program", "--nocapture"]).env("SHARECRAB_TEST_QR", "1"), img)
+        super::read_by(crate::convert::hidden(&mut other).args(["--exact", "extras::tests::the_other_program", "--nocapture"]).env("SHARECRAB_TEST_QR", "1"), img)
     }
 
     #[cfg(target_os = "linux")]

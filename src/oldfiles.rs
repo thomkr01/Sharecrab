@@ -246,7 +246,7 @@ pub fn in_a_folder_of_its_own(test: &str) -> Option<PathBuf> {
     let folder = std::env::temp_dir().join(format!("sharecrab-old-files-{:x}", crate::naming::random_u64()));
     std::fs::create_dir_all(folder.join("Documents")).unwrap();
     let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-    again.args([test, "--exact", "--include-ignored", "--nocapture"]);
+    crate::convert::hidden(&mut again).args([test, "--exact", "--include-ignored", "--nocapture"]);
     // (The temporary folder too: an older Sharecrab's settings in it would be taken over.)
     again.env(OWN, &folder);
     for name in ["HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR"] {
