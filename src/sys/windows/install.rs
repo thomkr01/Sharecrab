@@ -1283,7 +1283,7 @@ pub(crate) mod setup {
     const BELOW_TITLE: f32 = 14.0;
     const BETWEEN_LINES: f32 = 4.0;
     /// The space left and right of the lines (and of the options).
-    const SIDE: f32 = 32.0;
+    const SIDE: f32 = crate::icons::BANNER_SIDE;
     /// The space under the buttons and over the wordmark's letters on the card with options.
     const EDGE: f32 = 20.0;
 
@@ -1301,6 +1301,13 @@ pub(crate) mod setup {
     fn done_height(w: f32, h: f32, n: usize) -> f32 {
         let lines = if n == 0 { 0.0 } else { n as f32 * crate::icons::NOTE_SIZE * LINE_HEIGHT + (n - 1) as f32 * BETWEEN_LINES };
         work_height(w, h) + BELOW_TITLE + lines + crate::icons::gap_above_buttons(w, h) + BUTTON_H
+    }
+
+    /// How many lines the line under the title takes.
+    fn lines_of(line: &str, w: f32, window: &Window) -> usize {
+        let run = gpui::TextRun { len: line.len(), font: gpui::font(crate::os::fonts::banner_font()), color: Default::default(), background_color: None, underline: None, strikethrough: None };
+        let lines = window.text_system().shape_text(line.to_string().into(), px(crate::icons::LINE_SIZE), &[run], Some(px(crate::icons::line_room(w))), None).unwrap_or_default();
+        lines.iter().map(|l| 1 + l.wrap_boundaries().len()).sum::<usize>().max(1)
     }
 
     /// Where the wordmark goes so that a block `block` high (from its top edge) stands in the middle of a card `h`
@@ -1708,11 +1715,13 @@ pub(crate) mod setup {
                 _ => 0,
             };
             // Working: the wordmark with the title in the middle. Done: all of it, with the lines and buttons.
+            // (What went wrong can take several lines, and the buttons go below them.)
+            let more = (lines_of(&self.text.1, w, window) - 1) as f32 * crate::icons::LINE_SIZE * LINE_HEIGHT;
             let work_top = centred_top(w, h, work_height(w, h));
-            let done_top = centred_top(w, h, done_height(w, h, n));
+            let done_top = centred_top(w, h, done_height(w, h, n) + more);
             let (ask_top, work_top) = (EDGE - crate::icons::wordmark_room(w), work_top + (done_top - work_top) * after);
             let mark_top = ask_top + (work_top - ask_top) * moved;
-            let below = mark_top + work_height(w, h) + BELOW_TITLE;
+            let below = mark_top + work_height(w, h) + more + BELOW_TITLE;
             let weak = gpui::rgb(0xaebbd4);
             let mut card = crate::icons::banner(
                 crate::icons::Banner {

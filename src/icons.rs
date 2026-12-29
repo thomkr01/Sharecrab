@@ -787,9 +787,17 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
                 .opacity(text_shown)
                 .font_family(crate::os::fonts::banner_font())
                 .child(div().text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
-                .children(line.map(|l| div().text_size(px(LINE_SIZE)).text_color(gpui::rgb(0xaebbd4)).child(l)))
+                .children(line.map(|l| div().w(px(line_room(width))).text_center().text_size(px(LINE_SIZE)).text_color(gpui::rgb(0xaebbd4)).child(l)))
         }))
 }
+
+/// How wide the line under a banner's title gets before it goes on in the next one.
+pub fn line_room(width: f32) -> f32 {
+    width - 2.0 * BANNER_SIDE
+}
+
+/// What stays free on both sides of a banner's text.
+pub const BANNER_SIDE: f32 = 32.0;
 
 /// The part of a banner's height that its waves take, at the bottom.
 pub const WAVE_HIGH: f32 = 0.28;
