@@ -105,6 +105,19 @@ pub(super) fn inner(id: &str) -> Result<Place> {
     })
 }
 
+/// The part of a window that its kept picture has. `None`: all of it. KWin draws the title bar and the edges
+/// only on the screen, while it mixes the windows.
+pub(super) fn kept_part(id: &str) -> Result<Option<Place>> {
+    let desk = Desktop::new()?;
+    let Some(&told) = desk.numbers(desk.root, "_NET_SUPPORTING_WM_CHECK")?.first() else {
+        return Ok(None);
+    };
+    let name = desk.connection.get_property(false, told, desk.atom("_NET_WM_NAME")?, AtomEnum::ANY, 0, 64)?;
+    // (One that ended without a word can still be named there.)
+    let by_kwin = name.reply().is_ok_and(|name| name.value == b"KWin");
+    by_kwin.then(|| inner(id)).transpose()
+}
+
 /// How long the window manager may take to tell the frame.
 const FRAME_TOLD: Duration = Duration::from_millis(200);
 

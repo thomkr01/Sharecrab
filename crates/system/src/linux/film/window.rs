@@ -11,7 +11,7 @@ use image::RgbaImage;
 use super::{Film, Pointer, Reads, copy, steady::Steady, x11};
 use crate::{
     Place, Seen,
-    system::{Session, alone, around, cast, gnome, pixels, session, sway},
+    system::{Session, alone, around, cast, gnome, pixels, session, sway, windows},
 };
 
 /// The film of a window as it began. The window can move, and one that gets smaller leaves black.
@@ -23,8 +23,8 @@ pub struct Filmed {
     pub place: Option<Place>,
 }
 
-/// Films this window, of which `place` was chosen when it was as `seen`. The film can show less: Sway
-/// draws the title bar, and it isn't in the film. `None`: the desktop has no film of a window.
+/// Films this window, of which `place` was chosen when it was as `seen`. The film can show less: Sway and
+/// KWin draw the title bar, and it isn't in the film. `None`: the desktop has no film of a window.
 pub fn of_window(seen: &Seen, place: Place, pointer: Pointer) -> Result<Option<Filmed>> {
     match session() {
         Some(Session::X11) => {
@@ -34,6 +34,10 @@ pub fn of_window(seen: &Seen, place: Place, pointer: Pointer) -> Result<Option<F
                 x: place.x + now.x - seen.place.x,
                 y: place.y + now.y - seen.place.y,
                 ..place
+            };
+            let part = windows::kept_part(&seen.id)?.map_or(Some(place), |part| place.common(part));
+            let Some(place) = part else {
+                return Ok(None);
             };
             // One that is see-through belongs to what is behind it.
             if alone::picture(seen, place, false)?.is_none() {
