@@ -28,7 +28,7 @@ const PACKED: &str = "../share/sharecrab/packed";
 /// The files of an unpacked package.
 const PROGRAM: &str = "sharecrab";
 const ICON: &str = "sharecrab.svg";
-const TEXTS: [&str; 2] = ["LICENSE", "CREDITS.md"];
+const TEXTS: [&str; 3] = ["LICENSE", "CREDITS.md", "TRADEMARKS.md"];
 
 struct Places {
     program: PathBuf,
@@ -109,13 +109,16 @@ pub fn prepare(folder: &Path) -> Result<()> {
 pub fn put_in(folder: &Path) -> Result<()> {
     let places = places()?;
     let icon = read(folder, ICON)?;
-    let texts = TEXTS.map(|name| read(folder, name).map(|text| (name, text)));
-    let texts = texts.into_iter().collect::<Result<Vec<_>>>()?;
+    let texts = texts(folder)?;
     desktop::write(&places.icon, &icon)?;
     for (name, text) in texts {
         desktop::write(&places.texts.join(name), &text)?;
     }
     Ok(Swap::new(&places.program).put_in()?)
+}
+
+fn texts(folder: &Path) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    TEXTS.into_iter().map(|name| Ok((name, read(folder, name)?))).collect()
 }
 
 fn read(folder: &Path, name: &str) -> Result<Vec<u8>> {
@@ -287,7 +290,7 @@ const LARGEST: u64 = 500 << 20;
 /// The most memory that a package may ask for, in KiB: what `xz -9` makes needs a bit more than 64 MiB.
 const MEMORY: u32 = 72 << 10;
 
-/// The most entries that a package can have. (It has six.)
+/// The most entries that a package can have. (It has seven.)
 const MOST: usize = 100;
 
 /// Puts the files of a package into `folder`, at most `largest` bytes.
@@ -382,11 +385,11 @@ pub fn ignore_missing(done: io::Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::{fs, io, io::Write, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command};
 
     use lzma_rust2::{XzOptions, XzWriter};
 
-    use super::{LARGEST, MOST, packed_beside, remove_folder_but, unpack_into};
+    use super::{ICON, LARGEST, MOST, PROGRAM, packed_beside, read, remove_folder_but, texts, unpack_into};
 
     /// A package with a program of 200,000 bytes, packed with gzip, and with xz.
     fn packages() -> [Vec<u8>; 2] {
@@ -434,6 +437,33 @@ mod tests {
             assert_eq!(fs::read(folder.join("p/LICENSE")).unwrap(), b"free");
             fs::remove_dir_all(folder).unwrap();
         }
+    }
+
+    /// Packed as for a release (tools/linux/pack.sh), with a stand-in for the program.
+    #[test]
+    fn a_package_holds_all_that_is_installed() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let folder = folder("whole-package");
+        fs::write(folder.join("program"), "program").unwrap();
+        let done = Command::new("bash").arg(repo.join("tools/linux/pack.sh")).arg(folder.join("program")).arg("1.2.3").arg(&folder).output();
+        let done = done.unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        let name = "sharecrab-1.2.3-linux-x86_64";
+        unpack_into(&fs::read(folder.join(format!("{name}.tar.gz"))).unwrap(), &folder, LARGEST).unwrap();
+        let package = folder.join(name);
+        assert_eq!(read(&package, PROGRAM).unwrap(), b"program");
+        assert_eq!(read(&package, ICON).unwrap(), fs::read(repo.join("assets/brand/icon.svg")).unwrap());
+        let found = texts(&package).unwrap();
+        assert_eq!(found.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["LICENSE", "CREDITS.md", "TRADEMARKS.md"]);
+        for (name, text) in found {
+            assert!(text == fs::read(repo.join(name)).unwrap(), "{name}");
+            // Nothing is installed from a package that lacks one.
+            let (there, away) = (package.join(name), folder.join("away"));
+            fs::rename(&there, &away).unwrap();
+            assert_eq!(texts(&package).unwrap_err().to_string(), format!("the package holds no {name}"));
+            fs::rename(&away, &there).unwrap();
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -144,6 +144,7 @@ rusty_aac = "2.3"
 opus-pure = "0.2"
 
 [build-dependencies]
+flate2 = "1.1"
 winresource = "0.1"
 
 # Optimising the whole program as one piece (lto = true, codegen-units = 1) took 4:43 for each

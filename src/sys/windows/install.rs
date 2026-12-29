@@ -608,10 +608,14 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     Ok(exe)
 }
 
-/// The shortcuts, and the entry in Settings › Apps with the version of this program.
+/// The shortcuts, the licence texts, and the entry in Settings › Apps with the version of this program.
 fn list(p: &Places, desktop: bool) -> Result<(), String> {
     use crate::autostart::reg;
     let exe = p.exe();
+    if let Err(e) = super::texts::write(&p.dir) {
+        // Sharecrab works without them, and the next update writes them again.
+        crate::applog::line(&format!("Error: the licence texts couldn't be written into {}: {e}", p.dir.display()));
+    }
     shortcut(&p.start_menu, &exe, "Screenshots, recordings and uploads")?;
     if desktop {
         shortcut(&p.desktop, &exe, "Screenshots, recordings and uploads")?;
@@ -742,7 +746,10 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     }
     // The program files (this program may be one of them when run from there: it goes later).
     let me = std::env::current_exe().ok();
-    // Setup owns only its executable. Leave any user-supplied tools or media alone.
+    // Setup owns only its executable and the licence texts. Leave any user-supplied tools or media alone.
+    if let Err(e) = super::texts::remove(&p.dir) {
+        done.push(format!("The licence texts couldn't be deleted ({e}). Delete this folder yourself: {}", p.dir.display()));
+    }
     let gone = if me.as_ref().is_some_and(|m| same_path(m, &p.exe())) {
         Ok(())
     } else {
@@ -903,7 +910,15 @@ mod tests {
         put_back(&p, &p.desktop, "NoneBefore").unwrap();
         assert!(!p.desktop.exists());
         shortcut(&p.desktop, &src, "test").unwrap();
+        // An install, a repair and an update list the program: a licence text that is gone comes back.
+        for desktop in [false, true] {
+            let _ = std::fs::remove_file(p.dir.join("LICENSE"));
+            list(&p, desktop).unwrap();
+            assert!(["LICENSE", "CREDITS.md", "TRADEMARKS.md"].iter().all(|name| p.dir.join(name).is_file()));
+        }
         // Taking off: the same steps as uninstall() for these parts.
+        super::super::texts::remove(&p.dir).unwrap();
+        std::fs::remove_dir(&p.dir).unwrap();
         for lnk in [&p.start_menu, &p.desktop] {
             std::fs::remove_file(lnk).unwrap();
         }

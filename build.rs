@@ -61,8 +61,21 @@ fn licences() {
     std::fs::write(checked, from).unwrap();
 }
 
+/// The Windows program brings its licence texts itself, because its setup holds nothing else (src/sys/windows/texts.rs).
+fn pack_texts() {
+    use std::io::Write;
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    for name in ["LICENSE", "CREDITS.md", "TRADEMARKS.md"] {
+        println!("cargo:rerun-if-changed={name}");
+        let text = std::fs::read(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        packed.write_all(&text).unwrap();
+        std::fs::write(out.join(format!("{name}.z")), packed.finish().unwrap()).unwrap();
+    }
+}
+
 fn main() {
-    // CREDITS.md names every library of this build with its licence.
+    // CREDITS.md names every library of this build with its licence. Every download has it.
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=CREDITS.md");
@@ -103,6 +116,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    pack_texts();
     // The test build ("dev" profile) is named DevSharecrab; the release build, which the installer
     // installs, stays Sharecrab.
     let name = if std::env::var("PROFILE").as_deref() == Ok("release") { "Sharecrab" } else { "DevSharecrab" };

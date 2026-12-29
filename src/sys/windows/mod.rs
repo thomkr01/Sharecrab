@@ -21,6 +21,7 @@ pub mod rulerbar;
 pub mod screens;
 pub mod scrollui;
 pub mod shutter;
+mod texts;
 pub mod toast;
 pub mod uninstallcopy;
 pub mod updatecard;

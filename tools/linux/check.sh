@@ -10,7 +10,7 @@ package=$1; version=$2; commit=$3; notes=$4; name=sharecrab-$version-linux-x86_6
 (cd "$(dirname "$package")" && [ "$(sha256sum "$name.tar.gz")" = "$(cat "$name.tar.gz.sha256")" ]) || stop "the checksum file doesn't fit"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; chmod 755 "$work"
 # Only real files and their folder, no links.
-[ "$(tar -tzf "$package" | grep -vxF "$name/" | sort | xargs)" = "$(printf "$name/%s\n" CREDITS.md LICENSE install.sh sharecrab sharecrab.svg | sort | xargs)" ] || stop "it must hold exactly CREDITS.md, LICENSE, install.sh, sharecrab and sharecrab.svg"
+[ "$(tar -tzf "$package" | grep -vxF "$name/" | sort | xargs)" = "$(printf "$name/%s\n" CREDITS.md LICENSE TRADEMARKS.md install.sh sharecrab sharecrab.svg | sort | xargs)" ] || stop "it must hold exactly CREDITS.md, LICENSE, TRADEMARKS.md, install.sh, sharecrab and sharecrab.svg"
 [ -z "$(tar -tvzf "$package" | grep -v '^[-d]')" ] || stop "a link is in it"
 tar -C "$work" -xzf "$package"
 # More than this, and something large came in with a library or a picture. If it is worth its size, raise the

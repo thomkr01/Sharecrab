@@ -97,7 +97,7 @@ When one task fails, usually only that task stops. In rare cases Sharecrab start
 Open **Settings › Apps** in Windows, select **Sharecrab** and select **Uninstall**. If the editor, the viewer or a
 recording is open, **Close and remove** closes it. It asks first about pictures and videos that you did not save.
 
-The uninstaller removes the program and takes back what Sharecrab changed in Windows:
+The uninstaller removes the program with its licence texts, and takes back what Sharecrab changed in Windows:
 
 - the start with Windows
 - the helper for hotkeys (Windows asks for permission)

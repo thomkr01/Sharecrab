@@ -27,5 +27,5 @@ log=$(mktemp); trap 'rm -f "$log"' EXIT
 offline build --release --locked --bin sharecrab 2>&1 | tee "$log"
 ! grep -q '^warning' "$log" || stop "the build has warnings"
 
-bash "$tools/pack.sh" "$target/release/sharecrab" "$version" "$repo/assets/brand/icon.svg" "$repo/LICENSE" "$repo/CREDITS.md" "$out"
+bash "$tools/pack.sh" "$target/release/sharecrab" "$version" "$out"
 bash "$tools/check.sh" "$out/sharecrab-$version-linux-x86_64.tar.gz" "$version" "$commit" "$notes_file"
