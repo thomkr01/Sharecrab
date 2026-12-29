@@ -54,7 +54,8 @@ A fork is a copy of a library that we changed. Each one is pinned to an exact co
 |---|---|---|---|
 | [gpui](https://github.com/thomkr01/gpui) | 0.3.1 to 0.4.7 | `cde15d2b` | `windows-idle` |
 | | 0.4.8 | `5c9e98085c` | `video-surfaces` |
-| | 0.5.0 | `8151d59891` | a branch of its own |
+| | 0.5.0 | `8151d59891` | `linux-windows` |
+| | after 0.5.0 | `fde7015df5` | `linux-windows` |
 | [rusty_h264](https://github.com/thomkr01/rusty_h264) | 0.4.8 and 0.5.0 | `1a31e1b4` | `main` |
 | [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.4.8 | `b35dc8b3` | `main` |
 | | 0.5.0 | `07d804e6` | `main` |
@@ -83,6 +84,8 @@ Changes for Windows and Linux:
 |---|---|
 | Glide over the distance of a mouse wheel notch | A jump is hard to follow with the eyes |
 | Let an image let go of its pixels once it is uploaded | The gallery kept each picture two times |
+| Draw an animated picture only when its next one is due | The window drew at each refresh of the screen |
+| Keep the speed of an animation with short pictures | It played too slowly |
 
 Changes for Linux:
 
@@ -105,6 +108,9 @@ Changes for Linux:
 | Let an app draw over the content of a window | For the shutter animation |
 | Follow a changed scale above Wayland | Windows kept the old scale |
 | Show a number at the start of right-to-left text | The number was missing |
+| Tell a held key from a new press on X11 | A key that stayed down counted as pressed again and again |
+| Tell the X11 window manager where a window opens | It could put the window in another place |
+| Zoom with a pinch as far as the fingers go | The zoom did not follow the fingers |
 
 To take a newer GPUI:
 
