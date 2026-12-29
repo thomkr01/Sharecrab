@@ -61,6 +61,11 @@ impl Tone {
 
     /// The conversion of one linear colour, as the graphics card does it.
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        self.light(c).map(|v| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
+    }
+
+    /// The same, still as light: 0 to 1, where 1 is the brightest that is left.
+    pub fn light(&self, c: [f32; 3]) -> [f32; 3] {
         let mut c = c.map(|v| (v * self.scale).max(0.0));
         let m = c[0].max(c[1]).max(c[2]);
         if self.knee < 1.0 {
@@ -73,10 +78,7 @@ impl Tone {
         } else if m > 1.0 {
             c = c.map(|v| v / m);
         }
-        c.map(|v| {
-            let v = v.min(1.0);
-            if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-        })
+        c.map(|v| v.min(1.0))
     }
 }
 

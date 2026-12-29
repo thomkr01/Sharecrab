@@ -182,12 +182,15 @@ pub enum Output {
 }
 
 /// Planar YUV to GPUI's BGRA pixels, in the colours the video means, upright and with square pixels.
-fn convert(frame: &YuvFrame, colours: Yuv, turn: u8, shape: (u32, u32)) -> Result<Output, String> {
+fn convert(frame: &YuvFrame, colours: Yuv, light: Option<&crate::hdrfilm::Light>, turn: u8, shape: (u32, u32)) -> Result<Output, String> {
     let (w, h) = (frame.width, frame.height);
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w * h > 33_554_432 {
         return Err("Unsupported video dimensions".into());
     }
-    let bgra = colours.picture(w, &frame.y, &frame.u, &frame.v);
+    let mut bgra = colours.picture(w, &frame.y, &frame.u, &frame.v);
+    if let Some(light) = light {
+        light.on_screen(&mut bgra, w);
+    }
     let stored = (w as u32, h as u32);
     let size = crate::marks::squared(stored, shape);
     let bgra = crate::gpu::turned(crate::gpu::stretched(bgra, stored, size)?, size.0 as usize, turn);
@@ -597,7 +600,9 @@ fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Ou
     pictures.head(first.into_iter())?;
     let marks = crate::marks::of(path);
     let matrix = Some(says.matrix).filter(|m| *m != 2).or(marks.matrix).unwrap_or(2);
+    let matrix = crate::hdrfilm::matrix(matrix, marks.transfer);
     let full = says.full_range;
+    let light = crate::hdrfilm::Light::of(marks.transfer);
     let shape = marks.shape.or_else(|| crate::marks::h264_shape(head)).unwrap_or((1, 1));
     let audio_track = reader.default_track(TrackType::Audio);
     let mut audio = audio_track.and_then(|t| {
@@ -648,7 +653,7 @@ fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Ou
         // (The picture that is on the screen at the start comes first, before all sound.)
         if let Some(stays) = before.take_if(|_| count == 0 && (frame.is_none() || pts > start + 0.001)) {
             count += 1;
-            let picture = convert(&stays, Yuv::new(matrix, full, stays.height as u32), marks.turn, shape)?;
+            let picture = convert(&stays, Yuv::new(matrix, full, stays.height as u32), light, marks.turn, shape)?;
             pictures.recycle(stays);
             if !emit(start, picture) {
                 return Ok(false);
@@ -657,7 +662,7 @@ fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Ou
         if let Some(frame) = frame {
             count += 1;
             // Before its sound is given: when it can't be shown, Windows starts over.
-            let picture = convert(&frame, Yuv::new(matrix, full, frame.height as u32), marks.turn, shape)?;
+            let picture = convert(&frame, Yuv::new(matrix, full, frame.height as u32), light, marks.turn, shape)?;
             pictures.recycle(frame);
             while let Some((time, block)) = sounds.with(pts) {
                 if !emit(time, Output::Sound(block)) {
@@ -760,7 +765,7 @@ fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Ou
     }
     if count == 0 {
         let last = before.ok_or("Past the end of the video")?;
-        if !emit(start, convert(&last, Yuv::new(matrix, full, last.height as u32), marks.turn, shape)?) {
+        if !emit(start, convert(&last, Yuv::new(matrix, full, last.height as u32), light, marks.turn, shape)?) {
             return Ok(());
         }
     }
@@ -946,6 +951,46 @@ pub(crate) mod tests {
             ctx.Unmap(&copy, 0);
             (w as u32, out)
         }
+    }
+
+    /// An HDR film's white is white, however it is read, and in what is made of it. (Its number is 148 of 255.)
+    #[test]
+    fn an_hdr_film_is_not_pale() {
+        use crate::{convert, mf};
+        let _s = mf::Session::start().unwrap();
+        let [file, small] = ["hdr", "hdr-made"].map(temp);
+        exact_video(&file, 320, 240, &[[148; 3], [0; 3], [255; 3]], 9, (0.2627, 0.0593), false);
+        let look = |out| {
+            let (width, px) = match out {
+                Output::Picture { width, bgra, .. } => (width, bgra),
+                #[cfg(windows)]
+                Output::Card(p) => from_card(&p),
+                _ => return true,
+            };
+            let shown = [1, 3, 5].map(|sixth| px[((120 * width + width * sixth / 6) * 4) as usize]);
+            assert!((230..=246).contains(&shown[0]) && shown[1] <= 2 && shown[2] >= 252, "{shown:?}");
+            false
+        };
+        play_here(&file, 0., u32::MAX, |_, out| look(out)).unwrap();
+        for view in [View::default(), View { card: mf::shared_device(), ..Default::default() }] {
+            mf::play_for(&view, &file, 0., |_, out| look(out)).unwrap();
+        }
+        mf::play_soft(&file, |_, out| look(out)).unwrap();
+        let made = small.with_extension(crate::movie::RECORDED);
+        let format = if crate::movie::WEBM_ONLY { convert::Format::Vp9 } else { convert::Format::H264 };
+        convert::convert(&file, &made, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None, plain_colours: false }, &Default::default()).unwrap();
+        mf::play_soft(&made, |_, out| look(out)).unwrap();
+        // (Only the MKV around it says that it's HDR, and then the MP4 that a part is copied to.)
+        exact_video(&file, 320, 240, &[[148; 3], [0; 3], [255; 3]], 2, (0.2627, 0.0593), false);
+        let mkv = as_mkv(&file, &el(0x55B0, &num(0x55BA, 16)));
+        play_here(&mkv, 0., u32::MAX, |_, out| look(out)).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            mf::remux(&mkv, &file, 0, 0).unwrap();
+            assert_eq!(crate::marks::of(&file).transfer, Some(16));
+            play_here(&file, 0., u32::MAX, |_, out| look(out)).unwrap();
+        }
+        [file, made, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 
     /// Every way a video is read shows the colours the file means: small and large pictures,

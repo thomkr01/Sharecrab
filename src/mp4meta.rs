@@ -290,7 +290,17 @@ fn track<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> Option<&'a [u8]> {
 pub fn marks(path: &Path) -> Option<crate::marks::Marks> {
     let d = moov(path)?;
     let track = track(&d, b"vide");
-    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), shape: track.and_then(track_shape), matrix: track.and_then(|t| vp9_matrix(path, t)) })
+    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), shape: track.and_then(track_shape), matrix: track.and_then(|t| vp9_matrix(path, t)), transfer: track.and_then(transfer) })
+}
+
+/// What the numbers of its pictures mean as light, where the track says it or the head of its H.264.
+fn transfer(trak: &[u8]) -> Option<u8> {
+    let d = first_kind(trak, None)?.get(78..)?;
+    let colours = inside(d, b"colr").filter(|c| [&b"nclx"[..], b"nclc"].contains(&&c[..c.len().min(4)])).and_then(|c| c.get(7).copied());
+    // (That box is only for VP9.)
+    let vp9 = || inside(d, b"vpcC")?.get(8).copied();
+    let known = |t: &u8| *t != 2;
+    colours.filter(known).or_else(|| vp9().filter(known)).or_else(|| crate::marks::h264_transfer(inside(d, b"avcC")?.get(8..)?))
 }
 
 /// The colour standard of VP9, which Windows doesn't pass on: as the track says it, or its first picture.

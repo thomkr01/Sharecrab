@@ -752,12 +752,11 @@ impl CardFrames {
         let e = |e: windows::core::Error| e.to_string();
         let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
         let cur = reader.GetCurrentMediaType(stream).map_err(e)?;
-        let hdr = [MFVideoTransFunc_2084, MFVideoTransFunc_HLG].map(|f| f.0 as u32);
-        if [&stored, &cur].iter().any(|t| t.GetUINT32(&MF_MT_TRANSFER_FUNCTION).is_ok_and(|f| hdr.contains(&f))) {
+        if transfer(&stored).or(transfer(&cur)).is_some() {
             return Err("it's HDR".into());
         }
         let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
-        let pictures = Pictures::given(reader, stream, Way { own: None, turn: 0, shape: (1, 1), card: false }).map_err(e)?;
+        let pictures = Pictures::given(reader, stream, Way { own: None, transfer: None, turn: 0, shape: (1, 1), card: false }).map_err(e)?;
         let colours = crate::gpu::Yuv::new(stored_matrix(reader, stream, self.said).unwrap_or(2), full, pictures.h).matrix();
         Ok(Pictures { colours, ..pictures })
     }
@@ -835,6 +834,7 @@ fn open(path: &std::path::Path, gpu: Option<IMFDXGIDeviceManager>, mut card: Opt
         let marks = crate::marks::of(path);
         let pictures = std::rc::Rc::new(match &mut card {
             Some(_) if marks.turn > 0 => return Err("it's turned".into()),
+            Some(_) if crate::hdrfilm::Light::of(marks.transfer).is_some() => return Err("it's HDR".into()),
             Some(_) if pixel_shape(&reader, vs, &marks) != (1, 1) => return Err("its pixels aren't square".into()),
             Some(card) => card.ask(&reader, vs, marks.matrix)?,
             None => Pictures::ask(&mut reader, vs, gpu.is_none(), marks).map_err(|_| "Windows has no decoder for this video.")?,
@@ -2092,6 +2092,12 @@ unsafe fn stored_matrix(reader: &IMFSourceReader, stream: u32, said: Option<u8>)
     h264_header(&stored).map(|i| i.matrix).filter(|m| *m != 2).or(said)
 }
 
+/// What Windows says that a video's numbers mean as light, as H.264 numbers it. (Only where it's HDR.)
+unsafe fn transfer(t: &IMFMediaType) -> Option<u8> {
+    let said = t.GetUINT32(&MF_MT_TRANSFER_FUNCTION).ok()? as i32;
+    [(MFVideoTransFunc_2084, 16), (MFVideoTransFunc_HLG, 18)].into_iter().find(|(of, _)| of.0 == said).map(|f| f.1)
+}
+
 /// How wide and how high each pixel of a video is: most are square.
 unsafe fn pixel_shape(reader: &IMFSourceReader, stream: u32, marks: &crate::marks::Marks) -> (u32, u32) {
     let Ok(stored) = reader.GetNativeMediaType(stream, 0) else { return (1, 1) };
@@ -2167,6 +2173,8 @@ struct Way {
     /// They come as they were stored (NV12), and get the screen's colours here: by which standard, and
     /// whether in full range.
     own: Option<(u8, bool)>,
+    /// What their numbers mean as light then, see `Marks`.
+    transfer: Option<u8>,
     /// What makes them upright, see `Marks`.
     turn: u8,
     /// How wide and how high each pixel is.
@@ -2198,7 +2206,8 @@ impl Pictures {
     /// file says something else, the pictures are converted here.
     unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, marks: crate::marks::Marks) -> windows::core::Result<Pictures> {
         let shape = pixel_shape(reader, stream, &marks);
-        let way = Way { own: None, turn: marks.turn, shape, card: !soft };
+        let stored = reader.GetNativeMediaType(stream, 0)?;
+        let way = Way { own: None, transfer: transfer(&stored).or(marks.transfer), turn: marks.turn, shape, card: !soft };
         if soft && reader.decodes_here(stream)?.is_some() {
             let says = h264_header(&reader.GetNativeMediaType(stream, 0)?);
             let (matrix, full) = (stored_matrix(reader, stream, marks.matrix).unwrap_or(2), says.is_some_and(|s| s.full_range));
@@ -2210,7 +2219,6 @@ impl Pictures {
             want.SetGUID(&MF_MT_SUBTYPE, subtype)?;
             reader.SetCurrentMediaType(stream, None, &want)
         };
-        let stored = reader.GetNativeMediaType(stream, 0)?;
         let vp9 = stored.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
         if soft && set(&MFVideoFormat_NV12).is_ok() {
             let cur = reader.GetCurrentMediaType(stream)?;
@@ -2220,15 +2228,20 @@ impl Pictures {
             let matrix = stored_matrix(reader, stream, marks.matrix).unwrap_or(2);
             // (Windows doesn't say it for an MKV before the first picture.)
             let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32) || h264_header(&stored).is_some_and(|s| s.full_range);
-            // (Also BT.601 in small ones: later ones can be larger. And Windows doesn't convert VP9
-            // pictures without the graphics card.)
-            if full || !matches!(matrix, 1 | 2) || vp9 || x > 0 || y > 0 {
+            // (Also BT.601 in small ones: later ones can be larger. And Windows doesn't convert VP9 pictures or
+            // the light of HDR without the graphics card. Of some kinds it learns that only from a picture.)
+            let own = crate::hdrfilm::Light::of(way.transfer).is_some() || [MFVideoFormat_VP90, MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES, MFVideoFormat_AV1].contains(&stored.GetGUID(&MF_MT_SUBTYPE)?);
+            if full || own || !matches!(matrix, 1 | 2) || x > 0 || y > 0 {
                 return Pictures::given(reader, stream, Way { own: Some((matrix, full)), ..way });
             }
         }
         if soft {
             set(&MFVideoFormat_RGB32)?;
             return Pictures::given(reader, stream, way);
+        }
+        // (It doesn't know of the light that only the head of an H.264 film says.)
+        if h264_header(&stored).is_some() && crate::hdrfilm::Light::of(way.transfer).is_some() && transfer(&stored).is_none() {
+            return Err(MF_E_INVALIDMEDIATYPE.into());
         }
         // The graphics card's converter only goes by what Windows says: of the colours of VP9 (see
         // `stored_matrix`; to it, those that aren't said at all are BT.709), and of the shape of pixels.
@@ -2251,6 +2264,8 @@ impl Pictures {
     }
 
     unsafe fn given(reader: &Reader, stream: u32, way: Way) -> windows::core::Result<Pictures> {
+        // (Of some files Windows only knows it from the first picture.)
+        let way = Way { transfer: reader.GetCurrentMediaType(stream).ok().and_then(|t| transfer(&t)).or(way.transfer), ..way };
         let (w, h, stride, area) = match reader.size_here() {
             Some((w, h)) => (w, h, w as i32, (0, 0, w, h)),
             None => {
@@ -2319,10 +2334,13 @@ impl Pictures {
 
     /// The part of a picture that is shown, upright, as solid B,G,R,X.
     fn bgrx(&self, sample: &IMFSample) -> Result<Vec<u8>, String> {
-        let px = match &self.way.own {
-            Some((matrix, full)) => self.convert(sample, &crate::gpu::Yuv::new(*matrix, *full, self.h)).map_err(|e| e.to_string())?,
+        let mut px = match &self.way.own {
+            Some((matrix, full)) => self.convert(sample, &crate::gpu::Yuv::new(crate::hdrfilm::matrix(*matrix, self.way.transfer), *full, self.h)).map_err(|e| e.to_string())?,
             None => pixels(sample, self.w, self.h, self.stride)?,
         };
+        if let Some(light) = crate::hdrfilm::Light::of(self.way.transfer.filter(|_| self.way.own.is_some())) {
+            light.on_screen(&mut px, self.w as usize);
+        }
         let mut px = cut(px, self.w, self.area);
         for p in px.chunks_exact_mut(4) {
             p[3] = 255;

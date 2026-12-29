@@ -10,6 +10,8 @@ pub struct Marks {
     pub turn: u8,
     /// The colour standard, as H.264 numbers them.
     pub matrix: Option<u8>,
+    /// What its numbers mean as light, as H.264 numbers it (see `hdrfilm`).
+    pub transfer: Option<u8>,
     /// How wide and how high each pixel is.
     pub shape: Option<(u32, u32)>,
 }
@@ -265,6 +267,17 @@ pub fn starts_inside(head: &[u8]) -> bool {
 
 /// The shape of pixels that the first unit of an H.264 file says.
 pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
+    h264_looks(unit)?.0
+}
+
+/// What the first unit of an H.264 file says about its light, see `Marks`.
+pub fn h264_transfer(unit: &[u8]) -> Option<u8> {
+    h264_looks(unit)?.1
+}
+
+/// The shape of its pixels and what they mean as light, as far as it says it.
+#[allow(clippy::type_complexity)]
+fn h264_looks(unit: &[u8]) -> Option<(Option<(u32, u32)>, Option<u8>)> {
     let d = unescaped(unit.get(1..)?);
     let bits = bits(&d);
     // Numbers of any length: as many bits as zeros come before the first one.
@@ -323,16 +336,23 @@ pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
     if bits(1)? == 1 {
         numbers(4)?;
     }
-    // Whether it says how it's to look, and this of it.
-    if bits(1)? == 0 || bits(1)? == 0 {
+    // Whether it says how it's to look.
+    if bits(1)? == 0 {
         return None;
     }
     const KNOWN: [(u32, u32); 16] = [(1, 1), (12, 11), (10, 11), (16, 11), (40, 33), (24, 11), (20, 11), (32, 11), (80, 33), (18, 11), (15, 11), (64, 33), (160, 99), (4, 3), (3, 2), (2, 1)];
-    let (w, h) = match bits(8)? {
-        255 => (bits(16)?, bits(16)?),
-        n => *KNOWN.get((n as usize).checked_sub(1)?)?,
+    let shaped = match if bits(1)? == 1 { bits(8)? } else { 0 } {
+        255 => shape(bits(16)?, bits(16)?),
+        n => (n as usize).checked_sub(1).and_then(|n| KNOWN.get(n)).and_then(|s| shape(s.0, s.1)),
     };
-    shape(w, h)
+    let light = || {
+        // (Whether edges may be left out. Then the kind of picture and its range, and which colours it has.)
+        if bits(1)? == 1 {
+            bits(1)?;
+        }
+        (bits(1)? == 1 && bits(4).and(bits(1))? == 1).then(|| bits(8).and(bits(8)))?.map(|n| n as u8)
+    };
+    Some((shaped, light()))
 }
 
 /// A unit of H.264 without the fillers in it: a 3 after two zeros is only there so that they aren't taken
@@ -368,6 +388,9 @@ fn mkv(path: &Path) -> Option<Marks> {
             }
         })
     });
+    let light = inside(video, 0x55B0).and_then(|c| uint(c, 0x55BA)).and_then(|t| u8::try_from(t).ok()).filter(|t| *t != 2);
+    // (An H.264 track has the head of an MP4 with it.)
+    let transfer = light.or_else(|| h264_transfer(inside(track, 0x63A2).filter(|_| inside(track, 0x86) == Some(b"V_MPEG4/ISO/AVC"))?.get(8..)?));
     // A flat picture (0) can be mirrored and then turned; anything else is a view all around.
     let turn = inside(video, 0x7670).filter(|p| uint(p, 0x7671).unwrap_or(0) == 0).map_or(0, |p| {
         let [yaw, pitch, roll] = [0x7673, 0x7674, 0x7675].map(|id| float(p, id).unwrap_or(0.));
@@ -386,7 +409,7 @@ fn mkv(path: &Path) -> Option<Marks> {
         }
         self::shape(across?.checked_mul(h?)?, down?.checked_mul(w?)?)
     };
-    Some(Marks { turn, matrix, shape: shape() })
+    Some(Marks { turn, matrix, transfer, shape: shape() })
 }
 
 #[cfg(test)]

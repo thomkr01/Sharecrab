@@ -157,8 +157,9 @@ fn indexed(path: &Path) -> Answer<Vec<Track>> {
         let mut track = Track { id: t.id, sound: false, clock: CLOCK, entries: Vec::new(), samples: Vec::new(), begins: 0, waits: 0, heard: Heard::ALWAYS, seen: upright((0, 0)) };
         if let Some(v) = says.video().filter(|_| kinds.iter().all(|k| k.0.is_none())) {
             let size = (v.width.unwrap_or(0), v.height.unwrap_or(0));
+            let marks = crate::marks::of(path);
             let config = v.extra_data.first().filter(|_| v.codec == CODEC_ID_H264).ok_or(NOT_SO)?;
-            track.entries.push(video_entry(b"avc1", &crate::mp4file::sized(b"avcC", &[&config.data]), size, crate::marks::of(path).matrix));
+            track.entries.push(video_entry(b"avc1", &crate::mp4file::sized(b"avcC", &[&config.data]), size, marks.matrix, marks.transfer));
             track.seen = upright(size);
             kinds.push((Some(Kind::of_other(v)?), base));
         } else if let Some(a) = says.audio() {

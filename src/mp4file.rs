@@ -715,13 +715,14 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
 const ONE: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
 
 /// How pictures are coded: `config` is the decoder's configuration box, `matrix` their colour standard (as
-/// H.264 numbers them) when it's known.
-pub fn video_entry(coded: &[u8; 4], config: &[u8], (w, h): (u16, u16), matrix: Option<u8>) -> Vec<u8> {
+/// H.264 numbers them) when it's known, and `transfer` what their numbers mean as light.
+pub fn video_entry(coded: &[u8; 4], config: &[u8], (w, h): (u16, u16), matrix: Option<u8>, transfer: Option<u8>) -> Vec<u8> {
     let per_inch = pair(72 << 16, 72 << 16);
     // (All of BT.709, or only that much. From 16 to 235.)
-    let colours = matrix.map_or(Vec::new(), |m| {
+    let hdr = transfer.filter(|t| crate::hdrfilm::Light::of(Some(*t)).is_some());
+    let colours = matrix.or(hdr.map(|_| 9)).map_or(Vec::new(), |m| {
         let other = if m == 1 { 1 } else { 2 };
-        sized(b"colr", &[b"nclx", &[0, other, 0, other, 0, m, 0]])
+        sized(b"colr", &[b"nclx", &[0, hdr.map_or(other, |_| 9), 0, hdr.unwrap_or(other), 0, m, 0]])
     });
     sized(coded, &[&ONE, &[0; 16], &w.to_be_bytes(), &h.to_be_bytes(), &per_inch, &[0; 4], &[0, 1], &[0; 32], &[0, 0x18, 0xFF, 0xFF], config, &colours])
 }
@@ -747,7 +748,7 @@ impl Holds {
     /// What a player needs to know before the first picture or packet.
     fn entries(&self) -> Vec<Vec<u8>> {
         match self {
-            Holds::Video { coded, config, size } => vec![video_entry(coded, config, *size, Some(1))],
+            Holds::Video { coded, config, size } => vec![video_entry(coded, config, *size, Some(1), None)],
             Holds::Aac { config, rate, channels, bits } => vec![aac_entry(config, *rate, *channels, *bits)],
             Holds::Copied(c) => c.entries.clone(),
         }

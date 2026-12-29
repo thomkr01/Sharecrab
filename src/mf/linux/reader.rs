@@ -42,6 +42,8 @@ pub struct Picture {
 #[derive(Clone, Copy)]
 struct Look {
     matrix: u8,
+    /// What its numbers mean as light, see `Marks`.
+    transfer: Option<u8>,
     full: bool,
     turn: u8,
     shape: (u32, u32),
@@ -83,6 +85,7 @@ impl Picture {
 impl Look {
     fn known(&self, h: usize) -> u8 {
         match self.matrix {
+            2 if crate::hdrfilm::Light::of(self.transfer).is_some() => 9,
             0 | 2 => if h <= 576 { 6 } else { 1 },
             known => known,
         }
@@ -93,7 +96,10 @@ impl Look {
         if w == 0 || h == 0 || w * h > 1 << 27 {
             return Err("Unsupported video dimensions".into());
         }
-        let bgrx = Yuv::new(self.matrix, self.full, h as u32).picture(w, &f.y, &f.u, &f.v);
+        let mut bgrx = Yuv::new(crate::hdrfilm::matrix(self.matrix, self.transfer), self.full, h as u32).picture(w, &f.y, &f.u, &f.v);
+        if let Some(light) = crate::hdrfilm::Light::of(self.transfer) {
+            light.on_screen(&mut bgrx, w);
+        }
         let stored = (w as u32, h as u32);
         let size = crate::marks::squared(stored, self.shape);
         let bgrx = crate::gpu::turned(crate::gpu::stretched(bgrx, stored, size)?, size.0 as usize, self.turn);
@@ -464,7 +470,7 @@ impl Pictures {
     fn new(kinds: Vec<Kind>, marks: &Marks, said: Option<u8>) -> Answer<Pictures> {
         let first = kinds.first().ok_or("There is no picture in this file.")?;
         let decoder = Decoder::new(first)?;
-        let mut look = Look { matrix: marks.matrix.or(said).unwrap_or(2), full: false, turn: marks.turn, shape: marks.shape.unwrap_or((1, 1)) };
+        let mut look = Look { matrix: marks.matrix.or(said).unwrap_or(2), transfer: marks.transfer, full: false, turn: marks.turn, shape: marks.shape.unwrap_or((1, 1)) };
         if let Kind::H264 { first, says, .. } = first {
             look.matrix = if says.matrix == 2 { look.matrix } else { says.matrix };
             look.full = says.full_range;
@@ -592,7 +598,8 @@ impl Pictures {
 fn said(look: Look, colour: Option<nanocodec::common::ColourInfo>) -> Look {
     let Some(c) = colour else { return look };
     let matrix = c.description.map_or(2, |d| d.matrix);
-    Look { matrix: if look.matrix == 2 { matrix } else { look.matrix }, full: c.full_range, ..look }
+    let transfer = look.transfer.or(c.description.map(|d| d.transfer));
+    Look { matrix: if look.matrix == 2 { matrix } else { look.matrix }, transfer, full: c.full_range, ..look }
 }
 
 enum Voice {

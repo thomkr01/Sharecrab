@@ -81,8 +81,8 @@ pub fn temp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("sharecrab-{name}-{}.mp4", crate::naming::random_u64()))
 }
 
-/// Colours side by side, stored with `matrix` (1: BT.709, 6: BT.601, 2: it doesn't say), which
-/// is `k`, and maybe in full range.
+/// Colours side by side, stored with `matrix` (1: BT.709, 6: BT.601, 9: BT.2020 with the light of HDR10, 2: it
+/// doesn't say), which is `k`, and maybe in full range.
 #[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub colours: &'a [[u8; 3]],
@@ -177,7 +177,7 @@ pub fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
         sps.put(5, 3);
         sps.put(look.full as u32, 1);
         sps.put(1, 1);
-        [look.matrix; 3].iter().for_each(|&v| sps.put(v, 8));
+        [look.matrix, if look.matrix == 9 { 16 } else { look.matrix }, look.matrix].iter().for_each(|&v| sps.put(v, 8));
         sps.put(0, 6);
         let mut pps = new();
         [0, 0].iter().for_each(|&v| pps.ue(v));

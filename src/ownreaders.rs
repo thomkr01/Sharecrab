@@ -117,7 +117,7 @@ enum Colours {
 
 /// How the numbers of an HDR picture, 0 to 1, become light.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Curve {
+pub enum Curve {
     /// 1 is so many times white.
     Linear(f32),
     Pq,
@@ -125,7 +125,7 @@ enum Curve {
 }
 
 /// White in an HDR picture, in nits (ITU-R BT.2408).
-const WHITE: f32 = 203.0;
+pub const WHITE: f32 = 203.0;
 
 impl Colours {
     fn on_screen(&self, img: DynamicImage) -> RgbaImage {
@@ -161,7 +161,7 @@ impl Colours {
 
 impl Curve {
     /// One number as light, where 1 is white. (HLG: the camera's light, see `shown`.)
-    fn light(self, v: f32) -> f32 {
+    pub fn light(self, v: f32) -> f32 {
         match self {
             Curve::Linear(times) => v * times,
             Curve::Pq => (moxcms::TransferCharacteristics::Smpte2084.linearize(v as f64) * 10_000.0) as f32 / WHITE,
@@ -178,7 +178,7 @@ impl Curve {
     }
 
     /// Light as a screen of 1000 nits shows it: HLG holds what the camera saw.
-    fn shown(self, c: [f32; 3]) -> [f32; 3] {
+    pub fn shown(self, c: [f32; 3]) -> [f32; 3] {
         if self != Curve::Hlg {
             return c;
         }

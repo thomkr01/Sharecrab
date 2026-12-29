@@ -104,6 +104,7 @@ mod geo;
 mod glass;
 mod gifrec;
 mod gpu;
+mod hdrfilm;
 mod hardware;
 mod history;
 mod hosts;
