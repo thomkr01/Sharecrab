@@ -193,6 +193,8 @@ it starts and every hour. In **Settings › About**, you choose what it does the
 
 ## Licence
 
+Copyright (C) 2026 thomkr01 and contributors.
+
 Sharecrab is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). You can use it, change
 it and share it. Changes that you share stay open, too. Sharecrab uses open-source Rust libraries, and
 [CREDITS.md](CREDITS.md) lists them with their licences.

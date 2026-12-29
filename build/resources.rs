@@ -39,7 +39,7 @@ pub fn add(name: &str, file: &str, icon: &str, more: &str) {
         .set("FileDescription", name)
         .set("ProductName", name)
         .set("CompanyName", "Sharecrab")
-        .set("LegalCopyright", "Sharecrab")
+        .set("LegalCopyright", "Copyright (C) 2026 thomkr01 and contributors. GPL-3.0-only")
         .set("OriginalFilename", file)
         .append_rc_content(more);
     res.compile().expect("Failed to embed the required Windows manifest and resources");
